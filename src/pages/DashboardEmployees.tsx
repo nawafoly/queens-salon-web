@@ -2325,15 +2325,7 @@ function DashboardEmployeesContent() {
         listEmployeeLeaveRequests(500),
       ]);
       if (requestId !== attendanceLoadRequestRef.current) return;
-      const shiftEmployeeId =
-        [employeeId, attendanceIdentity.employeeUid, attendanceIdentity.employeeDocId]
-          .map(cleanText)
-          .find(
-            (id) =>
-              id &&
-              !id.startsWith("app_user_") &&
-              /^[A-Za-z0-9_-]+$/.test(id)
-          ) || "";
+      const shiftEmployeeId = attendanceIdentity.employeeDocId;
       const resolvedShiftsByDate = new Map<string, CoreResolvedShift>();
 
       try {
@@ -10343,8 +10335,9 @@ const canonicalSchedules =
                 selectedDate={employeeAttendanceSelectedDate}
                 employmentStartDate={employmentStartDate}
                 employmentEndDate={employmentEndDate}
-                employeeId={selectedAttendanceIdentity.employeeUid || selectedEmployeeId || (editingStaff as any)?.id || ""}
-                employeeIds={selectedAttendanceIdentity.allIds}
+                employeeId={selectedAttendanceIdentity.employeeDocId}
+                employeeIds={[selectedAttendanceIdentity.employeeDocId]}
+                employeeUid={selectedAttendanceIdentity.employeeUid}
                 canEdit={canCreateAttendance || canUpdateAttendance}
                 canDelete={canDeleteAttendance}
                 canReview={canViewAttendance}

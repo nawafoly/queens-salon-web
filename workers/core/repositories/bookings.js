@@ -17,13 +17,13 @@ import {
   requiredId,
   requiredText,
   rowNotFound,
-  updateById,
   validDate,
   validTime,
 } from '../d1.js';
 import { getClient } from './clients.js';
 import { AppError } from '../errors.js';
-import { auditInsertStatement, recordAudit } from './audit.js';
+import { auditInsertStatement } from './audit.js';
+import { bookingExecutionStatements } from '../booking-execution.js';
 import { getService, resolveBookingService, serviceIsActive } from './services.js';
 import { getActivePromoForService } from './service-promo-prices.js';
 import {
@@ -34,9 +34,10 @@ import {
   resolveStaffBookingDay,
   staffCanPerformService,
 } from './booking-staff-policy.js';
-import { resolveBookingDiscount } from './discount-application.js';
+import { discountUsageStatements, resolveBookingDiscount } from './discount-application.js';
 import { safeRefreshTargetsForBooking } from './employee-targets.js';
 import { reconcileCashbackForBooking } from './cashback.js';
+import { reconcileQueuedBookingAfterCommit } from './booking-reconciliation.js';
 
 const CANCELLED_STATUSES = new Set(["cancelled", "canceled", "rejected"]);
 const LOCK_GRANULARITY_MIN = 5;
@@ -51,6 +52,9 @@ const PRICE_ADJUSTMENT_REASONS = new Set([
 async function reconcileBookingDerivedEffects(
   db, salonId, bookingId, actorUid, { cashback = false } = {}
 ) {
+  const durable = await reconcileQueuedBookingAfterCommit(db, salonId, bookingId, actorUid);
+  if (durable) return durable;
+
   const pending = [];
   try {
     await safeRefreshTargetsForBooking(db, salonId, bookingId);
@@ -1985,10 +1989,7 @@ export async function createBooking(db, salonId, data, actor = "", options = {})
   }
 
   if (discountApplication.discountId) {
-    statements.push({
-      sql: "UPDATE discounts SET used_count = used_count + 1, updated_at = ? WHERE salon_id = ? AND id = ?",
-      params: [now, salonId, discountApplication.discountId],
-    });
+    statements.push(...discountUsageStatements(salonId, discountApplication.discountId, now, { id: bookingId, clientId }));
   }
 
   const creationAudit = auditInsertStatement(salonId, {
@@ -2126,6 +2127,9 @@ export async function createBooking(db, salonId, data, actor = "", options = {})
     await dbBatch(db, statements);
     referenceAllocation.commitFakeReference();
   } catch (error) {
+    if (/booking_lifecycle_cas_guard\.id/i.test(cleanText(error?.message))) {
+      throw new AppError(409, "core_discount:usage_limit_reached");
+    }
     const uniqueMessage = cleanText(error?.message).toUpperCase();
     if (uniqueMessage.includes("UNIQUE")) {
       if (requestedBookingId) {
@@ -2198,16 +2202,8 @@ if (
 
 
 
-function packageBookingEditGuardStatements(
-  salonId, booking
-) {
-  if (!(booking.items || []).some(
-    item => Number(item.package_covered) === 1
-  )) {
-    return [];
-  }
-
-  const revision = Number(booking.lifecycle_revision);
+function bookingRevisionGuardStatements(salonId, booking, allowFinancialTimestampChange) {
+  const revision = Number(booking.lifecycle_revision ?? 0);
 
   if (
     !Number.isSafeInteger(revision) ||
@@ -2228,7 +2224,7 @@ function packageBookingEditGuardStatements(
         WHERE salon_id = ?
           AND id = ?
           AND status IS ?
-          AND updated_at IS ?
+          ${allowFinancialTimestampChange ? "" : "AND updated_at IS ?"}
           AND lifecycle_revision = ?
           AND deleted_at IS NULL
       )`,
@@ -2236,13 +2232,34 @@ function packageBookingEditGuardStatements(
       salonId,
       booking.id,
       booking.status,
-      booking.updated_at,
+      ...(allowFinancialTimestampChange ? [] : [booking.updated_at]),
       revision
     ]
   }];
 }
 
-export async function rescheduleBooking(db, salonId, idValue, data) {
+async function commitBookingLifecycle(db, salonId, booking, action, statements, execution, options = {}) {
+  const changed = statements.length > 0;
+  const revision = Number(booking.lifecycle_revision ?? 0) + Number(changed);
+  const receipt = bookingExecutionStatements(
+    execution, salonId, booking, options.routeAction ?? action, revision, changed ? "applied" : "no_op"
+  );
+  try {
+    await dbBatch(db, [
+      ...bookingRevisionGuardStatements(salonId, booking, options.allowFinancialTimestampChange),
+      ...(options.preconditions ?? []),
+      ...statements,
+      ...receipt,
+    ]);
+  } catch (error) {
+    if (/booking_lifecycle_cas_guard\.id/i.test(cleanText(error?.message))) {
+      throw new AppError(409, options.conflictCode ?? "core_booking:concurrent_modification");
+    }
+    throw error;
+  }
+}
+
+export async function rescheduleBooking(db, salonId, idValue, data, execution) {
   const bookingId = requiredId(idValue);
   const booking = await getBooking(db, salonId, bookingId);
   const currentStatus = cleanText(booking.status).toLowerCase();
@@ -2286,6 +2303,10 @@ export async function rescheduleBooking(db, salonId, idValue, data) {
       throw new AppError(409, "core_booking:service_inactive");
     }
     const quantity = integer(patch.quantity ?? current.quantity, "quantity", { min: 1, max: 20, fallback: 1 });
+    if (Number(current.package_covered) === 1 &&
+        (service.id !== current.service_id || quantity !== Number(current.quantity))) {
+      throw new AppError(409, "core_booking:package_reservation_review_required");
+    }
     const durationMinutes = integer(
       patch.durationMinutes ?? patch.duration_minutes ?? current.duration_minutes ?? Number(service.duration_minutes || 0) * quantity,
       "durationMinutes",
@@ -2396,12 +2417,7 @@ export async function rescheduleBooking(db, salonId, idValue, data) {
     })),
   ];
   try {
-    await dbBatch(db, [
-      ...packageBookingEditGuardStatements(
-        salonId, booking
-      ),
-      ...statements
-    ]);
+    await commitBookingLifecycle(db, salonId, booking, "reschedule", statements, execution);
   } catch (error) {
     if (cleanText(error?.message).toUpperCase().includes("UNIQUE")) throw conflictError();
     throw error;
@@ -2469,7 +2485,7 @@ export async function patchBooking(
   }
 
   if (cleanText(data.status).toLowerCase() === "cancelled") {
-    return cancelBooking(db, salonId, id, data.reason || data.notes || "", actor);
+    return cancelBooking(db, salonId, id, data.reason || data.notes || "", actor, options.execution, "patch");
   }
 
   const bookingId = requiredId(id);
@@ -2574,87 +2590,23 @@ export async function patchBooking(
   }
 
   if (!hasOperationalEdit) {
-    if (coveredLifecycle) {
-      const updates = [];
-      const values = [];
-
-      if (data.status !== undefined) {
-        updates.push("status = ?");
-        values.push(cleanText(data.status));
-      }
-
-      if (data.notes !== undefined) {
-        updates.push("notes = ?");
-        values.push(optionalText(data.notes) || null);
-      }
-
-      if (
-        data.adminNotes !== undefined ||
-        data.admin_notes !== undefined
-      ) {
-        updates.push("admin_notes = ?");
-        values.push(
-          optionalText(
-            data.adminNotes ?? data.admin_notes
-          ) || null
-        );
-      }
-
-      if (!updates.length) {
-        return getBooking(db, salonId, bookingId);
-      }
-
-      updates.push("updated_at = ?");
-      values.push(nowIso());
-      updates.push("lifecycle_revision = lifecycle_revision + 1");
-
-      try {
-        await dbBatch(db, [
-          ...packageBookingEditGuardStatements(
-            salonId, before
-          ),
-          {
-            sql:
-              "UPDATE bookings SET " +
-              updates.join(", ") +
-              " WHERE salon_id = ? AND id = ?" +
-              " AND lifecycle_revision = ?",
-            params: [
-              ...values,
-              salonId,
-              bookingId,
-              Number(before.lifecycle_revision || 0)
-            ]
-          },
-          {
-            sql: `INSERT INTO booking_lifecycle_cas_guard (id)
-                  SELECT NULL WHERE changes() <> 1`,
-            params: []
-          }
-        ]);
-      } catch (error) {
-        if (/booking_lifecycle_cas_guard\.id/i.test(cleanText(error?.message))) {
-          throw new AppError(409, "core_booking:concurrent_modification");
-        }
-        throw error;
-      }
-
-      return getBooking(db, salonId, bookingId);
-    }
-
-    return updateById(db, "bookings", salonId, bookingId, {
-      status:
-        data.status === undefined ? undefined : cleanText(data.status),
-      notes:
-        data.notes === undefined
-          ? undefined
-          : optionalText(data.notes) || null,
-      admin_notes:
-        data.adminNotes === undefined && data.admin_notes === undefined
-          ? undefined
-          : optionalText(data.adminNotes ?? data.admin_notes) || null,
-
-    });
+    const fields = {
+      status: data.status === undefined ? undefined : cleanText(data.status),
+      notes: data.notes === undefined ? undefined : optionalText(data.notes) || null,
+      admin_notes: data.adminNotes === undefined && data.admin_notes === undefined
+        ? undefined : optionalText(data.adminNotes ?? data.admin_notes) || null,
+    };
+    const entries = Object.entries(fields).filter(
+      ([field, value]) => value !== undefined && value !== (before[field] ?? null)
+    );
+    const statements = entries.length ? [{
+      sql: "UPDATE bookings SET " + entries.map(([field]) => field + " = ?").join(", ") +
+        ", updated_at = ?, lifecycle_revision = lifecycle_revision + 1" +
+        " WHERE salon_id = ? AND id = ? AND lifecycle_revision = ?",
+      params: [...entries.map(([, value]) => value), nowIso(), salonId, bookingId, Number(before.lifecycle_revision ?? 0)],
+    }] : [];
+    await commitBookingLifecycle(db, salonId, before, "patch", statements, options.execution);
+    return getBooking(db, salonId, bookingId);
   }
 
   const requestedBookingItemId = optionalText(
@@ -3415,12 +3367,10 @@ export async function patchBooking(
   );
 
   try {
-    await dbBatch(db, [
-      ...packageBookingEditGuardStatements(
-        salonId, before
-      ),
-      ...statements
-    ]);
+    await commitBookingLifecycle(db, salonId, before, "patch", statements, options.execution, {
+      // The financial branches below use the live invoice and settlement guards in the same batch.
+      allowFinancialTimestampChange: !coveredLifecycle,
+    });
   } catch (error) {
     if (
       shouldReconcilePayment &&
@@ -3747,8 +3697,16 @@ async function buildBookingLifecyclePackageStatements(
   return statements;
 }
 
-async function atomicCoveredBookingLifecycle(
-  db, salonId, booking, action, actor = {}, reason = ""
+function noBookingSlotLocksGuard(salonId, bookingId) {
+  return {
+    sql: `INSERT INTO booking_lifecycle_cas_guard (id)
+      SELECT NULL WHERE EXISTS (SELECT 1 FROM booking_slot_locks WHERE salon_id = ? AND booking_id = ?)`,
+    params: [salonId, bookingId],
+  };
+}
+
+async function atomicBookingLifecycle(
+  db, salonId, booking, action, actor = {}, reason = "", execution, routeAction
 ) {
   const bookingId = booking.id;
   const oldStatus = cleanText(booking.status).toLowerCase();
@@ -3763,12 +3721,15 @@ async function atomicCoveredBookingLifecycle(
     typeof actor === "string" ? actor : cleanText(actor?.uid);
 
   const now = nowIso();
+  const coveredCount = (booking.items || []).filter(item => Number(item.package_covered) === 1).length;
 
   // A completed package booking requires an explicit reversal workflow,
   // not an implicit cancellation or deletion credit.
   if (
-    (oldStatus === "completed" && action !== "complete") ||
-    (CANCELLED_STATUSES.has(oldStatus) && action === "complete")
+    coveredCount && (
+      (oldStatus === "completed" && action !== "complete") ||
+      (CANCELLED_STATUSES.has(oldStatus) && action === "complete")
+    )
   ) {
     throw new AppError(
       409, "core_booking:package_transition_conflict"
@@ -3780,15 +3741,14 @@ async function atomicCoveredBookingLifecycle(
   );
 
   if (
-    oldStatus === targetStatus &&
-    action !== "delete"
+    action !== "delete" &&
+    (oldStatus === targetStatus || (action === "cancel" && CANCELLED_STATUSES.has(oldStatus)))
   ) {
     if (statements.length) {
-      throw new AppError(
-        409, "core_booking:package_reservation_review_required"
-      );
+      throw new AppError(409, "core_booking:package_reservation_review_required");
     }
-
+    const preconditions = action === "cancel" ? [noBookingSlotLocksGuard(salonId, bookingId)] : [];
+    await commitBookingLifecycle(db, salonId, booking, action, [], execution, { routeAction, preconditions });
     const pending = await reconcileBookingDerivedEffects(
       db, salonId, bookingId, actorUid,
       { cashback: action === "complete" }
@@ -3799,15 +3759,10 @@ async function atomicCoveredBookingLifecycle(
       : current;
   }
 
-  const coveredCount = booking.items.filter(
-    item => Number(item.package_covered) === 1
-  ).length;
-
   const updateFields = [
     "status = ?",
     "updated_at = ?",
-    "package_sessions_used = ?",
-    "lifecycle_revision = lifecycle_revision + 1"
+    "package_sessions_used = ?"
   ];
 
   const params = [
@@ -3821,11 +3776,11 @@ async function atomicCoveredBookingLifecycle(
     params.push(now);
   } else {
     updateFields.push(
-      "cancelled_at = COALESCE(cancelled_at, ?)",
-      "notes = COALESCE(?, notes)"
+      "cancelled_at = ?",
+      "notes = ?"
     );
 
-    params.push(now, optionalText(reason) || null);
+    params.push(booking.cancelled_at ?? now, optionalText(reason) || booking.notes || null);
   }
 
   if (action === "delete") {
@@ -3841,17 +3796,13 @@ async function atomicCoveredBookingLifecycle(
   statements.push({
     sql:
       "UPDATE bookings SET " + updateFields.join(", ") +
-      " WHERE salon_id = ? AND id = ?" +
-      " AND status = ? AND updated_at = ?" +
-      " AND lifecycle_revision = ?" +
-      " AND deleted_at IS NULL",
+      ", lifecycle_revision = lifecycle_revision + 1" +
+      " WHERE salon_id = ? AND id = ? AND lifecycle_revision = ?",
     params: [
       ...params,
       salonId,
       bookingId,
-      booking.status,
-      booking.updated_at,
-      Number(booking.lifecycle_revision || 0)
+      Number(booking.lifecycle_revision ?? 0)
     ]
   });
 
@@ -3878,7 +3829,7 @@ async function atomicCoveredBookingLifecycle(
           "booking_cancelled",
         entityType: "booking",
         entityId: bookingId,
-        description: "Atomic package booking lifecycle",
+        description: "Booking lifecycle updated",
         before: {
           status: booking.status
         },
@@ -3894,14 +3845,7 @@ async function atomicCoveredBookingLifecycle(
     ).statement
   );
 
-  try {
-    await dbBatch(db, statements);
-  } catch (error) {
-    if (/booking_lifecycle_cas_guard\.id/i.test(cleanText(error?.message))) {
-      throw new AppError(409, "core_booking:concurrent_modification");
-    }
-    throw error;
-  }
+  await commitBookingLifecycle(db, salonId, booking, action, statements, execution, { routeAction });
 
   if (action === "delete") {
     return {
@@ -3922,94 +3866,17 @@ async function atomicCoveredBookingLifecycle(
     : current;
 }
 
-export async function completeBooking(db, salonId, id, actor = {}) {
-  const lifecycleBooking = await getBooking(
-    db, salonId, requiredId(id)
-  );
-
-  if (
-    (lifecycleBooking.items || []).some(
-      item => Number(item.package_covered) === 1
-    )
-  ) {
-    return atomicCoveredBookingLifecycle(
-      db,
-      salonId,
-      lifecycleBooking,
-      "complete",
-      actor,
-      ""
-    );
-  }
-
-  const now = nowIso();
-  const result = await dbRun(
-    db,
-    "UPDATE bookings SET status = 'completed', completed_at = ?, updated_at = ? WHERE salon_id = ? AND id = ?",
-    [now, now, salonId, requiredId(id)]
-  );
-  if (!changes(result)) rowNotFound("booking");
-  const pending = await reconcileBookingDerivedEffects(
-    db, salonId, id, actor?.uid || "", { cashback: true }
-  );
-  const current = await getBooking(db, salonId, id);
-  return pending.length
-    ? { ...current, reconciliation_pending: pending }
-    : current;
+export async function completeBooking(db, salonId, id, actor = {}, execution) {
+  const booking = await getBooking(db, salonId, requiredId(id));
+  return atomicBookingLifecycle(db, salonId, booking, "complete", actor, "", execution);
 }
 
-export async function cancelBooking(db, salonId, id, reason = "", actor = {}) {
-  const lifecycleBooking = await getBooking(
-    db, salonId, requiredId(id)
-  );
-
-  if (
-    (lifecycleBooking.items || []).some(
-      item => Number(item.package_covered) === 1
-    )
-  ) {
-    return atomicCoveredBookingLifecycle(
-      db,
-      salonId,
-      lifecycleBooking,
-      "cancel",
-      actor,
-      reason
-    );
-  }
-
-  const bookingId = requiredId(id);
-  const now = nowIso();
-  const results = await dbBatch(db, [
-    {
-      sql: `UPDATE bookings
-               SET status = 'cancelled', cancelled_at = ?, notes = COALESCE(?, notes), updated_at = ?
-             WHERE salon_id = ? AND id = ?`,
-      params: [
-        now,
-        optionalText(reason) || null,
-        now,
-        salonId,
-        bookingId,
-      ],
-    },
-    {
-      sql: "DELETE FROM booking_slot_locks WHERE salon_id = ? AND booking_id = ?",
-      params: [salonId, bookingId],
-    },
-  ]);
-  if (!changes(results[0])) rowNotFound("booking");
-  const pending = await reconcileBookingDerivedEffects(
-    db, salonId, bookingId, "", { cashback: false }
-  );
-  const current = await getBooking(db, salonId, bookingId);
-  return pending.length
-    ? { ...current, reconciliation_pending: pending }
-    : current;
+export async function cancelBooking(db, salonId, id, reason = "", actor = {}, execution, routeAction) {
+  const booking = await getBooking(db, salonId, requiredId(id));
+  return atomicBookingLifecycle(db, salonId, booking, "cancel", actor, reason, execution, routeAction);
 }
 
-
-export async function rollbackInternalBookingCreation(db, salonId, id, actor = {}) {
+export async function rollbackInternalBookingCreation(db, salonId, id, actor = {}, execution) {
   const bookingId = requiredId(id);
   const booking = await getBooking(db, salonId, bookingId);
 
@@ -4038,10 +3905,7 @@ export async function rollbackInternalBookingCreation(db, salonId, id, actor = {
         AND actor_uid = ? LIMIT 1`,
     [salonId, bookingId, actorUid]
   );
-  if (CANCELLED_STATUSES.has(status) && priorRollback) {
-    return booking;
-  }
-  if (status === "completed" || CANCELLED_STATUSES.has(status)) {
+  if (status === "completed" || (CANCELLED_STATUSES.has(status) && !priorRollback)) {
     throw new AppError(409, "core_booking:internal_rollback_status_blocked");
   }
 
@@ -4064,12 +3928,36 @@ export async function rollbackInternalBookingCreation(db, salonId, id, actor = {
     throw new AppError(409, "core_booking:internal_rollback_financial_records_exist");
   }
 
+  const financialGuard = {
+    sql: `INSERT INTO booking_lifecycle_cas_guard (id)
+      SELECT NULL WHERE
+        EXISTS(SELECT 1 FROM payments WHERE salon_id = ? AND booking_id = ?)
+        OR EXISTS(SELECT 1 FROM income_entries WHERE salon_id = ? AND booking_id = ?)
+        OR EXISTS(SELECT 1 FROM refunds WHERE salon_id = ? AND booking_id = ?)
+        OR EXISTS(SELECT 1 FROM invoices WHERE salon_id = ? AND booking_id = ?
+           AND (paid_halalas > 0 OR LOWER(status) IN ('paid', 'partial')))`,
+    params: [salonId, bookingId, salonId, bookingId, salonId, bookingId, salonId, bookingId],
+  };
+  if (CANCELLED_STATUSES.has(status)) {
+    const movement = await buildBookingLifecyclePackageStatements(db, salonId, booking, "release", actorUid, nowIso());
+    if (movement.length) throw new AppError(409, "core_booking:package_reservation_review_required");
+    await commitBookingLifecycle(db, salonId, booking, "rollback", [], execution, {
+      preconditions: [financialGuard, noBookingSlotLocksGuard(salonId, bookingId)],
+    });
+    return booking;
+  }
+
   let discountSourceId = "";
   try {
-    const snapshot = JSON.parse(cleanText(booking.discount_snapshot_json) || "{}");
-    discountSourceId = cleanText(snapshot?.sourceId || snapshot?.source_id);
+    const snapshot = JSON.parse(cleanText(booking.discount_snapshot_json) || "null");
+    const source = cleanText(snapshot?.source).toLowerCase();
+    if (["discount", "offer", "coupon"].includes(source)) {
+      discountSourceId = requiredId(snapshot.sourceId ?? snapshot.source_id, "discountSourceId");
+    } else if (snapshot && !["manual", "none"].includes(source)) {
+      throw new Error("unrecognized discount snapshot");
+    }
   } catch {
-    discountSourceId = "";
+    throw new AppError(409, "core_booking:internal_rollback_discount_review_required");
   }
 
   const now = nowIso();
@@ -4140,101 +4028,17 @@ export async function rollbackInternalBookingCreation(db, salonId, id, actor = {
     ).statement
   );
 
-  try {
-    await dbBatch(db, statements);
-  } catch (error) {
-    if (/booking_lifecycle_cas_guard\.id/i.test(cleanText(error?.message))) {
-      throw new AppError(409, "core_booking:internal_rollback_concurrent_modification");
-    }
-    throw error;
-  }
-
+  await commitBookingLifecycle(db, salonId, booking, "rollback", statements, execution, {
+    preconditions: [financialGuard],
+    conflictCode: "core_booking:internal_rollback_concurrent_modification",
+  });
   return getBooking(db, salonId, bookingId);
 }
 
-
-export async function deleteBooking(db, salonId, id, actor = {}) {
-  const lifecycleBooking = await getBooking(
-    db, salonId, requiredId(id)
-  );
-
-  if (
-    (lifecycleBooking.items || []).some(
-      item => Number(item.package_covered) === 1
-    )
-  ) {
-    return atomicCoveredBookingLifecycle(
-      db,
-      salonId,
-      lifecycleBooking,
-      "delete",
-      actor,
-      ""
-    );
-  }
-
-  const bookingId = requiredId(id);
-  const booking = await getBooking(db, salonId, bookingId);
-  const now = nowIso();
-  const actorUid = typeof actor === "string" ? actor : cleanText(actor?.uid);
-
-  const results = await dbBatch(db, [
-    {
-      sql: `UPDATE bookings
-               SET status = 'cancelled',
-                   cancelled_at = COALESCE(cancelled_at, ?),
-                   deleted_at = ?,
-                   deleted_by_uid = ?,
-                   delete_reason = ?,
-                   updated_at = ?
-             WHERE salon_id = ? AND id = ? AND deleted_at IS NULL`,
-      params: [
-        now,
-        now,
-        actorUid || null,
-        "dashboard_delete",
-        now,
-        salonId,
-        bookingId,
-      ],
-    },
-    {
-      sql: "DELETE FROM booking_slot_locks WHERE salon_id = ? AND booking_id = ?",
-      params: [salonId, bookingId],
-    },
-  ]);
-
-  if (!changes(results[0])) rowNotFound("booking");
-
-  await recordAudit(
-    db,
-    salonId,
-    {
-      action: "booking_deleted",
-      entityType: "booking",
-      entityId: bookingId,
-      description:
-        "Booking removed from dashboard while financial records were preserved",
-      before: booking,
-      after: {
-        id: bookingId,
-        status: "cancelled",
-        deletedAt: now,
-        financialRecordsPreserved: true,
-      },
-      source: "dashboard",
-    },
-    actor
-  );
-
-  return {
-    id: bookingId,
-    deleted: true,
-    mode: "soft",
-    financialRecordsPreserved: true,
-  };
+export async function deleteBooking(db, salonId, id, actor = {}, execution) {
+  const booking = await getBooking(db, salonId, requiredId(id));
+  return atomicBookingLifecycle(db, salonId, booking, "delete", actor, "", execution);
 }
-
 
 /** Public slim readout: start times only (no client PII) for ChatBot day slots. */
 export async function listTakenBookingTimes(db, salonId, query = {}) {

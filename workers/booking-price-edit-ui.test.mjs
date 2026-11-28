@@ -23,16 +23,13 @@ test("booking edit exposes audited item-level price control", () => {
 });
 
 test("price validation occurs before Core write", () => {
-  const validation = page.indexOf(
-    "bookingItemPriceChanged &&"
-  );
+  const permissionCheck = /if \(\s*bookingItemPriceChanged &&\s*!canAdjustBookingPrice\s*\)\s*\{[^}]*return;/.exec(page);
+  const reasonCheck = /if \(\s*bookingItemPriceChanged &&\s*!priceAdjustmentReason\s*\)\s*\{[^}]*return;/.exec(page);
+  const write = /await updateCoreBookingFields\(\s*target\.id,\s*(?:patch|staffOnlyEdit \? \(employeePatch as Partial<Booking>\) : patch)\s*\)/.exec(page);
 
-  const write = page.indexOf(
-    "await updateCoreBookingFields(target.id, patch)"
-  );
-
-  assert.ok(validation >= 0);
-  assert.ok(write > validation);
+  assert.ok(permissionCheck && reasonCheck && write);
+  assert.ok(write.index > permissionCheck.index);
+  assert.ok(write.index > reasonCheck.index);
 });
 
 test("price increase does not invent payment", () => {

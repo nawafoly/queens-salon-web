@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { normalizeReconciliationNotice, reconciliationNoticePresentation } from "../../helpers/hr/reconciliationStatus.js";
 
 export type DashboardToastToneV2 = "success" | "danger" | "warning" | "info";
 export type DashboardToastPositionV2 =
@@ -340,17 +341,38 @@ export default function DashboardToastProviderV2({
 
   useEffect(() => {
     const onPending = (event: Event) => {
-      const {id,status} = (event as CustomEvent<{id:string;status:string}>).detail;
+      const notice = normalizeReconciliationNotice(
+        (event as CustomEvent<unknown>).detail
+      );
+
+      if (!notice || notice.status === "completed") return;
+
       const english = document.documentElement.lang === "en";
-      pushToast({id:`hr-reconciliation:${id}`,tone:"warning",persistent:true,
-        title:english ? "Saved — financial reconciliation pending" : "تم الحفظ — التسوية المالية قيد الاستكمال",
-        description:english
-          ? `${status === "needs_attention" ? "Administrator review is required" : "Recovery will retry automatically"}. Reference: ${id}`
-          : `${status === "needs_attention" ? "تحتاج مراجعة الإدارة" : "ستُعاد المحاولة تلقائيًا"}. المرجع: ${id}`});
+      const presentation = reconciliationNoticePresentation(notice, english);
+
+      if (presentation) {
+        pushToast(presentation);
+      }
     };
-    window.addEventListener("malikat:financial-reconciliation-pending",onPending);
-    return () => window.removeEventListener("malikat:financial-reconciliation-pending",onPending);
-  },[pushToast]);
+
+    const onCompleted = (event: Event) => {
+      const notice = normalizeReconciliationNotice(
+        (event as CustomEvent<unknown>).detail
+      );
+
+      if (notice?.status !== "completed") return;
+
+      dismissToast("hr-reconciliation:" + notice.id);
+    };
+
+    window.addEventListener("malikat:financial-reconciliation-pending", onPending);
+    window.addEventListener("malikat:financial-reconciliation-completed", onCompleted);
+
+    return () => {
+      window.removeEventListener("malikat:financial-reconciliation-pending", onPending);
+      window.removeEventListener("malikat:financial-reconciliation-completed", onCompleted);
+    };
+  }, [pushToast, dismissToast]);
 
   const contextValue = useMemo<DashboardToastContextValueV2>(
     () => ({ pushToast, dismissToast, clearToasts }),

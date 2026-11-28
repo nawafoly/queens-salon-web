@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Miniflare } from "miniflare";
 
 const directory = "migrations/core";
@@ -9,19 +13,25 @@ const migrations = readdirSync(directory)
   .filter(name => /^\d+.*\.sql$/.test(name))
   .sort();
 
-async function setup(t) {
-  const mf = new Miniflare({ workers: [{ config: {
+function createRuntime({ contents, persistence } = {}) {
+  return new Miniflare({ resourcePersistencePath: persistence, telemetry: { enabled: false }, workers: [{ config: {
     name: 'package-sale-test', compatibilityDate: '2026-06-24',
     manifest: {
       mainModule: 'script-0.mjs', modulesRoot: process.cwd(),
-      modules: { 'script-0.mjs': { type: 'esm', contents: 'export default {fetch(){return new Response("ok")}}' } },
+      modules: { 'script-0.mjs': { type: 'esm', contents: contents || 'export default {fetch(){return new Response("ok")}}' } },
     },
-    env: { CORE_DB: { type: 'd1', id: 'package-sale-test' } }, exports: {},
+    env: {
+  CORE_DB: { type: 'd1', id: 'package-sale-test' },
+  SALON_ID: { type: 'text', value: 'main' },
+  FIREBASE_PROJECT_ID: { type: 'text', value: 'booking-runtime-test' },
+  PACKAGES_AUTH_TEST_MODE: { type: 'text', value: 'true' },
+}, exports: {},
   }, dev: { rootPath: process.cwd() } }] });
+}
 
-  t.after(async () => {
-    await mf.dispose();
-  });
+async function setup(t, runtime) {
+  const mf = runtime || createRuntime();
+  if (!runtime) t.after(() => mf.dispose());
 
   const db = await mf.getD1Database("CORE_DB");
 
@@ -60,16 +70,14 @@ async function setup(t) {
       END, rowid
     `).all();
 
-    for (const row of schema) {
+    for (let start = 0; start < schema.length; start += 48) {
+      const chunk = schema.slice(start, start + 48);
       try {
-        await db.prepare(row.sql).run();
+        await db.batch(chunk.map(({ sql }) => db.prepare(sql)));
       } catch (error) {
-        throw new Error(
-          `Miniflare schema ${row.name}: ${error.message}`
-        );
+        throw new Error("Miniflare schema near " + chunk[0].name + ": " + error.message, { cause: error });
       }
     }
-
   } finally {
     parser.close();
   }
@@ -241,17 +249,15 @@ async function guestContractSnapshot(db) {
   ).results;
 
   const snapshot = {};
-
-  for (const { name } of tables) {
-    assert.match(name, /^[A-Za-z0-9_]+$/);
-
-    const rows = await db.prepare(
-      `SELECT * FROM "${name}"`
-    ).all();
-
-    snapshot[name] = rows.results
-      .map(row => JSON.stringify(row))
-      .sort();
+  for (let start = 0; start < tables.length; start += 48) {
+    const chunk = tables.slice(start, start + 48);
+    const rows = await db.batch(chunk.map(({ name }) => {
+      assert.match(name, /^[A-Za-z0-9_]+$/);
+      return db.prepare("SELECT * FROM \"" + name + "\"");
+    }));
+    for (const [index, result] of rows.entries()) {
+      snapshot[chunk[index].name] = result.results.map(row => JSON.stringify(row)).sort();
+    }
   }
 
   return snapshot;
@@ -5918,4 +5924,402 @@ test("B04 F621 disabled owner cannot replay committed cancellation",async t=>{
     await guestContractSnapshot(db),
     before
   );
+});
+
+let workerBundle;
+function bundledCoreWorker() {
+  if (!workerBundle) {
+    const require = createRequire(import.meta.url);
+    const { build } = createRequire(require.resolve("wrangler"))("esbuild");
+    workerBundle = build({
+      entryPoints: ["workers/core/worker.js"],
+      bundle: true,
+      write: false,
+      format: "esm",
+      target: "es2022",
+      platform: "browser",
+      external: ["cloudflare:*"],
+    }).then(result => result.outputFiles[0].text);
+  }
+  return workerBundle;
+}
+
+async function f64Runtime(t, { seedBooking = true } = {}) {
+  const contents = await bundledCoreWorker();
+  const persistence = await mkdtemp(join(tmpdir(), "malikat-f64-"));
+  let runtime = createRuntime({ contents, persistence });
+  const db = await setup(t, runtime);
+  t.after(() => runtime.dispose());
+  if (seedBooking) await seedActualCoreBooking(db);
+  await f621SeedAuthority(db);
+  return {
+    db,
+    async restart() {
+      await runtime.dispose();
+      runtime = createRuntime({ contents, persistence });
+      return runtime.getD1Database("CORE_DB");
+    },
+    async send(id, action, key, body = {}, auth = "test:owner1:owner") {
+      const method = action === "delete" ? "DELETE" : action === "patch" ? "PATCH" : "POST";
+      const encoded = encodeURIComponent(id);
+      const url = action === "rollback"
+        ? "/api/core/internal/bookings/" + encoded + "/rollback"
+        : "/api/core/bookings/" + encoded + (method === "POST" ? "/" + action : "");
+      const response = await runtime.dispatchFetch("https://worker.test" + url, {
+        method,
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": key,
+          ...(auth ? { Authorization: "Bearer " + auth } : {}),
+        },
+        ...(method === "DELETE" ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: response.status, body: await response.json() };
+    },
+  };
+}
+
+async function f64Booking(db, id, startTime = "15:00") {
+  const payload = { ...actualBookingPayload(id), startTime };
+  const { createBooking } = await e1BookingRepository();
+  return createBooking(db, "main", payload, { uid: "owner1" });
+}
+
+test("B04 F64 actual Worker HTTP replays a dropped response after restart and later deletion", async t => {
+  const testRuntime = await f64Runtime(t);
+  const id = "f64-lost-response";
+  await f64Booking(testRuntime.db, id);
+  const patch = { notes: "Persisted edit" };
+
+  // Drop the successful HTTP envelope, then close the Worker and its D1 connection.
+  await testRuntime.send(id, "patch", "f64-lost", patch);
+  const db = await testRuntime.restart();
+  const before = await guestContractSnapshot(db);
+  const replay = await testRuntime.send(id, "patch", "f64-lost", patch);
+  assert.equal(replay.status, 200, JSON.stringify(replay));
+  assert.deepEqual(replay.body.receipt, {
+    version: "booking-lifecycle-v1", operationId: "f64-lost", bookingId: id,
+    action: "patch", revision: 1, outcome: "applied",
+  });
+  assert.equal(replay.body.data.notes, patch.notes);
+  assert.deepEqual(await guestContractSnapshot(db), before);
+
+  const later = await testRuntime.send(id, "reschedule", "f64-later", { startTime: "16:00" });
+  assert.equal(later.status, 200, JSON.stringify(later));
+  const current = await testRuntime.send(id, "patch", "f64-lost", patch);
+  assert.deepEqual(current.body.receipt, replay.body.receipt);
+  assert.equal(current.body.data.start_time, "16:00");
+
+  const deleted = await testRuntime.send(id, "delete", "f64-delete");
+  assert.equal(deleted.status, 200, JSON.stringify(deleted));
+  const deletedSnapshot = await guestContractSnapshot(db);
+  assert.deepEqual(await testRuntime.send(id, "delete", "f64-delete"), deleted);
+  const historical = await testRuntime.send(id, "patch", "f64-lost", patch);
+  assert.equal(historical.status, 200);
+  assert.equal(historical.body.data, null);
+  assert.deepEqual(historical.body.receipt, replay.body.receipt);
+  assert.deepEqual(await guestContractSnapshot(db), deletedSnapshot);
+});
+
+test("B04 F64 actual Worker HTTP groups identical executions and rejects unauthorized or changed replays", async t => {
+  const { db, send } = await f64Runtime(t);
+  const id = "f64-concurrent";
+  await f64Booking(db, id);
+  const body = { reason: "local fixture" };
+  const attempts = await Promise.all([send(id, "cancel", "f64-once", body), send(id, "cancel", "f64-once", body)]);
+  assert.ok(attempts.some(response => response.status === 200), JSON.stringify(attempts));
+  assert.ok(attempts.every(response => [200, 409].includes(response.status)));
+  const replay = await send(id, "cancel", "f64-once", body);
+  assert.equal(replay.body.receipt.revision, 1);
+  const snapshot = await guestContractSnapshot(db);
+  assert.equal(snapshot.booking_lifecycle_receipts.length, 1);
+  assert.equal(snapshot.audit_logs.filter(row => JSON.parse(row).action === "booking_cancelled").length, 1);
+  assert.equal((await send(id, "cancel", "f64-once", { reason: "changed" })).status, 409);
+  assert.equal((await send(id, "cancel", "f64-once", body, "test:f621-owner2:owner")).status, 409);
+  assert.equal((await send(id, "cancel", "f64-once", body, null)).status, 401);
+  assert.equal((await send(id, "cancel", "f64-once", { ...body, salon_id: "other" })).status, 403);
+  assert.deepEqual(await guestContractSnapshot(db), snapshot);
+
+  await db.prepare("UPDATE app_users SET primary_role = 'client' WHERE id = 'owner1'").run();
+  assert.equal((await send(id, "cancel", "f64-once", body)).status, 403);
+  await db.prepare("UPDATE app_users SET primary_role = 'owner', status = 'disabled' WHERE id = 'owner1'").run();
+  assert.equal((await send(id, "cancel", "f64-once", body)).status, 403);
+
+  const permissionId = "f64-permission-revocation";
+  await f64Booking(db, permissionId);
+  await db.prepare("UPDATE app_users SET primary_role = 'admin' WHERE id = 'f621-owner2'").run();
+  const admin = "test:f621-owner2:admin";
+  await db.prepare("INSERT INTO user_permissions " +
+    "(id, salon_id, user_id, permission_key, effect, created_at, updated_at) " +
+    "VALUES (?, 'main', 'f621-owner2', 'bookings.cancel', 'allow', ?, ?)")
+    .bind(permissionId, new Date().toISOString(), new Date().toISOString()).run();
+  const allowed = await send(permissionId, "cancel", permissionId, body, admin);
+  assert.equal(allowed.status, 200, JSON.stringify(allowed));
+  await db.prepare("UPDATE user_permissions SET effect = 'deny' WHERE id = ?").bind(permissionId).run();
+  const deniedSnapshot = await guestContractSnapshot(db);
+  const denied = await send(permissionId, "cancel", permissionId, body, admin);
+  assert.equal(denied.status, 403, JSON.stringify(denied));
+  assert.equal(denied.body.error, "core_auth:missing_permission");
+  assert.deepEqual(await guestContractSnapshot(db), deniedSnapshot);
+});
+
+test("B04 F64 actual Worker rejects missing and corrupted commit evidence without a mutation", async t => {
+  const { db, send } = await f64Runtime(t);
+  const id = "f64-invalid-evidence";
+  await f64Booking(db, id);
+  assert.equal((await send(id, "patch", "f64-corrupt", { notes: "Committed" })).status, 200);
+  await db.prepare("UPDATE core_idempotency_operations SET response_body = '{}' WHERE operation_id = 'f64-corrupt'").run();
+  const corrupt = await guestContractSnapshot(db);
+  const rejected = await send(id, "patch", "f64-corrupt", { notes: "Committed" });
+  assert.equal(rejected.status, 409);
+  assert.equal(rejected.body.error, "core_booking:execution_evidence_unverified");
+  assert.deepEqual(await guestContractSnapshot(db), corrupt);
+  assert.equal((await send(id, "patch", "f64-missing", { notes: "Later" })).status, 200);
+  await db.prepare("DELETE FROM booking_lifecycle_receipts WHERE operation_id = 'f64-missing'").run();
+  const missing = await guestContractSnapshot(db);
+  const noEvidence = await send(id, "patch", "f64-missing", { notes: "Later" });
+  assert.equal(noEvidence.status, 409);
+  assert.equal(noEvidence.body.error, "core_booking:execution_evidence_unverified");
+  assert.deepEqual(await guestContractSnapshot(db), missing);
+});
+
+test("B04 F64 and F8 actual Worker rolls back package completion when execution and reconciliation writes fail", async t => {
+  const { db, send } = await f64Runtime(t, { seedBooking: false });
+  const id = "f64-multi-item";
+  await e3CreateMultiCoveredBooking(db, id);
+  const faults = [
+    ["UPDATE OF lifecycle_revision", "bookings"],
+    ["UPDATE", "client_packages"],
+    ["INSERT", "package_transactions"],
+    ["INSERT", "audit_logs"],
+    ["INSERT", "booking_lifecycle_receipts"],
+    ["UPDATE OF state", "core_idempotency_operations"],
+    ["UPDATE", "booking_reconciliation_jobs"],
+  ];
+  for (const [event, table] of faults) {
+    await t.test(table, async () => {
+      await db.prepare("CREATE TRIGGER f64_inject BEFORE " + event + " ON " + table +
+        " BEGIN SELECT RAISE(ABORT, 'f64 injected transaction failure'); END").run();
+      const before = await guestContractSnapshot(db);
+      try {
+        const response = await send(id, "complete", "f64-complete");
+        assert.equal(response.status, 500, JSON.stringify(response));
+        assert.deepEqual(await guestContractSnapshot(db), before);
+      } finally {
+        await db.prepare("DROP TRIGGER f64_inject").run();
+      }
+    });
+  }
+  const completed = await send(id, "complete", "f64-complete");
+  assert.equal(completed.status, 200, JSON.stringify(completed));
+  assert.deepEqual(await send(id, "complete", "f64-complete"), completed);
+  const repeated = await send(id, "complete", "f64-terminal");
+  assert.equal(repeated.status, 200);
+  assert.equal(repeated.body.receipt.outcome, "no_op");
+  assert.equal(repeated.body.receipt.revision, 1);
+  assert.deepEqual(await d6PackageBalance(db), { total: 3, remaining: 1, reserved: 0, used: 2 });
+  assert.equal((await e1Ledger(db, id)).filter(row => row.type === "consume").length, 2);
+});
+
+test("B04 F64 actual Worker internal rollback preserves evidence and blocks financial records", async t => {
+  const { db, send } = await f64Runtime(t);
+  const id = "f64-rollback";
+  await f64Booking(db, id);
+  await db.prepare("UPDATE bookings SET source = 'internal', party_id = 'fixture-party' WHERE id = ?").bind(id).run();
+  const before = await guestContractSnapshot(db);
+  const rollback = await send(id, "rollback", "f64-rollback");
+  assert.equal(rollback.status, 200, JSON.stringify(rollback));
+  assert.equal(rollback.body.receipt.action, "rollback");
+  assert.equal(rollback.body.data.status, "cancelled");
+  const after = await guestContractSnapshot(db);
+  assert.deepEqual(after.payments, before.payments);
+  assert.deepEqual(after.invoices, before.invoices);
+  assert.deepEqual(await send(id, "rollback", "f64-rollback"), rollback);
+  assert.deepEqual(await guestContractSnapshot(db), after);
+
+  const paidId = "f64-paid-rollback";
+  await f64Booking(db, paidId);
+  await db.prepare("UPDATE bookings SET source = 'internal', party_id = 'fixture-paid-party' WHERE id = ?").bind(paidId).run();
+  const { createPayment } = await import("./core/repositories/payments.js");
+  await createPayment(db, "main", { bookingId: paidId, amountHalalas: 1500, method: "cash" }, { uid: "owner1" });
+  const paid = await guestContractSnapshot(db);
+  const rejected = await send(paidId, "rollback", "f64-paid-rollback");
+  assert.equal(rejected.status, 409, JSON.stringify(rejected));
+  assert.equal(rejected.body.error, "core_booking:internal_rollback_financial_records_exist");
+  assert.deepEqual(await guestContractSnapshot(db), paid);
+});
+
+test("B04 F64 stale ordinary reschedule cannot commit when updated_at is unchanged", async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+  const id = "f64-same-timestamp";
+  await f64Booking(db, id);
+  const before = await e1BookingState(db, id);
+  const { rescheduleBooking } = await e1BookingRepository();
+  let winner;
+  const intercepted = e52InterceptBatch(db, async () => {
+    winner = await rescheduleBooking(db, "main", id, { startTime: "16:00" });
+    await db.prepare("UPDATE bookings SET updated_at = ? WHERE id = ?").bind(before.updated_at, id).run();
+  });
+  await assert.rejects(
+    rescheduleBooking(intercepted, "main", id, { startTime: "17:00" }),
+    { code: "core_booking:concurrent_modification" }
+  );
+  const current = await e1BookingState(db, id);
+  assert.equal(current.lifecycle_revision, 1);
+  assert.equal(current.updated_at, before.updated_at);
+  assert.equal(current.start_time, winner.start_time);
+  const locks = await e1Locks(db, id);
+  assert.equal(locks.length, 6);
+  assert.ok(locks.every(row => row.slot_time >= "16:00" && row.slot_time < "16:30"));
+});
+
+test("B04 F64 and F7 retries cashback failure with the committed booking and payment intact", async t => {
+  const { db, send } = await f64Runtime(t);
+  const id = "f64-cashback-recovery";
+  await f64Booking(db, id);
+  const { upsertCashbackPolicy } = await import("./core/repositories/cashback.js");
+  const { createPayment } = await import("./core/repositories/payments.js");
+  const { recoverBookingReconciliation } = await import("./core/repositories/booking-reconciliation.js");
+  await upsertCashbackPolicy(db, "main", { enabled: true, earnBps: 1000 }, "owner1");
+  await createPayment(db, "main", { bookingId: id, amountHalalas: 7500, method: "cash" }, { uid: "owner1" });
+
+  await db.prepare("CREATE TRIGGER f64_cashback_fault BEFORE INSERT ON cashback_wallet_transactions " +
+    "BEGIN SELECT RAISE(ABORT, 'local cashback injection'); END").run();
+  const before = await guestContractSnapshot(db);
+  const completed = await send(id, "complete", "f64-cashback-retry");
+  assert.equal(completed.status, 202, JSON.stringify(completed));
+  assert.equal(completed.body.receipt.outcome, "applied");
+  const pending = await guestContractSnapshot(db);
+  for (const table of ["payments", "refunds", "invoices", "income_entries", "cashback_wallet_transactions"]) {
+    assert.deepEqual(pending[table], before[table], table);
+  }
+  const job = () => db.prepare("SELECT * FROM booking_reconciliation_jobs WHERE booking_id = ?").bind(id).first();
+  const failed = await job();
+  assert.equal(failed.state, "pending");
+  assert.equal(failed.last_error, "cashback");
+  assert.equal(failed.attempts, 1);
+  const pendingReplay = await send(id, "complete", "f64-cashback-retry");
+  assert.equal(pendingReplay.status, 202);
+  assert.deepEqual(pendingReplay.body.receipt, completed.body.receipt);
+  assert.equal(pendingReplay.body.reconciliation.effect, "cashback");
+  assert.deepEqual(await guestContractSnapshot(db), pending);
+
+  await db.prepare("DROP TRIGGER f64_cashback_fault").run();
+  await db.prepare("UPDATE booking_reconciliation_jobs SET next_attempt_at = 0 WHERE booking_id = ?").bind(id).run();
+  await Promise.all([recoverBookingReconciliation(db, "main"), recoverBookingReconciliation(db, "main")]);
+  assert.equal((await job()).state, "completed");
+  assert.equal((await job()).attempts, 2);
+  const { results } = await db.prepare(
+    "SELECT type, amount_halalas FROM cashback_wallet_transactions WHERE booking_id = ?"
+  ).bind(id).all();
+  assert.deepEqual(results, [{ type: "earn", amount_halalas: 750 }]);
+  const recovered = await guestContractSnapshot(db);
+  assert.equal((await send(id, "complete", "f64-cashback-retry")).status, 200);
+  await recoverBookingReconciliation(db, "main");
+  assert.deepEqual(await guestContractSnapshot(db), recovered);
+
+  const deletion = await send(id, "delete", "f64-delete-preserves-cashback");
+  assert.equal(deletion.status, 200, JSON.stringify(deletion));
+  await recoverBookingReconciliation(db, "main");
+  const deleted = await guestContractSnapshot(db);
+  assert.deepEqual(deleted.cashback_wallet_transactions, recovered.cashback_wallet_transactions);
+  assert.deepEqual(deleted.payments, recovered.payments);
+});
+
+test("B04 F64 actual Worker fences competing ordinary and package reschedules", async t => {
+  const { db, send } = await f64Runtime(t, { seedBooking: false });
+  const coveredId = "f64-covered-reschedule";
+  await e1CreateCoveredBooking(db, coveredId);
+  const ordinaryId = "f64-ordinary-reschedule";
+  await f64Booking(db, ordinaryId, "13:00");
+
+  for (const id of [ordinaryId, coveredId]) {
+    await t.test(id, async () => {
+      const before = await e1Ledger(db, id);
+      const requests = [
+        send(id, "reschedule", id + "-16", { startTime: "16:00" }),
+        send(id, "reschedule", id + "-17", { startTime: "17:00" }),
+      ];
+      const attempts = await Promise.all(requests);
+      const applied = attempts.filter(response => response.status === 200);
+      assert.ok(applied.length, JSON.stringify(attempts));
+      assert.ok(attempts.every(response => [200, 409].includes(response.status)), JSON.stringify(attempts));
+      const revisions = applied.map(response => response.body.receipt.revision).sort();
+      assert.deepEqual(revisions, applied.length === 1 ? [1] : [1, 2]);
+      const booking = await e1BookingState(db, id);
+      assert.equal(booking.lifecycle_revision, revisions.at(-1));
+      const locks = await e1Locks(db, id);
+      assert.equal(locks.length, 6);
+      assert.equal(locks.map(lock => lock.slot_time).sort()[0], booking.start_time);
+      assert.deepEqual(await e1Ledger(db, id), before);
+      await send(id, "cancel", id + "-release");
+    });
+  }
+});
+
+test("B04 F8 actual Worker rolls back reschedule at item and slot writes", async t => {
+  const { db, send } = await f64Runtime(t);
+  const id = "f64-reschedule-fault";
+  await f64Booking(db, id);
+  const body = { startTime: "17:00" };
+  for (const [event, table] of [["UPDATE", "booking_items"], ["INSERT", "booking_slot_locks"]]) {
+    await t.test(table, async () => {
+      await db.prepare("CREATE TRIGGER f64_reschedule_inject BEFORE " + event + " ON " + table +
+        " BEGIN SELECT RAISE(ABORT, 'f64 reschedule failure'); END").run();
+      const before = await guestContractSnapshot(db);
+      try {
+        const attempt = await send(id, "reschedule", id, body);
+        assert.equal(attempt.status, 500, JSON.stringify(attempt));
+        assert.deepEqual(await guestContractSnapshot(db), before);
+      } finally {
+        await db.prepare("DROP TRIGGER f64_reschedule_inject").run();
+      }
+    });
+  }
+  const response = await send(id, "reschedule", id, body);
+  assert.equal(response.status, 200, JSON.stringify(response));
+  assert.equal(response.body.data.start_time, body.startTime);
+  assert.equal(response.body.receipt.revision, 1);
+});
+
+test("B04 F8 booking discount usage and booking writes commit together", async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+  await db.prepare("INSERT INTO discounts " +
+    "(id, salon_id, name, type, value, active, usage_limit, used_count, created_at, updated_at) " +
+    "VALUES ('f64-limited', 'main', 'Fixture offer', 'fixed', 100, 1, 1, 0, ?, ?)")
+    .bind(new Date().toISOString(), new Date().toISOString()).run();
+  const payload = {
+    ...actualBookingPayload("f64-discount-fault"),
+    discountSnapshot: { source: "offer", sourceId: "f64-limited" },
+  };
+
+  await db.prepare("CREATE TRIGGER f64_discount_inject BEFORE UPDATE OF used_count ON discounts " +
+    "BEGIN SELECT RAISE(ABORT, 'f64 discount failure'); END").run();
+  const before = await guestContractSnapshot(db);
+  const failed = await d6BookingRequest(db, payload);
+  assert.equal(failed.status, 500);
+  assert.deepEqual(await guestContractSnapshot(db), before);
+  await db.prepare("DROP TRIGGER f64_discount_inject").run();
+
+  const { createBooking } = await e1BookingRepository();
+  const second = {
+    ...actualBookingPayload("f64-discount-competitor"),
+    startTime: "17:00",
+    discountSnapshot: payload.discountSnapshot,
+  };
+  const competing = await Promise.allSettled([payload, second].map(input =>
+    createBooking(db, "main", input, { uid: "owner1" })
+  ));
+  assert.equal(competing.filter(result => result.status === "fulfilled").length, 1);
+  const loser = competing.find(result => result.status === "rejected");
+  assert.equal(loser.reason.code, "core_discount:usage_limit_reached");
+  const snapshot = await guestContractSnapshot(db);
+  assert.equal(snapshot.bookings.length, 1);
+  assert.equal(snapshot.invoices.length, 1);
+  assert.equal(snapshot.booking_items.length, 1);
+  assert.equal(snapshot.booking_slot_locks.length, 6);
+  assert.equal(JSON.parse(snapshot.discounts[0]).used_count, 1);
+  assert.equal(snapshot.audit_logs.filter(row => JSON.parse(row).action === "booking_created").length, 1);
 });

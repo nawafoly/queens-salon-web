@@ -4190,3 +4190,259 @@ test('HR09G8B3 canonical entitlement without attendance returns explicit null ev
 
   console.log('PASS: explicit no-event state without false entitlement');
 });
+
+
+async function g1State(
+  f,
+  operationId,
+  requestedEmployee=employeeId,
+  requestedSalon=salonId
+) {
+  const {
+    getWeeklyRestReschedulingState
+  } = await import(
+    "./core/repositories/weekly-rest-rescheduling.js"
+  );
+
+  return getWeeklyRestReschedulingState(
+    f.core,
+    requestedSalon,
+    requestedEmployee,
+    operationId
+  );
+}
+
+async function g1Snapshot(f) {
+  return {
+    domain:await f.snapshot(),
+    financialOperations:await restSwapPayrollJobs(f.core),
+    events:await f.rows("employee_weekly_rest_events")
+  };
+}
+
+test("G1 canonical state preserves pending finance",async t=>{
+  const f=await fixture(t);
+  const created=await f.create();
+
+  const before=await g1Snapshot(f);
+
+  const state=await g1State(
+    f,created.operation.id
+  );
+
+  assert.equal(state.operation.id,created.operation.id);
+  assert.equal(state.operation.employee_id,employeeId);
+  assert.equal(state.operation.salon_id,salonId);
+  assert.equal(state.operationStateFresh,true);
+  assert.equal(state.operation.status,"active");
+
+  assert.deepEqual(state.reconciliation,{
+    status:"recovery_pending",
+    financeCompleted:false,
+    operationCount:2,
+    completedCount:0
+  });
+
+  assert.equal(state.operation.rest_review_checked,0);
+  assert.equal(state.operation.rest_review_event_id,null);
+  assert.equal(state.operation.rest_review_status,null);
+  assert.equal(state.operation.rest_review_worked_minutes,null);
+
+  assert.deepEqual(await g1Snapshot(f),before);
+});
+
+test("G1 canonical finance completion requires both durable jobs",async t=>{
+  const f=await fixture(t);
+  const created=await f.create();
+
+  const {
+    recoverHrPayrollOperations
+  }=await import(
+    "./core/repositories/hr-payroll-operations.js"
+  );
+
+  await recoverHrPayrollOperations(
+    f.core,
+    {externalAttendanceDb:f.attendance}
+  );
+
+  const before=await g1Snapshot(f);
+
+  const state=await g1State(
+    f,created.operation.id
+  );
+
+  assert.equal(state.operationStateFresh,true);
+
+  assert.deepEqual(state.reconciliation,{
+    status:"completed",
+    financeCompleted:true,
+    operationCount:2,
+    completedCount:2
+  });
+
+  assert.equal(state.operation.rest_review_checked,0);
+  assert.equal(state.operation.rest_review_event_id,null);
+
+  assert.equal(
+    (await f.rows("employee_comp_time_ledger")).length,
+    0
+  );
+
+  assert.deepEqual(await g1Snapshot(f),before);
+});
+
+test("G1 foreign employee cannot read canonical rest state",async t=>{
+  const f=await fixture(t);
+  const created=await f.create();
+
+  const before=await g1Snapshot(f);
+
+  await assert.rejects(
+    g1State(
+      f,
+      created.operation.id,
+      "foreign-employee"
+    ),
+    error=>error.status===404 &&
+      error.code===
+        "core_weekly_rest_rescheduling:operation_not_found"
+  );
+
+  assert.deepEqual(await g1Snapshot(f),before);
+});
+
+test("G1 foreign salon cannot read canonical rest state",async t=>{
+  const f=await fixture(t);
+  const created=await f.create();
+
+  const before=await g1Snapshot(f);
+
+  await assert.rejects(
+    g1State(
+      f,
+      created.operation.id,
+      employeeId,
+      "foreign-salon"
+    ),
+    error=>error.status===404 &&
+      error.code===
+        "core_weekly_rest_rescheduling:operation_not_found"
+  );
+
+  assert.deepEqual(await g1Snapshot(f),before);
+});
+
+test("G1 missing operation cannot synthesize completed evidence",async t=>{
+  const f=await fixture(t);
+
+  const before=await g1Snapshot(f);
+
+  await assert.rejects(
+    g1State(f,"unknown-operation"),
+    error=>error.status===404 &&
+      error.code===
+        "core_weekly_rest_rescheduling:operation_not_found"
+  );
+
+  assert.deepEqual(await g1Snapshot(f),before);
+});
+
+test("G1 concurrent state reads cannot create financial effects",async t=>{
+  const f=await fixture(t);
+  const created=await f.create();
+
+  const before=await g1Snapshot(f);
+
+  const results=await Promise.all(
+    Array.from(
+      {length:12},
+      ()=>g1State(f,created.operation.id)
+    )
+  );
+
+  for(const state of results) {
+    assert.deepEqual(state,results[0]);
+    assert.equal(state.reconciliation.financeCompleted,false);
+    assert.equal(state.reconciliation.operationCount,2);
+  }
+
+  assert.deepEqual(await g1Snapshot(f),before);
+});
+
+test("G1 finance recovery cannot manufacture compensation credit",async t=>{
+  const f=await fixture(t);
+  const created=await f.create();
+
+  const {
+    recoverHrPayrollOperations
+  }=await import(
+    "./core/repositories/hr-payroll-operations.js"
+  );
+
+  const beforeLedger=await f.rows(
+    "employee_comp_time_ledger"
+  );
+
+  const beforeEvents=await f.rows(
+    "employee_weekly_rest_events"
+  );
+
+  await recoverHrPayrollOperations(
+    f.core,
+    {externalAttendanceDb:f.attendance}
+  );
+
+  await recoverHrPayrollOperations(
+    f.core,
+    {externalAttendanceDb:f.attendance}
+  );
+
+  const state=await g1State(
+    f,created.operation.id
+  );
+
+  assert.equal(state.reconciliation.financeCompleted,true);
+  assert.equal(state.reconciliation.completedCount,2);
+
+  assert.deepEqual(
+    await f.rows("employee_comp_time_ledger"),
+    beforeLedger
+  );
+
+  assert.deepEqual(
+    await f.rows("employee_weekly_rest_events"),
+    beforeEvents
+  );
+});
+
+test("G1 state reads cannot modify attendance or payroll evidence",async t=>{
+  const f=await fixture(t);
+  const created=await f.create();
+
+  async function rows(db,table) {
+    return (await db.prepare(
+      "SELECT * FROM "+table
+    ).all()).results.map(
+      row=>JSON.stringify(row)
+    ).sort();
+  }
+
+  const snapshot=async()=>({
+    coreAttendance:await rows(
+      f.core,"attendance_records"
+    ),
+    externalAttendance:await rows(
+      f.attendance,"attendance_records"
+    ),
+    payroll:await f.rows("payroll_entries"),
+    absences:await f.rows("employee_absences")
+  });
+
+  const before=await snapshot();
+
+  await g1State(f,created.operation.id);
+  await g1State(f,created.operation.id);
+
+  assert.deepEqual(await snapshot(),before);
+});

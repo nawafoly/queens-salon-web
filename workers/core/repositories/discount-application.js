@@ -108,6 +108,35 @@ async function assertPerClientLimit(db, salonId, clientId, row, request) {
   }
 }
 
+export function discountUsageStatements(salonId, discountId, now, booking) {
+  const bookingLimit = booking ? `
+    AND active = 1 AND deleted_at IS NULL
+    AND (starts_at IS NULL OR starts_at = '' OR SUBSTR(starts_at, 1, 10) <= SUBSTR(?, 1, 10))
+    AND (ends_at IS NULL OR ends_at = '' OR SUBSTR(ends_at, 1, 10) >= SUBSTR(?, 1, 10))
+    AND (per_client_limit IS NULL OR per_client_limit <= 0 OR per_client_limit > (
+      SELECT COUNT(*) FROM bookings b
+      WHERE b.salon_id = discounts.salon_id AND b.client_id = ? AND b.id <> ?
+        AND b.deleted_at IS NULL AND LOWER(COALESCE(b.status, '')) NOT IN ('cancelled', 'canceled')
+        AND json_valid(b.discount_snapshot_json)
+        AND CASE WHEN json_valid(b.discount_snapshot_json) THEN COALESCE(
+          json_extract(b.discount_snapshot_json, '$.sourceId'),
+          json_extract(b.discount_snapshot_json, '$.source_id')
+        ) END = discounts.id
+    ))` : "";
+  return [
+    {
+      sql: `UPDATE discounts SET used_count = used_count + 1, updated_at = ?
+        WHERE salon_id = ? AND id = ? AND (usage_limit IS NULL OR used_count < usage_limit)
+        ${bookingLimit}`,
+      params: [now, salonId, discountId, ...(booking ? [now, now, booking.clientId, booking.id] : [])],
+    },
+    {
+      sql: "INSERT INTO booking_lifecycle_cas_guard (id) SELECT NULL WHERE changes() <> 1",
+      params: [],
+    },
+  ];
+}
+
 export async function resolveBookingDiscount(db, salonId, clientId, bookingSource, rows, data, actor = {}) {
   const request = parseSnapshot(data.discountSnapshot || data.discount_snapshot || data.discount_snapshot_json);
   const subtotal = rows.reduce((sum, row) => sum + Math.max(0, Number(row.total_halalas || 0)), 0);

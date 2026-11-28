@@ -4,6 +4,7 @@ import {
   activeFlag,
   cleanText,
   dbAll,
+  dbBatch,
   dbFirst,
   dbRun,
   generatedId,
@@ -16,7 +17,8 @@ import {
   updateById,
 } from '../d1.js';
 import { AppError } from '../errors.js';
-import { recordAudit } from './audit.js';
+import { auditInsertStatement, recordAudit } from './audit.js';
+import { discountUsageStatements } from './discount-application.js';
 
 function normalizeCode(value) {
   return cleanText(value).toUpperCase();
@@ -282,19 +284,18 @@ export async function deleteDiscount(db, salonId, id, actor = {}) {
 }
 
 export async function incrementDiscountUsage(db, salonId, id, actor = {}) {
-  const before = await getDiscount(db, salonId, id);
-  if (before.usage_limit !== null && Number(before.used_count || 0) >= Number(before.usage_limit)) {
-    throw new AppError(409, 'core_discount:usage_limit_reached');
+  const discount = await getDiscount(db, salonId, id);
+  const audit = auditInsertStatement(salonId, {
+    action: 'offer_used', entityType: 'offer', entityId: discount.id,
+    description: 'Offer usage incremented', after: { increment: 1 }, source: 'checkout',
+  }, actor).statement;
+  try {
+    await dbBatch(db, [...discountUsageStatements(salonId, discount.id, nowIso()), audit]);
+  } catch (error) {
+    if (/booking_lifecycle_cas_guard\.id/i.test(cleanText(error?.message))) {
+      throw new AppError(409, 'core_discount:usage_limit_reached');
+    }
+    throw error;
   }
-  await dbRun(
-    db,
-    'UPDATE discounts SET used_count = used_count + 1, updated_at = ? WHERE salon_id = ? AND id = ?',
-    [nowIso(), salonId, requiredId(id)]
-  );
-  const row = await getDiscount(db, salonId, id);
-  await recordAudit(db, salonId, {
-    action: 'offer_used', entityType: 'offer', entityId: id,
-    description: 'Offer usage incremented', before, after: row, source: 'checkout',
-  }, actor);
-  return row;
+  return getDiscount(db, salonId, discount.id);
 }

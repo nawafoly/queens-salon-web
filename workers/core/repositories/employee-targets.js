@@ -784,9 +784,9 @@ function buildRefundLedgerRows(serviceRows, refunds, period, now, identityIndex 
   return ledger;
 }
 
-async function insertLedgerRows(db, rows) {
-  if (!rows.length) return [];
-  await dbBatch(db, rows.map((row) => ({
+async function insertLedgerRows(db, rows, before = []) {
+  if (!rows.length && !before.length) return [];
+  await dbBatch(db, [...before, ...rows.map((row) => ({
     sql: `INSERT OR REPLACE INTO employee_target_ledger
       (id, salon_id, employee_id, booking_id, booking_item_id, service_id, package_session_id,
        transaction_type, gross_amount, discount_amount, refund_amount, eligible_amount,
@@ -813,7 +813,7 @@ async function insertLedgerRows(db, rows) {
       row.created_at,
       row.updated_at,
     ],
-  })));
+  }))]);
   return rows;
 }
 
@@ -840,7 +840,7 @@ export async function rebuildEmployeeTargetLedgerForPeriod(db, salonId, data = {
   return { period, inserted: rows.length };
 }
 
-export async function refreshEmployeeTargetLedgerForBooking(db, salonId, bookingId) {
+export async function refreshEmployeeTargetLedgerForBooking(db, salonId, bookingId, guard) {
   const id = cleanText(bookingId);
   if (!id) return { inserted: 0 };
   const booking = await dbFirst(db, 'SELECT * FROM bookings WHERE salon_id = ? AND id = ? LIMIT 1', [salonId, id]);
@@ -849,20 +849,19 @@ export async function refreshEmployeeTargetLedgerForBooking(db, salonId, booking
   const period = await payrollPeriodForDate(db, salonId, dateKey);
   if (!period) return { inserted: 0, skipped: 'payroll_period_missing' };
   const now = nowIso();
-  await dbRun(
-    db,
-    `DELETE FROM employee_target_ledger
+  const removal = {
+    sql: `DELETE FROM employee_target_ledger
       WHERE salon_id = ? AND booking_id = ?
         AND transaction_type IN ('service_completed', 'service_refund', 'package_session', 'reversal')`,
-    [salonId, id]
-  );
+    params: [salonId, id],
+  };
   const identityIndex = await loadTargetIdentityIndex(db, salonId);
   const serviceRows = await bookingRowsForPeriod(db, salonId, period.month_start, period.month_end, id);
   const refunds = await refundRowsForPeriod(db, salonId, period.month_start, period.month_end, id);
   const rows = await insertLedgerRows(db, [
     ...buildServiceLedgerRows(serviceRows, period, now, identityIndex),
     ...buildRefundLedgerRows(serviceRows, refunds, period, now, identityIndex),
-  ]);
+  ], guard ? [guard, removal] : [removal]);
   return { inserted: rows.length, period };
 }
 

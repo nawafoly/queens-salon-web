@@ -1,5 +1,5 @@
 import { auth } from "./firebase";
-import { pendingReconciliations } from "../helpers/hr/reconciliationStatus.js";
+import { pendingResponseReconciliations, confirmedResponseReconciliations } from "../helpers/hr/reconciliationStatus.js";
 import { requireCoreWorkerUrl } from "../config/dataSourceFlags";
 
 export class CoreApiError extends Error {
@@ -269,10 +269,20 @@ async function requestOnce<T>(
       );
     }
 
-    const result = payload.data ?? payload;
-    if (typeof window !== "undefined") for (const operation of pendingReconciliations(result)) {
-      window.dispatchEvent(new CustomEvent("malikat:financial-reconciliation-pending",{detail:operation}));
+    const result = Object.prototype.hasOwnProperty.call(payload, "data")
+      ? payload.data
+      : payload;
+
+    if (typeof window !== "undefined") {
+      for (const operation of pendingResponseReconciliations(payload, response.status, operationId)) {
+        window.dispatchEvent(new CustomEvent("malikat:financial-reconciliation-pending",{detail:operation}));
+      }
+
+      for (const operation of confirmedResponseReconciliations(payload, response.status, operationId)) {
+        window.dispatchEvent(new CustomEvent("malikat:financial-reconciliation-completed",{detail:operation}));
+      }
     }
+
     return result as T;
   } catch (error) {
     if (error instanceof CoreApiError) {

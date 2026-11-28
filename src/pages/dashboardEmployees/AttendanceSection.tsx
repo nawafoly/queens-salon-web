@@ -47,6 +47,7 @@ type AttendanceSectionProps = {
   employmentStartDate?: string;
   employmentEndDate?: string;
   employeeId?: string;
+  employeeUid?: string;
   employeeIds?: string[];
   canEdit?: boolean;
   canDelete?: boolean;
@@ -774,14 +775,30 @@ function restReschedulingReviewState(
     operation.restReviewChecked !== 1
   ) return "unknown";
 
-  if (!operation.restReviewEventId) {
-    return "no_event";
+  if (operation.restReviewEventId === null) {
+    return (
+      operation.restReviewStatus === null &&
+      operation.restReviewEventStatus === null &&
+      operation.restReviewWorkedMinutes === null &&
+      operation.restReviewSubstituteMinutes === null
+    ) ? "no_event" : "unknown";
   }
 
   if (
+    typeof operation.restReviewEventId !== "string" ||
+    !operation.restReviewEventId.trim() ||
+    operation.restReviewEventId !== operation.restReviewEventId.trim() ||
+    typeof operation.restReviewEventStatus !== "string" ||
+    !operation.restReviewEventStatus.trim()
+  ) return "unknown";
+
+  if (
     typeof operation.restReviewWorkedMinutes !== "number" ||
-    !Number.isFinite(operation.restReviewWorkedMinutes) ||
-    operation.restReviewWorkedMinutes < 0
+    !Number.isSafeInteger(operation.restReviewWorkedMinutes) ||
+    operation.restReviewWorkedMinutes < 0 ||
+    typeof operation.restReviewSubstituteMinutes !== "number" ||
+    !Number.isSafeInteger(operation.restReviewSubstituteMinutes) ||
+    operation.restReviewSubstituteMinutes < 0
   ) return "unknown";
 
   switch (operation.restReviewStatus) {
@@ -801,6 +818,11 @@ function restReschedulingReviewState(
 function restReschedulingFinanceState(
   operation: CoreWeeklyRestRescheduling
 ): "completed" | "pending" | "review" {
+  if (
+    operation.status !== "active" &&
+    operation.status !== "cancelled"
+  ) return "review";
+
   const expected = operation.status === "cancelled"
     ? 4
     : 2;
@@ -842,6 +864,7 @@ export default function AttendanceSection({
   employmentStartDate = "",
   employmentEndDate = "",
   employeeId = "",
+  employeeUid: attendanceFirebaseUid = "",
   employeeIds = [],
   canEdit = false,
   canDelete = false,
@@ -875,7 +898,7 @@ export default function AttendanceSection({
   const [punchClearMessage, setPunchClearMessage] = useState("");
   const [punchClearError, setPunchClearError] = useState("");
   const [coreScheduleRefreshVersion, setCoreScheduleRefreshVersion] = useState(0);
-  const employeeIdsKey = uniqueCleanTexts([employeeId, ...employeeIds]).join("|");
+  const employeeIdsKey = isCoreEmployeeIdentifier(employeeId) ? cleanText(employeeId) : "";
 
   const [restReschedulingSnapshot, setRestReschedulingSnapshot] =
     useState<{
@@ -950,6 +973,7 @@ export default function AttendanceSection({
 
           if (
             !canonicalId ||
+            canonicalId !== id ||
             (linkedId && linkedId !== canonicalId)
           ) {
             throw new Error("Canonical employee identity mismatch");
@@ -1405,6 +1429,10 @@ export default function AttendanceSection({
         throw new Error(
           "Canonical attendance policy could not be uniquely resolved"
         );
+      }
+
+      if (cleanText(successful[0].employeeId) !== employeeIdsKey) {
+        throw new Error("Attendance policy employee scope mismatch");
       }
 
       const snapshot = successful[0].snapshot;
@@ -2262,17 +2290,17 @@ export default function AttendanceSection({
     const serverTimes = matchingRecords.map((record) => cleanText(record.serverTime)).filter(Boolean);
     if (!recordIds.length && !serverTimes.length) serverTimes.push(currentTime);
 
-    const employeeUid = cleanText(employeeId) || uniqueCleanTexts(employeeIds)[0] || "";
-    const identityCandidates = uniqueCleanTexts([
-      selectedRawRecord.employeeId,
-      selectedRawRecord.employeeDocId,
-      ...employeeIds,
-      employeeUid,
-    ]);
-    const employeeDocId =
-      cleanText(selectedRawRecord.employeeId || selectedRawRecord.employeeDocId) ||
-      identityCandidates.find((value) => value !== employeeUid) ||
-      employeeUid;
+    const employeeUid = cleanText(attendanceFirebaseUid);
+    if (!employeeUid || !isCoreEmployeeIdentifier(employeeId)) {
+      setPunchClearError("Canonical attendance identity unavailable");
+      return;
+    }
+
+    const employeeDocId = cleanText(employeeId);
+    if (!employeeDocId) {
+      setPunchClearError("Canonical employee identity unavailable");
+      return;
+    }
 
     setClearingPunchType(type);
     setPunchClearMessage("");

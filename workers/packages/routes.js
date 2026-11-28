@@ -391,7 +391,7 @@ async function verifiedPurchaseEvidence(ctx, gate) {
 }
 
 async function handleAtomicPackagePurchase(
-  request, fingerprintRequest, env, ctx, body
+  request, fingerprintRequest, env, ctx, body, markReplay
 ) {
   requireSales(ctx);
 
@@ -455,6 +455,7 @@ async function handleAtomicPackagePurchase(
 
   if (gate.action === "replay") {
     const evidence = await verifiedPurchaseEvidence(ctx,gate);
+    markReplay();
     return jsonResponse(request,env,200,evidence);
   }
 
@@ -483,7 +484,7 @@ async function handleAtomicPackagePurchase(
   );
 }
 
-export async function handleRequest(request, env) {
+export async function handleRequest(request, env, markReplay = () => {}) {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(request, env) });
   const fingerprintRequest =
     request.method === "POST" &&
@@ -499,7 +500,7 @@ export async function handleRequest(request, env) {
     fingerprintRequest
   ) {
     return handleAtomicPackagePurchase(
-      request,fingerprintRequest,env,ctx,body
+      request,fingerprintRequest,env,ctx,body,markReplay
     );
   }
 

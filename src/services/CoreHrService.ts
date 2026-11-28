@@ -1807,6 +1807,26 @@ export interface CoreWeeklyRestReschedulingResult {
   };
 }
 
+
+function validRestResponseIdentity(value: unknown): value is string {
+  return typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 512 &&
+    value === value.trim();
+}
+
+function validRestResponseDate(value: unknown): value is string {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value)
+  ) return false;
+
+  const parsed = new Date(value + "T00:00:00.000Z");
+
+  return Number.isFinite(parsed.getTime()) &&
+    parsed.toISOString().slice(0,10) === value;
+}
+
 function parseWeeklyRestRescheduling(
   raw: unknown,
   expectedEmployeeId: string,
@@ -1820,20 +1840,60 @@ function parseWeeklyRestRescheduling(
     throw new Error("core_weekly_rest_rescheduling:invalid_response");
   }
 
+
+  const rawRecord = raw as Record<string, unknown>;
+
+  const evidenceAliases = [
+    ["salon_id", "salonId"],
+    ["employee_id", "employeeId"],
+    ["original_rest_date", "originalRestDate"],
+    ["replacement_rest_date", "replacementRestDate"],
+    ["work_start_time", "workStartTime"],
+    ["work_end_time", "workEndTime"],
+    ["work_exception_id", "workExceptionId"],
+    ["rest_exception_id", "restExceptionId"],
+    ["finance_operation_count", "financeOperationCount"],
+    ["finance_completed_count", "financeCompletedCount"],
+    ["finance_review_count", "financeReviewCount"],
+    ["rest_review_checked", "restReviewChecked"],
+    ["rest_review_event_id", "restReviewEventId"],
+    ["rest_review_status", "restReviewStatus"],
+    ["rest_review_event_status", "restReviewEventStatus"],
+    ["rest_review_worked_minutes", "restReviewWorkedMinutes"],
+    ["rest_review_substitute_minutes", "restReviewSubstituteMinutes"],
+    ["created_at", "createdAt"],
+    ["updated_at", "updatedAt"],
+    ["cancelled_at", "cancelledAt"]
+  ];
+
+  for (const [snake, camelKey] of evidenceAliases) {
+    if (
+      Object.prototype.hasOwnProperty.call(rawRecord, snake) &&
+      Object.prototype.hasOwnProperty.call(rawRecord, camelKey) &&
+      !Object.is(rawRecord[snake], rawRecord[camelKey])
+    ) {
+      throw new Error(
+        "core_weekly_rest_rescheduling:conflicting_response_evidence"
+      );
+    }
+  }
+
   const operation = camel<CoreWeeklyRestRescheduling>(
-    raw as Record<string, unknown>
+    rawRecord
   );
 
   if (
-    !operation.id ||
+    !validRestResponseIdentity(operation.id) ||
+    !validRestResponseIdentity(operation.employeeId) ||
+    !validRestResponseIdentity(expectedEmployeeId) ||
     operation.employeeId !== expectedEmployeeId ||
     (
       expectedOperationId !== undefined &&
       operation.id !== expectedOperationId
     ) ||
     !["active", "cancelled"].includes(operation.status) ||
-    !operation.originalRestDate ||
-    !operation.replacementRestDate ||
+    !validRestResponseDate(operation.originalRestDate) ||
+    !validRestResponseDate(operation.replacementRestDate) ||
     operation.originalRestDate === operation.replacementRestDate
   ) {
     throw new Error("core_weekly_rest_rescheduling:response_scope_mismatch");
@@ -1874,8 +1934,7 @@ function parseWeeklyRestRescheduling(
   }
 
   const validEvent =
-    typeof operation.restReviewEventId === "string" &&
-    operation.restReviewEventId.trim().length > 0 &&
+    validRestResponseIdentity(operation.restReviewEventId) &&
     typeof operation.restReviewStatus === "string" &&
     [
       "pending_review",
@@ -1897,6 +1956,15 @@ function parseWeeklyRestReschedulingResult(
   operationId: string,
   expectedStatus: "active" | "cancelled"
 ): CoreWeeklyRestReschedulingResult {
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    Array.isArray(payload) ||
+    !validRestResponseIdentity(operationId)
+  ) {
+    throw new Error("core_weekly_rest_rescheduling:invalid_response");
+  }
+
   const operation = parseWeeklyRestRescheduling(
     payload.operation,
     employeeId,
@@ -1917,14 +1985,14 @@ function parseWeeklyRestReschedulingResult(
 
   const operationCount =
     typeof state.operationCount === "number" &&
-    Number.isInteger(state.operationCount) &&
+    Number.isSafeInteger(state.operationCount) &&
     state.operationCount >= 0
       ? state.operationCount
       : null;
 
   const completedCount =
     typeof state.completedCount === "number" &&
-    Number.isInteger(state.completedCount) &&
+    Number.isSafeInteger(state.completedCount) &&
     state.completedCount >= 0
       ? state.completedCount
       : null;
@@ -1940,13 +2008,33 @@ function parseWeeklyRestReschedulingResult(
     operationCount === expectedCount &&
     completedCount === expectedCount;
 
+  const inconsistentFinanceEvidence =
+    operationCount === null ||
+    completedCount === null ||
+    operationCount !== expectedCount ||
+    completedCount > operationCount ||
+    !["completed", "recovery_pending", "needs_attention"]
+      .includes(String(state.status)) ||
+    typeof state.financeCompleted !== "boolean" ||
+    (
+      state.financeCompleted === true &&
+      !financeCompleted
+    ) ||
+    (
+      state.status === "completed" &&
+      !financeCompleted
+    ) ||
+    (
+      state.status === "recovery_pending" &&
+      completedCount === expectedCount
+    );
+
   const needsAttention =
     operation.status !== expectedStatus ||
     state.status === "needs_attention" ||
     (
       operationStateFresh &&
-      state.status === "completed" &&
-      !financeCompleted
+      inconsistentFinanceEvidence
     );
 
   return {

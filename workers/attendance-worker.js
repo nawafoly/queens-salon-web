@@ -753,7 +753,7 @@ export async function handleAttendanceRequest({
     if (!hasRuntimePermission(requester.runtime, "attendance.view")) {
       return forbidden("attendance.view");
     }
-    return getAttendanceSecurityDashboard(url, db, directoryDb);
+    return getAttendanceSecurityDashboard(url, db, directoryDb, salonId);
   }
 
   if (deviceMatch && request.method === "PATCH") {
@@ -1045,7 +1045,7 @@ function normalizeAttendanceSecurityEventStatus(value) {
   return new Set(["open", "resolved", "ignored"]).has(status) ? status : "open";
 }
 
-async function getAttendanceSecurityDashboard(url, db, directoryDb) {
+async function getAttendanceSecurityDashboard(url, db, directoryDb, salonId) {
   const params = url.searchParams;
   const limit = Math.min(200, Math.max(1, Number(params.get("limit") || 100)));
   const employeeUid = normalizeText(params.get("employeeUid"));
@@ -1182,12 +1182,12 @@ async function getAttendanceSecurityDashboard(url, db, directoryDb) {
         ...recordRows.map(row => row.employee_uid),
         ...assignmentRows.map(row => row.employee_uid),
         ...(results[7]?.results || []).map(row => row.employee_uid),
-      ]))
+      ])), salonId
     );
     const sharedUsage = await loadSharedDeviceUsage(
       db,
       directoryDb,
-      recordRows.map(row => safeJsonObject(row.device_info)?.deviceId)
+      recordRows.map(row => safeJsonObject(row.device_info)?.deviceId), salonId
     );
     const assignmentsByDevice = new Map();
     for (const row of assignmentRows) {
@@ -1483,12 +1483,12 @@ async function listAttendanceRecords(
     const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
     const employeeNames = await loadAttendanceEmployeeNames(
       directoryDb,
-      pageRows.map(row => row.employee_uid)
+      pageRows.map(row => row.employee_uid), salonId
     );
     const sharedDeviceUsage = await loadSharedDeviceUsage(
       db,
       directoryDb,
-      pageRows.map(row => safeJsonObject(row.device_info)?.deviceId)
+      pageRows.map(row => safeJsonObject(row.device_info)?.deviceId), salonId
     );
     const lastRow = pageRows[pageRows.length - 1] || null;
     const summary = results[2]?.results?.[0] || {};
@@ -1536,7 +1536,7 @@ async function listAttendanceRecords(
   }
 }
 
-async function loadSharedDeviceUsage(db, directoryDb, rawDeviceIds) {
+async function loadSharedDeviceUsage(db, directoryDb, rawDeviceIds, salonId) {
   const deviceIds = Array.from(
     new Set((rawDeviceIds || []).map(normalizeText).filter(Boolean))
   );
@@ -1570,7 +1570,7 @@ async function loadSharedDeviceUsage(db, directoryDb, rawDeviceIds) {
     const rows = result.results || [];
     const employeeNames = await loadAttendanceEmployeeNames(
       directoryDb,
-      rows.map(row => row.employee_uid)
+      rows.map(row => row.employee_uid), salonId
     );
 
     for (const row of rows) {
@@ -2004,26 +2004,45 @@ function decodeAttendanceCursor(value) {
   }
 }
 
-async function loadAttendanceEmployeeNames(directoryDb, employeeUids) {
+async function loadAttendanceEmployeeNames(directoryDb, employeeUids, salonId) {
   const names = new Map();
-  const uniqueUids = Array.from(
-    new Set(employeeUids.map(normalizeText).filter(Boolean))
+  const tenant = normalizeText(salonId);
+  const identities = Array.from(
+    new Set((employeeUids || []).map(normalizeText).filter(Boolean))
   );
-  if (!directoryDb || !uniqueUids.length) return names;
-  const placeholders = uniqueUids.map(() => "?").join(", ");
+
+  if (!directoryDb || !tenant || !identities.length) return names;
+
   try {
-    const result = await directoryDb
-      .prepare(
-        `SELECT uid, name FROM employee_directory WHERE uid IN (${placeholders})`
-      )
-      .bind(...uniqueUids)
-      .all();
-    for (const row of result.results || []) {
-      names.set(row.uid, normalizeText(row.name));
+    for (let offset = 0; offset < identities.length; offset += 40) {
+      const chunk = identities.slice(offset, offset + 40);
+      const placeholders = chunk.map(() => "?").join(", ");
+
+      const result = await directoryDb.prepare(
+        `SELECT id, firebase_uid, name
+         FROM employee_profiles
+         WHERE salon_id = ?
+           AND (
+             id IN (${placeholders})
+             OR firebase_uid IN (${placeholders})
+           )`
+      ).bind(tenant, ...chunk, ...chunk).all();
+
+      for (const identity of chunk) {
+        const matches = (result.results || []).filter(row =>
+          normalizeText(row.id) === identity ||
+          normalizeText(row.firebase_uid) === identity
+        );
+
+        if (matches.length === 1) {
+          names.set(identity, normalizeText(matches[0].name));
+        }
+      }
     }
   } catch (error) {
-    console.warn("[attendance] employee name lookup failed", error);
+    console.warn("[attendance] Core employee name lookup failed", error);
   }
+
   return names;
 }
 

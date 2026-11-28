@@ -79,6 +79,34 @@ async function fixture(t) {
     }
   }
 
+  await db.prepare(`ALTER TABLE bookings
+    ADD COLUMN lifecycle_revision INTEGER NOT NULL DEFAULT 0`).run();
+  await db.prepare(`CREATE TABLE booking_lifecycle_cas_guard (
+    id TEXT NOT NULL
+  )`).run();
+
+  const revisionColumn = (
+    await db.prepare(
+      "PRAGMA table_info(bookings)"
+    ).all()
+  ).results.find(row =>
+    row.name === "lifecycle_revision"
+  );
+
+  assert.ok(revisionColumn);
+  assert.equal(revisionColumn.notnull, 1);
+
+  const guardColumn = (
+    await db.prepare(
+      "PRAGMA table_info(booking_lifecycle_cas_guard)"
+    ).all()
+  ).results.find(row =>
+    row.name === "id"
+  );
+
+  assert.ok(guardColumn);
+  assert.equal(guardColumn.notnull, 1);
+
   const at = '2026-10-10T08:00:00.000Z';
 
   await db.prepare(
@@ -279,12 +307,83 @@ test('refund committed after proposal blocks APPLY', async t => {
     status: 'completed'
   });
 
+  const refund = await db.prepare(
+    "SELECT * FROM refunds WHERE salon_id=? AND id=?"
+  ).bind(
+    "main",
+    "refund-after-proposal"
+  ).first();
+
+  assert.ok(refund);
+  assert.equal(refund.payment_id, "payment-a");
+  assert.equal(refund.amount_halalas, 1000);
+  assert.equal(refund.status, "completed");
+
+  async function financialSnapshot() {
+
+    const result = {};
+
+    for (const table of [
+      "payments",
+      "refunds",
+      "invoices",
+      "bookings",
+      "income_entries",
+      "expense_entries",
+      "audit_logs",
+      "payment_correction_proposals",
+      "payment_correction_applied_events",
+      "payment_correction_applied_postings",
+      "financial_day_revisions"
+    ]) {
+
+      const rows = (
+        await db.prepare(
+          "SELECT * FROM " + table
+        ).all()
+      ).results;
+
+      result[table] = rows
+        .map(row => JSON.stringify(row))
+        .sort();
+    }
+
+    return result;
+  }
+
+  const before = await financialSnapshot();
+
+  const invoice = await db.prepare(
+    "SELECT paid_halalas FROM invoices WHERE salon_id=? AND id=?"
+  ).bind(
+    "main",
+    "invoice-a"
+  ).first();
+
+  assert.equal(invoice.paid_halalas, 6000);
+
+  const payment = await db.prepare(
+    "SELECT amount_halalas,method FROM payments WHERE salon_id=? AND id=?"
+  ).bind(
+    "main",
+    "payment-a"
+  ).first();
+
+  assert.equal(payment.amount_halalas, 7000);
+  assert.equal(payment.method, "card");
+
   await assert.rejects(
     approve(db, proposal.id),
     error => error?.status === 409
   );
 
   assert.deepEqual(await counts(db), [0, 0]);
+
+  assert.deepEqual(
+    await financialSnapshot(),
+    before,
+    "Rejected APPLY must not mutate any financial record"
+  );
 });
 
 test('external provider payment cannot be reclassified', async t => {

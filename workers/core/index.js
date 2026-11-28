@@ -29,6 +29,8 @@ import {
   requestFingerprint,
   shouldUseIdempotency,
 } from './idempotency.js';
+import { readBookingExecutionReceipt } from './booking-execution.js';
+import { bookingReconciliationNotice } from './repositories/booking-reconciliation.js';
 import {
   createClient,
   getClient,
@@ -1331,92 +1333,94 @@ function authorizeBookingPatch(ctx, body) {
 }
 
 
-async function authorizeBookingMutationReplay(request, env) {
-  const method = String(request.method || "").toUpperCase();
-  const url = new URL(request.url);
-  const route = match(url,method);
-
-  if (!route) return null;
-
-  const isPatch =
-    route.name === "bookings" &&
-    Boolean(route.id) &&
-    method === "PATCH";
-
-  const isDelete =
-    route.name === "bookings" &&
-    Boolean(route.id) &&
-    method === "DELETE";
-
-  const actionPermission = method === "POST"
-    ? {
-        "booking:complete":"bookings.update",
-        "booking:cancel":"bookings.cancel",
-        "booking:reschedule":"bookings.update",
-        "bookings:internal-rollback":"bookings.create"
-      }[route.name]
-    : null;
-
-  if (!isPatch && !isDelete && !actionPermission) {
-    return null;
+function bookingLifecycleAction(route, method) {
+  if (route.name === "bookings" && route.id) {
+    if (method === "PATCH") return "patch";
+    if (method === "DELETE") return "delete";
   }
+  if (method !== "POST") return null;
+  return {
+    "booking:complete": "complete",
+    "booking:cancel": "cancel",
+    "booking:reschedule": "reschedule",
+    "bookings:internal-rollback": "rollback",
+  }[route.name] ?? null;
+}
 
-  const body = isDelete
-    ? {}
-    : await readJson(request.clone());
-
-  const ctx = await actor(
-    request,env,body,false
-  );
-
+function authorizeBookingExecution(ctx, env, route, action, body) {
   requireRole(ctx.role);
-
   const actorUid = cleanText(ctx.identity?.uid);
   const userId = cleanText(ctx.user?.id);
-  const tenant = cleanText(ctx.salonId);
-
-  if (
-    ctx.guestAccess ||
-    !actorUid ||
-    !userId ||
-    !tenant
-  ) {
-    throw new AppError(
-      403,"core_booking:verified_actor_required"
-    );
+  const salonId = cleanText(ctx.salonId);
+  if (ctx.guestAccess || !actorUid || !userId || !salonId) {
+    throw new AppError(403, "core_booking:verified_actor_required");
   }
-
-  for (const suppliedTenant of [
-    env.SALON_ID,
-    body?.salonId,
-    body?.salon_id
-  ]) {
-    if (
-      suppliedTenant != null &&
-      cleanText(suppliedTenant) !== tenant
-    ) {
-      throw new AppError(
-        403,"core_booking:execution_tenant_conflict"
-      );
+  for (const suppliedTenant of [env.SALON_ID, body?.salonId, body?.salon_id]) {
+    if (suppliedTenant != null && cleanText(suppliedTenant) !== salonId) {
+      throw new AppError(403, "core_booking:execution_tenant_conflict");
     }
   }
-
-  if (isPatch) {
-    authorizeBookingPatch(ctx,body);
-  } else if (isDelete) {
-    requirePermission(ctx,"bookings.delete");
+  if (action === "patch") {
+    authorizeBookingPatch(ctx, body);
   } else {
-    requirePermission(ctx,actionPermission);
+    requirePermission(ctx, {
+      complete: "bookings.update", cancel: "bookings.cancel", reschedule: "bookings.update",
+      rollback: "bookings.create", delete: "bookings.delete",
+    }[action]);
+  }
+  return Object.freeze({
+    version: "booking-lifecycle-execution-v1", salonId, actorUid, userId,
+    route: route.name, action, bookingId: route.id,
+  });
+}
+
+async function handleAtomicBooking(request, env, ctx, route, body, action, markReplay) {
+  const operationId = normalizeOperationId(request.headers.get("Idempotency-Key"));
+  if (!operationId) throw new AppError(400, "core_api:invalid_idempotency_key");
+  const scope = authorizeBookingExecution(ctx, env, route, action, body);
+  const fingerprint = await requestFingerprint(request, JSON.stringify(scope));
+  const requestId = normalizeRequestId(request.headers.get("X-Request-Id"));
+  const executionToken = crypto.randomUUID();
+  const execution = Object.freeze({ scope, operationId, fingerprint, requestId, executionToken });
+  const { coreDb: db, salonId } = ctx;
+  const gate = await beginIdempotentOperation(db, salonId, operationId, fingerprint, requestId, executionToken, { observe: false });
+  if (gate.action === "conflict") throw new AppError(409, "core_api:idempotency_key_reused");
+  if (gate.action === "in_progress") throw new AppError(409, "core_api:idempotency_in_progress");
+
+  let data;
+  if (gate.action === "replay") {
+    const receipt = await readBookingExecutionReceipt(db, execution, gate);
+    if (receipt.action === "delete") {
+      data = { id: scope.bookingId, deleted: true, mode: "soft", financialRecordsPreserved: true };
+    } else {
+      try {
+        data = await getBooking(db, salonId, scope.bookingId);
+      } catch (error) {
+        if (!(error instanceof AppError) || error.code !== "core_booking:not_found") throw error;
+        data = null;
+      }
+    }
+    const reconciliation = await bookingReconciliationNotice(db, salonId, scope.bookingId);
+    markReplay();
+    return jsonResponse(request, env, reconciliation ? 202 : 200, {
+      ok: true, data, receipt, ...(reconciliation ? { reconciliation } : {}),
+    });
   }
 
-  return Object.freeze({
-    version:"booking-mutation-replay-v1",
-    salonId:tenant,
-    actorUid,
-    userId,
-    role:ctx.role,
-    route:route.name,
-    bookingId:route.id
+  ctx.bookingExecution = execution;
+  try {
+    data = await dispatch(ctx, route, request.method, body, {}, env);
+  } catch (error) {
+    // Deletion is fenced by this request token and pending state. If a commit won,
+    // its evidence and completed state survive even when the response read failed.
+    await abandonIdempotentOperation(db, salonId, operationId, fingerprint, executionToken);
+    throw error;
+  }
+  const receipt = await readBookingExecutionReceipt(db, execution);
+  const reconciliation = await bookingReconciliationNotice(db, salonId, scope.bookingId);
+  const pending = reconciliation || data?.reconciliation_pending?.length;
+  return jsonResponse(request, env, pending ? 202 : 200, {
+    ok: true, data, receipt, ...(reconciliation ? { reconciliation } : {}),
   });
 }
 
@@ -2073,12 +2077,13 @@ async function dispatch(ctx, route, method, body, query, env) {
               ctx,
               "bookings.discount.apply"
             ),
+            execution: ctx.bookingExecution,
           }
         );
       }
       if (method === "DELETE" && route.id) {
         requirePermission(ctx, "bookings.delete");
-        return deleteBooking(db, ctx.salonId, route.id, actorInfo);
+        return deleteBooking(db, ctx.salonId, route.id, actorInfo, ctx.bookingExecution);
       }
       break;
 
@@ -2158,12 +2163,13 @@ async function dispatch(ctx, route, method, body, query, env) {
         db,
         ctx.salonId,
         route.id,
-        actorInfo
+        actorInfo,
+        ctx.bookingExecution
       );
 
     case "booking:complete":
       requirePermission(ctx, "bookings.update");
-      return completeBooking(db, ctx.salonId, route.id, actorInfo);
+      return completeBooking(db, ctx.salonId, route.id, actorInfo, ctx.bookingExecution);
 
     case "booking:cancel":
       requirePermission(ctx, "bookings.cancel");
@@ -2172,14 +2178,18 @@ async function dispatch(ctx, route, method, body, query, env) {
         ctx.salonId,
         route.id,
         body.reason,
-        actorInfo
+        actorInfo,
+        ctx.bookingExecution
       );
 
     case "booking:reschedule":
       requirePermission(ctx, "bookings.update");
-      return rescheduleBooking(db, ctx.salonId, route.id, body);
+      return rescheduleBooking(db, ctx.salonId, route.id, body, ctx.bookingExecution);
 
     case "invoices":
+      requireAnyPermission(ctx, method === "GET"
+        ? ["finance.view", "bookings.payment.manage"]
+        : ["finance.manage", "bookings.payment.manage"]);
       if (method === "GET" && route.id) {
         return getInvoice(db, ctx.salonId, route.id);
       }
@@ -2196,9 +2206,11 @@ async function dispatch(ctx, route, method, body, query, env) {
 
     case "payments":
       if (method === "GET") {
+        requireAnyPermission(ctx, ["finance.view", "bookings.payment.manage"]);
         return listPayments(db, ctx.salonId);
       }
       if (method === "POST") {
+        requireAnyPermission(ctx, ["finance.manage", "bookings.payment.manage"]);
         return createPayment(db, ctx.salonId, body, actorInfo);
       }
       break;
@@ -2223,6 +2235,7 @@ async function dispatch(ctx, route, method, body, query, env) {
       break;
 
     case "expenses":
+      requirePermission(ctx, method === "GET" ? "finance.view" : "finance.manage");
       if (method === "GET") {
         return listExpenses(db, ctx.salonId);
       }
@@ -2267,6 +2280,7 @@ async function dispatch(ctx, route, method, body, query, env) {
     }
 
     case "refunds":
+      requirePermission(ctx, method === "GET" ? "finance.view" : "finance.manage");
       if (method === "GET") return listRefunds(db, ctx.salonId, query);
       if (method === "POST") return createRefund(db, ctx.salonId, body, actorInfo);
       if (method === "PATCH" && route.id) return patchRefund(db, ctx.salonId, route.id, body, actorInfo);
@@ -4297,9 +4311,11 @@ async function handleAuthorizedAtomicPayment(
   env,
   ctx,
   body,
-  operationId
+  operationId,
+  markReplay
 ) {
   requireRole(ctx.role);
+  requireAnyPermission(ctx, ["finance.manage", "bookings.payment.manage"]);
 
   const actorUid = cleanText(ctx.identity?.uid);
   const userId = cleanText(ctx.user?.id);
@@ -4442,6 +4458,7 @@ async function handleAuthorizedAtomicPayment(
       );
     }
 
+    markReplay();
     return jsonResponse(
       request,
       env,
@@ -4505,7 +4522,8 @@ async function handleAuthorizedAtomicRefund(
   env,
   ctx,
   body,
-  operationId
+  operationId,
+  markReplay
 ) {
   requireRole(ctx.role);
   requirePermission(ctx, "finance.manage");
@@ -4632,6 +4650,7 @@ async function handleAuthorizedAtomicRefund(
       }
     }
 
+    markReplay();
     return jsonResponse(
       request,
       env,
@@ -4690,7 +4709,7 @@ async function handleAuthorizedAtomicRefund(
   );
 }
 
-export async function handleRequest(request, env) {
+export async function handleRequest(request, env, markReplay = () => {}) {
   const incomingUrl = new URL(request.url);
   if (
     incomingUrl.pathname === "/api/core/packages" ||
@@ -4707,7 +4726,7 @@ export async function handleRequest(request, env) {
       ...env,
       PACKAGES_DB: env.CORE_DB,
       PACKAGES_UNIFIED_CORE: "true",
-    });
+    }, markReplay);
   }
 
   if (request.method === "OPTIONS") {
@@ -4721,6 +4740,8 @@ export async function handleRequest(request, env) {
   const route = match(url, request.method);
   if (!route) throw new AppError(404, "core_api:not_found");
 
+  const lifecycleAction = bookingLifecycleAction(route, request.method);
+  const bookingFingerprintRequest = lifecycleAction && request.headers.has("Idempotency-Key") ? request.clone() : null;
   const paymentFingerprintRequest =
     (route.name === "payments" || (route.name === "refunds" && !route.id)) &&
     request.method === "POST" &&
@@ -4747,6 +4768,10 @@ export async function handleRequest(request, env) {
   });
   ctx.request = request;
 
+  if (bookingFingerprintRequest) {
+    return handleAtomicBooking(bookingFingerprintRequest, env, ctx, route, body, lifecycleAction, markReplay);
+  }
+
   if (
     route.name === "payments" &&
     request.method === "POST"
@@ -4771,7 +4796,8 @@ export async function handleRequest(request, env) {
         env,
         ctx,
         body,
-        paymentOperationId
+        paymentOperationId,
+        markReplay
       );
     }
   }
@@ -4799,7 +4825,8 @@ export async function handleRequest(request, env) {
         env,
         ctx,
         body,
-        refundOperationId
+        refundOperationId,
+        markReplay
       );
     }
   }
@@ -5059,21 +5086,10 @@ export default {
     let idempotencyActive = false;
     let replayed = false;
     let packageActor = null;
-    let bookingReplayActor = null;
 
     try {
-      const bookingMutationKeyRoute =
-        /^\/api\/core\/bookings\/[^/]+(?:\/(?:complete|cancel|reschedule))?$/.test(url.pathname) ||
-        /^\/api\/core\/internal\/bookings\/[^/]+\/rollback$/.test(url.pathname);
-
-      if (
-        bookingMutationKeyRoute &&
-        ["POST","PATCH","DELETE"].includes(method) &&
-        tracedRequest.headers.has("Idempotency-Key") &&
-        !operationId
-      ) {
-        throw new AppError(400,"core_api:invalid_idempotency_key");
-      }
+      const route = match(url, method);
+      const lifecycleAction = route && bookingLifecycleAction(route, method);
 
       if (rawOperationId && !operationId) {
         throw new AppError(
@@ -5084,6 +5100,8 @@ export default {
 
       if (
         tenantId &&
+        !lifecycleAction &&
+        (!route || !isPublicRoute(route, method)) &&
         !(method === "POST" && ["/api/core/payments", "/api/core/refunds"].includes(url.pathname)) &&
         !(method === "POST" &&
           /^\/api\/(?:core\/)?packages\/purchase\/*$/.test(url.pathname)) &&
@@ -5093,9 +5111,14 @@ export default {
         )
       ) {
         packageActor = await authorizePackageReplay(tracedRequest, env);
-        bookingReplayActor = await authorizeBookingMutationReplay(tracedRequest, env);
-
-        const scopedActor = packageActor || bookingReplayActor;
+        const genericBody = route && method !== "DELETE" ? await readJson(tracedRequest.clone()) : {};
+        const genericActor = route && !packageActor ? await actor(tracedRequest, env, genericBody, false) : null;
+        if (genericActor && genericActor.salonId !== tenantId) {
+          throw new AppError(403, "core_api:execution_tenant_conflict");
+        }
+        const scopedActor = packageActor || (genericActor && {
+          salonId: genericActor.salonId, actorUid: genericActor.identity.uid, userId: genericActor.user.id,
+        });
 
         fingerprint =
           await requestFingerprint(
@@ -5106,7 +5129,7 @@ export default {
         const gate =
           await beginIdempotentOperation(
             requireDb(env),
-            packageActor?.salonId ?? bookingReplayActor?.salonId ?? tenantId,
+            packageActor?.salonId ?? tenantId,
             operationId,
             fingerprint,
             requestId, executionToken
@@ -5127,7 +5150,8 @@ export default {
         }
 
         if (gate.action === "replay") {
-          replayed = true;
+          // Generic records lack the route-specific live authorization and durable domain proof.
+          if (!packageActor) throw new AppError(409, "core_api:reconciliation_required");
 
           let payload;
 
@@ -5143,6 +5167,7 @@ export default {
             };
           }
 
+          replayed = payload?.ok === true && gate.status < 300;
           response = jsonResponse(
             tracedRequest,
             env,
@@ -5159,7 +5184,8 @@ export default {
           response =
             await handleRequest(
               tracedRequest,
-              env
+              env,
+              () => { replayed = true; }
             );
         } catch (error) {
           const normalized =
@@ -5189,7 +5215,7 @@ export default {
         operationId &&
         fingerprint
       ) {
-        const replayTenant = packageActor?.salonId ?? bookingReplayActor?.salonId ?? tenantId;
+        const replayTenant = packageActor?.salonId ?? tenantId;
         if (response.status === 401) {
           await abandonIdempotentOperation(
             requireDb(env),
@@ -5299,6 +5325,11 @@ export default {
     ));
 
     if (event?.cron === "*/5 * * * *") {
+      ctx.waitUntil(observeScheduledTask(
+        "booking_reconciliation",
+        import("./repositories/booking-reconciliation.js").then(({ recoverBookingReconciliation }) =>
+          recoverBookingReconciliation(env.CORE_DB, salonId))
+      ));
       ctx.waitUntil(observeScheduledTask(
         "weekly_rest_recovery",
         import('./repositories/weekly-rest-recovery.js')

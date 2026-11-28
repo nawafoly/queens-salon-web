@@ -97,7 +97,8 @@ export async function beginIdempotentOperation(
   operationId,
   fingerprint,
   requestId,
-  executionToken
+  executionToken,
+  { observe = true } = {}
 ) {
   if (!clean(executionToken)) {
     throw new Error(
@@ -155,23 +156,25 @@ export async function beginIdempotentOperation(
     return { action: "conflict" };
   }
 
-  await db
-    .prepare(
-      [
-        "UPDATE core_idempotency_operations",
-        "SET last_request_id = ?, updated_at = ?",
-        "WHERE salon_id = ? AND operation_id = ?",
-        "AND request_fingerprint = ?",
-      ].join(" ")
-    )
-    .bind(
-      requestId,
-      now,
-      salonId,
-      operationId,
-      fingerprint
-    )
-    .run();
+  if (observe) {
+    await db
+      .prepare(
+        [
+          "UPDATE core_idempotency_operations",
+          "SET last_request_id = ?, updated_at = ?",
+          "WHERE salon_id = ? AND operation_id = ?",
+          "AND request_fingerprint = ?",
+        ].join(" ")
+      )
+      .bind(
+        requestId,
+        now,
+        salonId,
+        operationId,
+        fingerprint
+      )
+      .run();
+  }
 
   if (
     clean(existing.state) === "completed" &&

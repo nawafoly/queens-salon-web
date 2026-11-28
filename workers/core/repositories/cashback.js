@@ -4,6 +4,7 @@
 import {
   cleanText,
   dbAll,
+  dbBatch,
   dbFirst,
   dbRun,
   generatedId,
@@ -306,7 +307,7 @@ async function getCashbackProjection(db, salonId, clientId, options = {}) {
   };
 }
 
-export async function recordCashbackMovement(db, salonId, input = {}, actorUid = '') {
+export async function recordCashbackMovement(db, salonId, input = {}, actorUid = '', guard) {
   const clientId = requiredId(input.clientId || input.client_id, 'clientId');
   const type = cleanText(input.type).toLowerCase();
   if (!['earn', 'redeem', 'reverse', 'expire', 'adjustment'].includes(type)) {
@@ -347,13 +348,12 @@ export async function recordCashbackMovement(db, salonId, input = {}, actorUid =
   const reason = requiredText(input.reason, 'reason', 500);
   const createdAt = cleanText(input.createdAt || input.created_at) || nowIso();
 
-  await dbRun(
-    db,
-    `INSERT OR IGNORE INTO cashback_wallet_transactions
+  const movement = {
+    sql: `INSERT OR IGNORE INTO cashback_wallet_transactions
       (id, salon_id, client_id, type, amount_halalas, booking_id, refund_id,
        source_transaction_id, reason, idempotency_key, expires_at, created_by_uid, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
+    params: [
       requiredId(input.id || generatedId('cashback')),
       salonId,
       clientId,
@@ -367,8 +367,13 @@ export async function recordCashbackMovement(db, salonId, input = {}, actorUid =
       cleanText(input.expiresAt || input.expires_at) || null,
       cleanText(actorUid) || null,
       createdAt,
-    ]
-  );
+    ],
+  };
+  if (guard) {
+    await dbBatch(db, [guard, movement]);
+  } else {
+    await dbRun(db, movement.sql, movement.params);
+  }
 
   return getClientCashbackWallet(db, salonId, clientId);
 }
@@ -409,7 +414,8 @@ export async function reconcileCashbackForBooking(
   db,
   salonId,
   bookingIdValue,
-  actorUid = ''
+  actorUid = '',
+  guard
 ) {
   const policy = await getCashbackPolicy(db, salonId);
   if (!policy.enabled || policy.earnBps <= 0) {
@@ -593,7 +599,8 @@ export async function reconcileCashbackForBooking(
           : null,
       createdAt,
     },
-    actorUid
+    actorUid,
+    guard
   );
 
   return {

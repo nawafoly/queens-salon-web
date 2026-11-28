@@ -16,6 +16,7 @@ import { AppError } from '../errors.js';
 import { auditInsertStatement } from './audit.js';
 import { safeRefreshTargetsForBooking } from './employee-targets.js';
 import { reconcileCashbackForBooking } from './cashback.js';
+import { reconcileQueuedBookingAfterCommit } from './booking-reconciliation.js';
 
 async function assertPackageRefundWorkflowAvailable(db, salonId, bookingId) {
   if (!bookingId) return;
@@ -36,6 +37,8 @@ async function assertPackageRefundWorkflowAvailable(db, salonId, bookingId) {
 
 async function reconcileRefundDerivedEffects(db, salonId, bookingId, actorUid) {
   if (!bookingId) return [];
+  const durable = await reconcileQueuedBookingAfterCommit(db, salonId, bookingId, actorUid);
+  if (durable) return durable;
   const pending = [];
   try {
     await safeRefreshTargetsForBooking(db, salonId, bookingId);
@@ -81,6 +84,16 @@ function invoiceAdjustmentStatement(
       ...(minimumPaid == null ? [] : [minimumPaid]),
     ],
   };
+}
+
+function refundBookingPaymentProjection(salonId, invoice, now) {
+  if (!invoice.booking_id) return [];
+  return [{
+    sql: `UPDATE bookings SET payment_status = (
+      SELECT status FROM invoices WHERE salon_id = ? AND id = ?
+    ), updated_at = ? WHERE salon_id = ? AND id = ?`,
+    params: [salonId, invoice.id, now, salonId, invoice.booking_id],
+  }];
 }
 
 function refundDateScope(rawDate) {
@@ -384,6 +397,7 @@ export async function createRefund(
             SELECT NULL WHERE changes() <> 1`,
       params: [],
     });
+    statements.push(...refundBookingPaymentProjection(salonId, invoice, now));
   }
 
   statements.push(
@@ -515,6 +529,7 @@ export async function patchRefund(db, salonId, id, data, actor = {}) {
   if (invoice) {
     const delta = Number(refund.amount_halalas || 0) - amount;
     statements.push(invoiceAdjustmentStatement(salonId, invoice.id, delta, now));
+    statements.push(...refundBookingPaymentProjection(salonId, invoice, now));
   }
   statements.push({
     sql: "DELETE FROM expense_entries WHERE salon_id = ? AND source_kind = 'refund' AND source_ref_id = ?",
@@ -591,6 +606,7 @@ export async function voidRefund(db, salonId, id, actor = {}) {
     statements.push(invoiceAdjustmentStatement(
       salonId, invoice.id, Number(refund.amount_halalas || 0), now
     ));
+    statements.push(...refundBookingPaymentProjection(salonId, invoice, now));
   }
   statements.push({
     sql: "DELETE FROM expense_entries WHERE salon_id = ? AND source_kind = 'refund' AND source_ref_id = ?",

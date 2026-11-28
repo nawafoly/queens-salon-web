@@ -2366,7 +2366,17 @@ class FakeD1 {
     this.allQueryCount = 0;
         throw new Error("simulated fake D1 batch failure");
       }
-      if (sql.startsWith("INSERT INTO bookings")) {
+      if (sql.startsWith("INSERT INTO booking_lifecycle_cas_guard (id) SELECT NULL WHERE NOT EXISTS")) {
+        const [salonId, id, status, updatedAt] = params;
+        const revision = params.at(-1);
+        const booking = this.find("bookings", salonId, id);
+        if (!booking || booking.deleted_at || booking.status !== status ||
+            (sql.includes("AND updated_at IS ?") && booking.updated_at !== updatedAt) ||
+            Number(booking.lifecycle_revision ?? 0) !== revision) {
+          throw new Error("D1_ERROR: NOT NULL constraint failed: booking_lifecycle_cas_guard.id");
+        }
+        results.push({ meta: { changes: 0 } });
+      } else if (sql.startsWith("INSERT INTO bookings")) {
         const [
           id,
           public_id,

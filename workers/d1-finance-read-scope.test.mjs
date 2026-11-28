@@ -8,6 +8,8 @@ const dispatcher = readFileSync('workers/core/index.js', 'utf8');
 const financeService = readFileSync('src/services/CoreFinanceService.ts', 'utf8');
 const incomeService = readFileSync('src/services/CoreIncomeService.ts', 'utf8');
 const dayAudit = readFileSync('src/pages/DashboardDayAudit.tsx', 'utf8');
+const dayAuditService = readFileSync('src/services/CoreDayAuditService.ts', 'utf8');
+const dayAuditHttp = readFileSync('workers/core/day-audit-http.js', 'utf8');
 const migration = readFileSync('migrations/core/0058_finance_read_scope_indexes.sql', 'utf8');
 
 test('day audit uses date-scoped Core finance reads', () => {
@@ -20,7 +22,10 @@ test('day audit uses date-scoped Core finance reads', () => {
   assert.match(refunds, /refunded_at = \? OR \(refunded_at >= \? AND refunded_at < \?\)/);
   assert.match(financeService, /listIncome\(query: \{ date\?: string \} = \{\}\)/);
   assert.match(incomeService, /listIncomeForDateCore/);
-  assert.match(dayAudit, /listIncomeForDateCore\(dateKey\)/);
+  assert.match(dayAudit, /CoreDayAuditService\.get\(requestedDate\)/);
+  assert.match(dayAuditService, /"\/api\/core\/day-audit",\s*\{\s*query: \{ date \}/);
+  assert.match(dayAuditHttp, /const date = url\.searchParams\.get\('date'\)/);
+  assert.match(dayAuditHttp, /computeDayAuditSnapshot\(ctx\.coreDb, ctx\.salonId, date\)/);
   assert.doesNotMatch(dayAudit, /listAllIncomeCore/);
 });
 
