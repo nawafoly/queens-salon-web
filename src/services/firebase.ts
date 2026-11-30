@@ -1,6 +1,6 @@
 // src/services/firebase.ts
 import { getApps, initializeApp } from "firebase/app";
-import { connectAuthEmulator, getAuth } from "firebase/auth";
+import { beforeAuthStateChanged, connectAuthEmulator, getAuth } from "firebase/auth";
 import { connectFirestoreEmulator, getFirestore } from "firebase/firestore";
 import { connectFunctionsEmulator, getFunctions } from "firebase/functions";
 
@@ -47,6 +47,9 @@ const firebaseConfig = {
 export const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
 
 export const auth = getAuth(app);
+let authSessionGeneration = 0;
+beforeAuthStateChanged(auth, () => { authSessionGeneration += 1; });
+export const getAuthSessionGeneration = () => authSessionGeneration;
 export const db = getFirestore(app);
 export const functions = getFunctions(app, "us-central1");
 

@@ -1,4 +1,4 @@
-import { atomicIdempotencyCompletionStatements } from "../idempotency.js";
+import { financialOperationCompletionStatements } from "../idempotency.js";
 // CORE D1 ONLY — do not add Firestore fallback.
 
 import {
@@ -393,19 +393,7 @@ export async function createRefund(
   );
 
   if (executionContext) {
-    statements.push(
-      ...atomicIdempotencyCompletionStatements({
-        salonId,
-        operationId: executionContext.operationId,
-        fingerprint: executionContext.fingerprint,
-        requestId: executionContext.requestId,
-        executionToken: executionContext.executionToken,
-        status: 200,
-        responseBody: JSON.stringify({
-          ok:true,data:row
-        }),
-      })
-    );
+    statements.push(...await financialOperationCompletionStatements(db, executionContext, 'refund', row));
   }
 
   // RETURNING identifies the direct mutation independently of triggers.

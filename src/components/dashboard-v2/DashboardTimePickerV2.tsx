@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useRef, useState } from "react";
+import DashboardSelectV2 from "./DashboardSelectV2";
 import type { AriaAttributes } from "react";
 import { normalizeWesternDigits } from "../../helpers/displayLocalePolicy";
 
@@ -221,18 +222,14 @@ const DashboardTimePickerV2 = forwardRef<HTMLInputElement, DashboardTimePickerV2
             }}
           />
 
-          <select
+          <DashboardSelectV2
             className="dsv2-time-v2__period"
             value={period12}
             disabled={disabled}
             aria-label="الفترة الزمنية"
-            onChange={(event) =>
-              changePeriod(event.target.value as TimePeriod)
-            }
-          >
-            <option value="am">ص</option>
-            <option value="pm">م</option>
-          </select>
+            options={[{ value: "am", label: "ص" }, { value: "pm", label: "م" }]}
+            onChange={(value) => changePeriod(value as TimePeriod)}
+          />
         </>
       ) : (
         <input

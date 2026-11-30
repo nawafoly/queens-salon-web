@@ -305,49 +305,21 @@ const Profile: React.FC = () => {
     }
   }, []);
 
-  const currentUser = useMemo(() => {
-    try {
-      return JSON.parse(localStorage.getItem("currentUser") || "null");
-    } catch {
-      return null;
-    }
-  }, []);
 
-  const [authChecked, setAuthChecked] = useState(
-    () => !!auth.currentUser || !!cachedProfile || !!currentUser
-  );
+  const [authChecked, setAuthChecked] = useState(false);
 
   const [userData, setUserData] = useState<ProfileViewData>({
-    name: cachedProfile?.name || currentUser?.name || localStorage.getItem("userName") || "",
-    phone: normalizeKsaPhone(
-      cachedProfile?.phone || currentUser?.phone || localStorage.getItem("userPhone") || ""
-    ),
-    email: cachedProfile?.email || currentUser?.email || localStorage.getItem("userEmail") || "",
-    city: cachedProfile?.city || currentUser?.city || "",
-    birthdate: cachedProfile?.birthdate || currentUser?.birthdate || "",
-    avatar: resolveStableAvatarUrl(localStorage.getItem("userAvatar")) || "",
+    name: "",
+    phone: "",
+    email: "",
+    city: "",
+    birthdate: "",
+    avatar: "",
   });
 
   // =======================
   // Firebase / Local mode
   // =======================
-  useEffect(() => {
-    const cachedAvatar = String(localStorage.getItem("userAvatar") || "").trim();
-    if (!cachedAvatar) return;
-    const stableAvatar = resolveStableAvatarUrl(cachedAvatar);
-    if (!stableAvatar) {
-      localStorage.removeItem("userAvatar");
-      return;
-    }
-    setUserData((prev) => {
-      if (prev.avatar === stableAvatar) return prev;
-      return { ...prev, avatar: stableAvatar };
-    });
-
-    if (localStorage.getItem("userAvatar") !== stableAvatar) {
-      localStorage.setItem("userAvatar", stableAvatar);
-    }
-  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -386,12 +358,14 @@ const Profile: React.FC = () => {
         setProfileMode("local");
         setFirebaseUid(null);
 
-        try {
-          const cached = JSON.parse(localStorage.getItem("user_profile_v1") || "null");
-          applyProfileData(cached);
-        } catch (e) {
-          console.error("Error restoring cached profile:", e);
-        }
+        setUserData({
+          name: "",
+          phone: "",
+          email: "",
+          city: "",
+          birthdate: "",
+          avatar: "",
+        });
 
         setAuthChecked(true);
         return;
@@ -417,15 +391,12 @@ const Profile: React.FC = () => {
       alive = false;
       unsub();
     };
-  }, [cachedProfile, currentUser, navigate]);
+  }, [cachedProfile, navigate]);
 
   useEffect(() => {
     if (!authChecked) return;
 
-    const token = localStorage.getItem("authToken");
-    const firebaseOk = !!firebaseUser;
-
-    if (!token && !firebaseOk) {
+    if (!firebaseUser) {
       if (leavingForBookingRef.current) return;
       navigate("/login", { replace: true });
     }
@@ -697,9 +668,9 @@ const Profile: React.FC = () => {
 
     try {
       const effectiveUid =
-        String(firebaseUid || firebaseUser?.uid || cachedProfile?.uid || "").trim();
+        String(auth.currentUser?.uid || "").trim();
 
-      if (!effectiveUid) {
+      if (!effectiveUid || effectiveUid !== firebaseUid || auth.currentUser !== firebaseUser) {
         throw new Error("تعذر تحديد الحساب الحالي. افتحي الصفحة مرة ثانية ثم حاولي مجددًا.");
       }
 
@@ -967,7 +938,7 @@ const Profile: React.FC = () => {
   // =======================
   // لودر قبل فحص الدخول
   // =======================
-  if (!authChecked && !cachedProfile && !currentUser && !auth.currentUser) {
+  if (!authChecked || !firebaseUser) {
     return (
       <div className="p-root">
         <div className="p-wrapper">

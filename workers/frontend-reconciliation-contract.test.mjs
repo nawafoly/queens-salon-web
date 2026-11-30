@@ -199,66 +199,61 @@ import {
   reconciliationNoticePresentation as present
 } from "../src/helpers/hr/reconciliationStatus.js";
 
-test("F94 explicit matching completion clears only its own notice",()=>{
-  assert.deepEqual(confirmed({
+function verifiedResponse(operationId = "op-a") {
+  return {
     ok:true,
-    receipt:{operationId:"op-a"},
-    reconciliation:{status:"completed"}
-  },200,"op-a"),[
+    receipt:{
+      operationId, salonId:"main", bookingId:"booking-a",
+      kind:"payment", entityId:"payment-a", outcome:"applied"
+    },
+    data:{id:"payment-a",salon_id:"main",booking_id:"booking-a"},
+    reconciliation:{
+      status:"completed",generation:3,attempts:1,
+      evidence:{
+        operationId,salonId:"main",bookingId:"booking-a",kind:"payment",
+        entityId:"payment-a",operationGeneration:2,completedGeneration:3,completedAttempt:1
+      }
+    }
+  };
+}
+
+test("F94 explicit matching completion clears only its own notice",()=>{
+  assert.deepEqual(confirmed(verifiedResponse(),200,"op-a"),[
     {id:"op-a",status:"completed"}
   ]);
 });
 
 test("F94 missing reconciliation is not completion evidence",()=>{
-  assert.deepEqual(confirmed({
-    ok:true,
-    receipt:{operationId:"op-a"}
-  },200,"op-a"),[]);
+  const {reconciliation,...payload}=verifiedResponse();
+  assert.deepEqual(confirmed(payload,200,"op-a"),[]);
 });
 
 test("F94 202 cannot clear a prior warning",()=>{
-  assert.deepEqual(confirmed({
-    ok:true,
-    receipt:{operationId:"op-a"},
-    reconciliation:{status:"completed"}
-  },202,"op-a"),[]);
+  assert.deepEqual(confirmed(verifiedResponse(),202,"op-a"),[]);
 });
 
 test("F94 foreign receipt cannot clear another notice",()=>{
-  assert.deepEqual(confirmed({
-    ok:true,
-    receipt:{operationId:"op-b"},
-    reconciliation:{status:"completed"}
-  },200,"op-a"),[]);
+  assert.deepEqual(confirmed(verifiedResponse("op-b"),200,"op-a"),[]);
 });
 
 test("F94 missing request identity cannot clear a notice",()=>{
-  assert.deepEqual(confirmed({
-    ok:true,
-    receipt:{operationId:"op-a"},
-    reconciliation:{status:"completed"}
-  },200,""),[]);
+  assert.deepEqual(confirmed(verifiedResponse(),200,""),[]);
 });
 
 test("F94 conflicting nested pending evidence blocks completion",()=>{
-  assert.deepEqual(confirmed({
-    ok:true,
-    receipt:{operationId:"op-a"},
-    reconciliation:{status:"completed"},
-    data:{
-      fullyCompleted:false,
-      operationId:"hr-a",
-      status:"pending"
-    }
-  },200,"op-a"),[]);
+  const payload=verifiedResponse();
+  payload.data.other={fullyCompleted:false,operationId:"hr-a",status:"pending"};
+  assert.deepEqual(confirmed(payload,200,"op-a"),[]);
 });
 
 test("F94 failed HTTP responses cannot clear notices",()=>{
-  assert.deepEqual(confirmed({
-    ok:true,
-    receipt:{operationId:"op-a"},
-    reconciliation:{status:"completed"}
-  },409,"op-a"),[]);
+  assert.deepEqual(confirmed(verifiedResponse(),409,"op-a"),[]);
+});
+
+test("B08 D6 a completed status without operation evidence leaves the warning intact",()=>{
+  const payload=verifiedResponse();
+  delete payload.reconciliation.evidence;
+  assert.deepEqual(confirmed(payload,200,"op-a"),[]);
 });
 
 test("F94 malformed notification details are ignored",()=>{

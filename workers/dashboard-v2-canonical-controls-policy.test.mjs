@@ -107,7 +107,9 @@ test("Dashboard V2 managed surfaces use canonical select/date/time/month control
       ) {
         const type = getLiteralAttr(node, "type");
 
-        if (["date", "time", "month"].includes(String(type))) {
+        // The canonical time component owns its native 24h input for browser validation.
+        const canonicalNativeTime = relative === "src/components/dashboard-v2/DashboardTimePickerV2.tsx" && type === "time" && getLiteralAttr(node, "lang") === "en" && getLiteralAttr(node, "dir") === "ltr";
+        if (["date", "time", "month"].includes(String(type)) && !canonicalNativeTime) {
           violations.push(relative + ": native-" + type);
         }
       }

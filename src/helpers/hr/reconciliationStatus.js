@@ -159,7 +159,37 @@ export function confirmedResponseReconciliations(
     return [];
   }
 
-  return [{id,status:"completed"}];
+  const { receipt, reconciliation, data } = payload;
+  const proof = reconciliation.evidence;
+  if (
+    proof?.operationId !== id ||
+    !responseIdentity(proof.salonId) ||
+    !responseIdentity(proof.bookingId) ||
+    proof.bookingId !== receipt.bookingId ||
+    !Number.isSafeInteger(proof.operationGeneration) ||
+    proof.operationGeneration < 1 ||
+    !Number.isSafeInteger(proof.completedGeneration) ||
+    proof.completedGeneration < proof.operationGeneration ||
+    proof.completedGeneration !== reconciliation.generation ||
+    !Number.isSafeInteger(proof.completedAttempt) ||
+    proof.completedAttempt < 1 || proof.completedAttempt > 8 ||
+    proof.completedAttempt !== reconciliation.attempts
+  ) {
+    return [];
+  }
+
+  const matches = proof.kind === "booking"
+    ? receipt.version === "booking-lifecycle-v1" &&
+      receipt.outcome === "applied" &&
+      proof.action === receipt.action &&
+      Number.isSafeInteger(proof.revision) && proof.revision === receipt.revision
+    : ["payment", "refund"].includes(proof.kind) &&
+      receipt.outcome === "applied" && receipt.kind === proof.kind &&
+      receipt.salonId === proof.salonId && data?.salon_id === proof.salonId &&
+      responseIdentity(proof.entityId) &&
+      receipt.entityId === proof.entityId && data?.id === proof.entityId &&
+      data?.booking_id === proof.bookingId;
+  return matches ? [{id,status:"completed"}] : [];
 }
 
 export function normalizeReconciliationNotice(

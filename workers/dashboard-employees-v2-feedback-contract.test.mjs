@@ -76,10 +76,11 @@ test("unlinked Core account users are not treated as employee directory records"
 });
 
 test("payroll save does not infer or overwrite Core employment lifecycle", () => {
-  const begin = source.indexOf("  const savePayrollSettings = async () => {");
-  const end = source.indexOf("\n\n  useEffect(() => {", begin);
+  const normalized = source.replace(/\r\n/g, "\n");
+  const begin = normalized.indexOf("  const savePayrollSettings = async () => {");
+  const end = normalized.indexOf("\n  };", begin);
   assert.ok(begin >= 0 && end > begin);
-  const payrollSave = source.slice(begin, end);
+  const payrollSave = normalized.slice(begin, end);
   assert.match(payrollSave, /await CoreHrService\.getEmployee\(targetEmployeeId\)/);
   assert.doesNotMatch(payrollSave, /getEmployee\(targetEmployeeId\)\.catch\(\(\) => null\)/);
   assert.doesNotMatch(payrollSave, /employmentStatus:\s*active \?/);

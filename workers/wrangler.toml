@@ -20,3 +20,4 @@ database_id = "d0565103-0b29-490d-8c10-c955e8d65c4a"
 [vars]
 FIREBASE_PROJECT_ID = "waves-hotel-dashboard"
 SALON_ID = "main"
+ATTENDANCE_DB_SALON_ID = "main"

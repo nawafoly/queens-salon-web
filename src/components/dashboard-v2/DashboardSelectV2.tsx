@@ -25,6 +25,7 @@ export type DashboardSelectV2Props = {
   disabled?: boolean;
   required?: boolean;
   className?: string;
+  "aria-label"?: string;
   "aria-describedby"?: string;
   "aria-invalid"?: AriaAttributes["aria-invalid"];
   onChange?: (value: string, option: DashboardSelectOptionV2) => void;
@@ -59,6 +60,7 @@ export default function DashboardSelectV2({
   disabled = false,
   required = false,
   className = "",
+  "aria-label": ariaLabel,
   "aria-describedby": ariaDescribedBy,
   "aria-invalid": ariaInvalid,
   onChange,
@@ -302,6 +304,7 @@ export default function DashboardSelectV2({
         aria-controls={listboxId}
         aria-expanded={open}
         aria-haspopup="listbox"
+        aria-label={ariaLabel}
         aria-describedby={ariaDescribedBy}
         aria-invalid={ariaInvalid}
         aria-required={required}

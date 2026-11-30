@@ -1,3 +1,4 @@
+import { getAuthSessionGeneration } from "../services/firebase";
 import AttendancePolicySection from "./dashboardEmployees/AttendancePolicySection";
 import { DashboardTimeInputV2 } from "../components/dashboard-v2/DashboardNativeControlBridgeV2";
 import { attendanceReconciliationMessage } from "../services/attendanceOperationClient";
@@ -711,31 +712,17 @@ function resolveEmployeeAttendanceIdentity(
   const uidCandidates = uniqueCleanTexts([
     (source as any).firebaseUid,
     (source as any).firebase_uid,
-    (source as any).employeeUid,
     (source as any).linkedUid,
-    (source as any).authUid,
   ]);
   const primaryDocCandidates = uniqueCleanTexts([
     (source as any).employeeId,
-    (source as any).id,
     selectedEmployeeId,
-    (source as any).employeeDocId,
-    (source as any).linkedEmployeeDocId,
-    (source as any).employeeKey,
   ]).filter(isCanonicalEmployeeIdentityId);
   const employeeUid = uidCandidates.length === 1 ? uidCandidates[0] : "";
-  const employeeDocId = primaryDocCandidates.length === 1
-    ? primaryDocCandidates[0]
-    : "";
-  const error = uidCandidates.length > 1
-    ? "attendance_employee_uid_conflict"
-    : primaryDocCandidates.length > 1
-      ? "attendance_employee_identity_conflict"
-      : !employeeUid
-        ? "attendance_employee_uid_unavailable"
-        : !employeeDocId
-          ? "attendance_employee_identity_unavailable"
-          : "";
+  const employeeDocId = primaryDocCandidates.length === 1 ? primaryDocCandidates[0] : "";
+  const error = primaryDocCandidates.length > 1
+    ? "attendance_employee_identity_conflict"
+    : !employeeDocId ? "attendance_employee_identity_unavailable" : "";
 
   return {
     ok: !error,
@@ -874,46 +861,16 @@ function employeeIdentityValues(staff: Partial<StaffPublicUi>, rawDocId = "") {
 
 function employeeMatchesIdentity(staff: Partial<StaffPublicUi>, identity: EmployeeIdentity | null) {
   if (!identity) return false;
-
   const current = employeeIdentityOf(staff);
-  const currentValues = new Set(employeeIdentityValues(staff).map((value) => value.toLowerCase()));
-
-  const hasStableIdentity =
-    !!identity.id ||
-    !!identity.linkedUid ||
-    !!identity.employeeId;
-
-  if (hasStableIdentity) {
-    return (
-      (!!identity.id && current.id === identity.id) ||
-      (!!identity.id && currentValues.has(identity.id.toLowerCase())) ||
-      (!!identity.linkedUid && current.linkedUid === identity.linkedUid) ||
-      (!!identity.linkedUid && currentValues.has(identity.linkedUid.toLowerCase())) ||
-      (!!identity.employeeId && current.employeeId === identity.employeeId) ||
-      (!!identity.employeeId && currentValues.has(identity.employeeId.toLowerCase()))
-    );
-  }
-
-  return (
-    (!!identity.email && current.email === identity.email) ||
-    (!!identity.name && current.name === identity.name)
-  );
+  if (identity.employeeId) return current.employeeId === identity.employeeId;
+  return Boolean(identity.id && current.id === identity.id);
 }
 
 function employeeMatchesRouteId(staff: Partial<StaffPublicUi>, routeId: string) {
-  const needle = cleanText(routeId).toLowerCase();
+  const needle = cleanText(routeId);
   if (!needle) return false;
   const current = employeeIdentityOf(staff);
-  return [
-    current.id,
-    current.linkedUid,
-    current.employeeId,
-    ...employeeIdentityValues(staff),
-    current.email,
-    current.name,
-  ]
-    .filter(Boolean)
-    .some((value) => value.toLowerCase() === needle);
+  return current.id === needle || current.employeeId === needle;
 }
 
 function employeeIdentityKeys(staff: Partial<StaffPublicUi>, rawDocId = "") {
@@ -1992,10 +1949,11 @@ function DashboardEmployeesContent() {
   const attendanceLoadRequestRef = useRef(0);
   const attendanceInFlightKeyRef = useRef("");
   const attendanceLoadedKeyRef = useRef("");
-  const attendanceContextRef = useRef({ employeeId: "", accountUid: "" });
+  const attendanceContextRef = useRef({ employeeId: "", accountUid: "", month: "" });
   attendanceContextRef.current = {
     employeeId: cleanText(selectedEmployeeId),
     accountUid: cleanText(authUser?.uid),
+    month: employeeAttendanceMonth,
   };
   const staffListRef = useRef<StaffPublicUi[]>([]);
   const [selectedEmployeeLeaveRequests, setSelectedEmployeeLeaveRequests] = useState<EmployeeLeaveRequest[]>([]);
@@ -2299,7 +2257,9 @@ function DashboardEmployeesContent() {
       attendanceLoadedKeyRef.current = "";
       return;
     }
+    const sessionGeneration = getAuthSessionGeneration();
     const attendanceKey = [
+      sessionGeneration,
       accountUid,
       SALON_ID,
       employeeId,
@@ -2316,6 +2276,8 @@ function DashboardEmployeesContent() {
     const requestId = ++attendanceLoadRequestRef.current;
     const requestIsCurrent = () =>
       requestId === attendanceLoadRequestRef.current &&
+      getAuthSessionGeneration() === sessionGeneration &&
+      attendanceContextRef.current.month === monthKey &&
       attendanceContextRef.current.employeeId === employeeId &&
       attendanceContextRef.current.accountUid === accountUid &&
       cleanText(getAuthUser()?.uid) === accountUid;
@@ -2446,6 +2408,10 @@ function DashboardEmployeesContent() {
   useEffect(() => {
     if (activeTab !== "attendance") return;
     void loadSelectedEmployeeAttendance();
+    return () => {
+      attendanceLoadRequestRef.current += 1;
+      attendanceInFlightKeyRef.current = "";
+    };
   }, [activeTab, loadSelectedEmployeeAttendance]);
 
   const openAttendancePunchEditor = useCallback((dateKey: string) => {
@@ -10420,6 +10386,7 @@ const canonicalSchedules =
                 onClose={closeOffboardingModal}
                 title={t("إنهاء خدمة الموظفة")}
                 description={offboardingEmployee ? tr(`إنهاء خدمة ${offboardingEmployee.name || offboardingEmployee.id}`, `End employment for ${offboardingEmployee.name || offboardingEmployee.id}`) : ""}
+                className="dsv2-workflow-reference"
                 eyebrow="Employee Offboarding"
                 size="md"
                 tone="danger"
@@ -10427,7 +10394,7 @@ const canonicalSchedules =
                 closeOnEscape={!saving}
                 footer={
                   <>
-                    <button type="button" className="dsv2-btn dsv2-btn--secondary dsv2-workflow-reference" onClick={closeOffboardingModal} disabled={saving}>
+                    <button type="button" className="dsv2-btn dsv2-btn--secondary" onClick={closeOffboardingModal} disabled={saving}>
                       {t("إلغاء")}
                     </button>
                     <button type="button" className="dsv2-btn dsv2-btn--danger" onClick={() => void submitOffboarding()} disabled={saving}>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { DashboardSelectBridgeV2 } from "../../components/dashboard-v2";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faArrowRotateRight,
@@ -346,7 +347,7 @@ export default function ClientConnectInboxV2({
                   {management ? (
                     <label>
                       <span>إسناد للمختصة</span>
-                      <select
+                      <DashboardSelectBridgeV2
                         value={selectedConversation.assignedStaffId}
                         onChange={(event) => void assign(event.target.value)}
                         disabled={busy}
@@ -357,7 +358,7 @@ export default function ClientConnectInboxV2({
                             {item.name || item.id}
                           </option>
                         ))}
-                      </select>
+                      </DashboardSelectBridgeV2>
                     </label>
                   ) : null}
                 </header>

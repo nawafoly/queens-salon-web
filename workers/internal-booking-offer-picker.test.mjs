@@ -16,7 +16,14 @@ test("administrative booking surfaces active saved offers in the service step", 
 test("service-specific saved offer adds its linked canonical services without fake service rows", () => {
   assert.match(tsx, /offerLinkedServiceIds/);
   assert.match(tsx, /setCart\(\(current\)/);
-  assert.match(tsx, /linkedServices\.filter/);
+  const start = tsx.indexOf("const selectCatalogOffer = useCallback");
+  const end = tsx.indexOf("const discountItems = useMemo", start);
+  assert.ok(start >= 0 && end > start);
+  const selection = tsx.slice(start, end);
+  assert.match(selection, /nextLinkedIds\s*\.map\(\(id\) => serviceMap\.get\(id\)\)\s*\.filter/);
+  assert.match(selection, /nextLinkedServices\s*\.filter\(\(service\) => !existing\.has/);
+  assert.match(selection, /attachOfferServiceToClient\(service, activeBookingClient, nextOfferId\)/);
+  assert.match(selection, /bookingLineClientKey\(service\) !== clientKey/);
 });
 
 test("active service promo is visibly distinguished from catalog price", () => {

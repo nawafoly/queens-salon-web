@@ -1,6 +1,6 @@
 // CORE D1 ONLY: Confirmed booking service-item staff changes are operational.
 // Never reuse the historical completed-booking correction workflow or edit money.
-import { changes, cleanText, dbAll, dbBatch, dbFirst, nowIso, requiredId } from '../d1.js';
+import { cleanText, dbAll, dbBatch, dbFirst, nowIso, requiredId } from '../d1.js';
 import { AppError } from '../errors.js';
 import { auditInsertWhenPreviousUpdateChanged } from './audit.js';
 import { assertStaffRangeAvailable, occupiedSlotTimes } from './bookings.js';
@@ -205,19 +205,34 @@ export async function changeConfirmedBookingItemStaff(db, salonId, bookingIdValu
       params: [salonId, bookingId, nowIso(), salonId, bookingId, salonId, audit.row.id],
     }
   ];
-  let result;
+  const assertDirectChanges = (expected) => ({
+    sql: "SELECT CASE WHEN changes() = ? THEN 1 ELSE json_extract('INVALID_STAFF_CAS', '$.value') END AS asserted",
+    params: [expected],
+  });
+
+  const atomicStatements = [
+    statements[0],
+    assertDirectChanges(slots.length),
+    statements[1],
+    assertDirectChanges(1),
+    statements[2],
+    assertDirectChanges(1),
+    statements[3],
+    assertDirectChanges(1),
+  ];
+
   try {
-    result = await dbBatch(db, statements);
+    await dbBatch(db, atomicStatements);
   } catch (error) {
     const message = cleanText(error?.message).toUpperCase();
     if (message.includes('BOOKING_SLOT_LOCKS') &&
         (message.includes('UNIQUE') || message.includes('PRIMARY KEY'))) {
       throw new AppError(409, 'core_booking:staff_slot_conflict');
     }
+    if (message.includes('MALFORMED JSON')) {
+      throw new AppError(409, 'core_booking_item:concurrent_staff_change');
+    }
     throw error;
-  }
-  if (changes(result[0]) !== slots.length || changes(result[1]) !== 1) {
-    throw new AppError(409, 'core_booking_item:concurrent_staff_change');
   }
   return { bookingId, bookingItemId: itemId, staffId: newStaffId, staffName: target.name,
     unchanged: false };

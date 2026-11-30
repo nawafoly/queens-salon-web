@@ -41,8 +41,8 @@ test("weekly rest assignment time is 12-hour for users and canonical for Core", 
   assert.match(timePicker, /clock\?: "24h" \| "12h"/);
   assert.match(timePicker, /function to24HourTime/);
   assert.match(timePicker, /period === "pm"/);
-  assert.match(timePicker, /<option value="am">ص<\/option>/);
-  assert.match(timePicker, /<option value="pm">م<\/option>/);
+  assert.match(timePicker, /\{\s*value:\s*["']am["'],\s*label:\s*["']\u0635["']\s*\}/);
+  assert.match(timePicker, /\{\s*value:\s*["']pm["'],\s*label:\s*["']\u0645["']\s*\}/);
   assert.match(timePicker, /editing12Ref\.current/);
   assert.match(timePicker, /normalizeTimeTyping\(nextDraft, "12h"\)/);
   assert.match(timePicker, /digits\.length === 3/);

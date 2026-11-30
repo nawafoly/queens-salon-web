@@ -1,6 +1,6 @@
 // CORE D1 ONLY — do not add Firestore fallback.
 import { coreApiRequest } from "./coreApiClient";
-import { auth } from "./firebase";
+import { auth, getAuthSessionGeneration } from "./firebase";
 import { buildDateKeysInRange } from "../helpers/hr/workSchedule";
 import { normalizeEmployeeIdentityId, normalizeEmployeeIdentityIds } from "../helpers/employeeIdentityId";
 import type {
@@ -138,9 +138,10 @@ function invalidateResolvedShiftRangeCache(_employeeId?: string) {
 }
 
 function assertResolvedShiftRequestSession(
-  expectedUser: typeof auth.currentUser
+  expectedUser: typeof auth.currentUser,
+  expectedGeneration: number
 ) {
-  if (!expectedUser || auth.currentUser !== expectedUser) {
+  if (!expectedUser || auth.currentUser !== expectedUser || getAuthSessionGeneration() !== expectedGeneration) {
     throw new Error("core_hr:resolved_shift_session_changed");
   }
 }
@@ -526,42 +527,32 @@ export const CoreHrService = {
         }
       );
 
-    const rows =
-      Array.isArray(payload.rows)
-        ? payload.rows.map(
-            (row) =>
-              camel<CoreResolvedShift>(
-                row as Record<
-                  string,
-                  unknown
-                >
-              )
-          )
-        : [];
+    const expectedDates = new Set(buildDateKeysInRange(input.dateFrom, input.dateTo));
+    const dateFrom = payload?.date_from ?? payload?.dateFrom;
+    const dateTo = payload?.date_to ?? payload?.dateTo;
+    if (
+      !Array.isArray(payload?.rows) || !expectedDates.size ||
+      dateFrom !== input.dateFrom || dateTo !== input.dateTo ||
+      (payload.employees_count ?? payload.employeesCount) !== 1 ||
+      (payload.days_count ?? payload.daysCount) !== expectedDates.size
+    ) throw new Error("core_hr:resolved_shift_scope_mismatch");
 
-    return {
-      dateFrom: String(
-        payload.date_from ||
-        payload.dateFrom ||
-        input.dateFrom
-      ),
-      dateTo: String(
-        payload.date_to ||
-        payload.dateTo ||
-        input.dateTo
-      ),
-      employeesCount: Number(
-        payload.employees_count ||
-        payload.employeesCount ||
-        1
-      ),
-      daysCount: Number(
-        payload.days_count ||
-        payload.daysCount ||
-        0
-      ),
-      rows,
-    };
+    const employees = new Set<string>();
+    const rows = payload.rows.map(raw => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("core_hr:invalid_resolved_shift_row");
+      }
+      const row = camel<CoreResolvedShift>(raw);
+      if (!row.employeeId || !expectedDates.delete(row.date)) {
+        throw new Error("core_hr:resolved_shift_row_scope_mismatch");
+      }
+      employees.add(row.employeeId);
+      return row;
+    });
+    if (employees.size !== 1 || expectedDates.size) {
+      throw new Error("core_hr:resolved_shift_incomplete_result");
+    }
+    return { dateFrom, dateTo, employeesCount: 1, daysCount: rows.length, rows };
   },
 
   async resolveEmployeeShiftsBatch(input: {
@@ -688,12 +679,13 @@ export const CoreHrService = {
     }
 
     const expectedUser = auth.currentUser;
-    assertResolvedShiftRequestSession(expectedUser);
+    const expectedGeneration = getAuthSessionGeneration();
+    assertResolvedShiftRequestSession(expectedUser, expectedGeneration);
 
     const requestEpoch = resolvedShiftRangeCacheEpoch;
 
     const assertCurrentRange = () => {
-      assertResolvedShiftRequestSession(expectedUser);
+      assertResolvedShiftRequestSession(expectedUser, expectedGeneration);
 
       if (requestEpoch !== resolvedShiftRangeCacheEpoch) {
         throw new Error("core_hr:resolved_shift_range_invalidated");

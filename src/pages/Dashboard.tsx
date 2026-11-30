@@ -1486,6 +1486,9 @@ const Dashboard: React.FC<DashboardProps> = ({
           `تعذر تحديث بيانات لوحة التحكم من المصدر التشغيلي. البيانات المعروضة هي آخر نسخة محلية صالحة. step: ${step} — ${msg || code}`
         );
       }
+      else {
+        setRefreshWarning(`تعذر تحميل بيانات لوحة التحكم من المصدر التشغيلي. البيانات غير مؤكدة. step: ${step} — ${msg || code}`);
+      }
       // refreshWarning above is the contextual user-facing failure.
       // Do not duplicate it with a native browser alert.
     }

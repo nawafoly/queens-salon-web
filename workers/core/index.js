@@ -31,8 +31,7 @@ import {
 } from './idempotency.js';
 import { readBookingExecutionReceipt } from './booking-execution.js';
 import {
-  bookingReconciliationNotice,
-  bookingReconciliationCompletionEvidence,
+  readBookingLifecycleReconciliation,
   readFinancialReconciliationStatus,
 } from './repositories/booking-reconciliation.js';
 import {
@@ -1404,14 +1403,8 @@ async function handleAtomicBooking(request, env, ctx, route, body, action, markR
         data = null;
       }
     }
-    const pending = await bookingReconciliationNotice(
-      db, salonId, scope.bookingId
-    );
-
-    const reconciliation = pending ||
-      await bookingReconciliationCompletionEvidence(
-        db, salonId, scope.bookingId, receipt.revision
-      );
+    const reconciliation = await readBookingLifecycleReconciliation(db, salonId, receipt);
+    const pending = reconciliation && reconciliation.status !== 'completed';
 
     markReplay();
 
@@ -1433,22 +1426,12 @@ async function handleAtomicBooking(request, env, ctx, route, body, action, markR
     throw error;
   }
   const receipt = await readBookingExecutionReceipt(db, execution);
-  const notice = await bookingReconciliationNotice(
-    db, salonId, scope.bookingId
-  );
-
-  const pending = Boolean(
-    notice || data?.reconciliation_pending?.length
-  );
-
-  const reconciliation = notice || (
-    !pending
-      ? await bookingReconciliationCompletionEvidence(
-          db, salonId, scope.bookingId, receipt.revision
-        )
-      : null
-  );
-
+  const reconciliation = await readBookingLifecycleReconciliation(db, salonId, receipt);
+  const pending = reconciliation && reconciliation.status !== 'completed';
+  if (reconciliation?.status === 'completed' && data?.reconciliation_pending) {
+    const { reconciliation_pending, ...booking } = data;
+    data = booking;
+  }
   return jsonResponse(request, env, pending ? 202 : 200, {
     ok: true,
     data,
@@ -2244,6 +2227,9 @@ async function dispatch(ctx, route, method, body, query, env) {
       }
       if (method === "POST") {
         requireAnyPermission(ctx, ["finance.manage", "bookings.payment.manage"]);
+        if (!cleanText(body.idempotencyKey || body.idempotency_key || body.id)) {
+          throw new AppError(400, "core_api:financial_operation_identity_required");
+        }
         return createPayment(db, ctx.salonId, body, actorInfo);
       }
       break;
@@ -2315,7 +2301,12 @@ async function dispatch(ctx, route, method, body, query, env) {
     case "refunds":
       requirePermission(ctx, method === "GET" ? "finance.view" : "finance.manage");
       if (method === "GET") return listRefunds(db, ctx.salonId, query);
-      if (method === "POST") return createRefund(db, ctx.salonId, body, actorInfo);
+      if (method === "POST") {
+        if (!cleanText(body.idempotencyKey || body.idempotency_key || body.id)) {
+          throw new AppError(400, "core_api:financial_operation_identity_required");
+        }
+        return createRefund(db, ctx.salonId, body, actorInfo);
+      }
       if (method === "PATCH" && route.id) return patchRefund(db, ctx.salonId, route.id, body, actorInfo);
       if (method === "DELETE" && route.id) return voidRefund(db, ctx.salonId, route.id, actorInfo);
       break;
@@ -4499,7 +4490,8 @@ async function handleAuthorizedAtomicPayment(
       salonId,
       operationId,
       "payment",
-      payload
+      payload,
+      fingerprint
     );
   }
 
@@ -4552,7 +4544,8 @@ async function handleAuthorizedAtomicPayment(
     salonId,
     operationId,
     "payment",
-    {ok:true,data}
+    {ok:true,data},
+    fingerprint
   );
 }
 
@@ -4563,7 +4556,8 @@ async function financialCommitHttpResponse(
   salonId,
   operationId,
   kind,
-  payload
+  payload,
+  fingerprint
 ) {
   const data = payload.data;
 
@@ -4574,7 +4568,8 @@ async function financialCommitHttpResponse(
   const reconciliation = await readFinancialReconciliationStatus(
     db,
     salonId,
-    data.booking_id
+    data.booking_id,
+    { operationId, fingerprint, kind, entityId: data.id }
   );
 
   const pending = reconciliation.status !== "completed";
@@ -4754,7 +4749,8 @@ async function handleAuthorizedAtomicRefund(
       salonId,
       operationId,
       "refund",
-      payload
+      payload,
+      fingerprint
     );
   }
 
@@ -4807,7 +4803,8 @@ async function handleAuthorizedAtomicRefund(
     salonId,
     operationId,
     "refund",
-    {ok:true,data}
+    {ok:true,data},
+    fingerprint
   );
 }
 
@@ -4869,6 +4866,10 @@ export async function handleRequest(request, env, markReplay = () => {}) {
     allowBlockedAccount: route.name === "auth:me",
   });
   ctx.request = request;
+  const attendanceBindingTenant = cleanText(env.ATTENDANCE_DB_SALON_ID);
+  if (env.ATTENDANCE_DB && attendanceBindingTenant && attendanceBindingTenant !== ctx.salonId) {
+    throw new AppError(503, "core_attendance:binding_tenant_mismatch");
+  }
 
   if (bookingFingerprintRequest) {
     return handleAtomicBooking(bookingFingerprintRequest, env, ctx, route, body, lifecycleAction, markReplay);

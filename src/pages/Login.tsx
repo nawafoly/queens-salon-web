@@ -281,28 +281,6 @@ const Login: React.FC = () => {
     };
   }, [clientLandingPath, navigate, storeVerifiedClientSession, verifyClientAccount]);
 
-  // تسجيل دخول العميلات القديم عبر رقم الجوال يبقى مستقلًا عن Firebase.
-  const storeClientSessionLegacy = (user: RegisterFormData) => {
-    clearStoredAuthSession();
-    localStorage.setItem("authToken", "client-token-" + user.phone);
-    localStorage.setItem("userRole", "client");
-    localStorage.setItem("userName", user.name);
-    localStorage.setItem("userPhone", user.phone);
-    localStorage.setItem("userCity", user.city || "");
-    localStorage.setItem("userBirthdate", user.birthdate || "");
-    localStorage.setItem("currentUser", JSON.stringify(user));
-    localStorage.setItem("showWelcome", "true");
-    localStorage.setItem(
-      "auth_user",
-      JSON.stringify({
-        uid: "client:" + user.phone,
-        email: user.email,
-        role: "client",
-        displayName: user.name,
-      })
-    );
-    window.dispatchEvent(new Event("authChanged"));
-  };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -334,34 +312,10 @@ const Login: React.FC = () => {
       }
 
       if (isPhone(identifier)) {
-        const savedUsers = JSON.parse(localStorage.getItem("clients") || "[]");
-        const user = savedUsers.find(
-          (item: RegisterFormData) =>
-            item.phone === identifier && item.password === password
-        );
-
-        if (user) {
-          storeClientSessionLegacy(user);
-          setSuccessMsg("تم تسجيل الدخول بنجاح ✅");
-          void writeAuditLog({
-            action: "user_login",
-            entityType: "client",
-            entityId: String(user.phone),
-            description: "تم تسجيل الدخول (Legacy) عبر رقم الجوال",
-            source: "client_app",
-            after: { phone: user.phone, email: user.email },
-          });
-          navigate(clientLandingPath, { replace: true });
-          return;
-        }
-
-        setErrorMsg(
-          "الجوال أو كلمة المرور غير صحيحة. إذا كان حسابك جديدًا استخدمي البريد الإلكتروني للدخول."
-        );
+        setErrorMsg("استخدمي البريد الإلكتروني المرتبط بحسابك، أو تواصلي مع الإدارة لاستعادة الوصول إلى حسابك.");
         return;
       }
-
-      setErrorMsg("اكتب بريد إلكتروني صحيح أو رقم جوال يبدأ بـ 05.");
+      setErrorMsg("اكتبي البريد الإلكتروني المرتبط بحسابك.");
     } catch (error) {
       setErrorMsg(error instanceof Error ? error.message : "فشل تسجيل الدخول");
     } finally {
@@ -491,13 +445,13 @@ const Login: React.FC = () => {
               <div className="form-group">
                 <label className="form-label">
                   <FontAwesomeIcon icon={faEnvelope} className="label-icon" />
-                  الجوال أو البريد الإلكتروني
+                  البريد الإلكتروني
                 </label>
                 <input
                   type="text"
                   name="identifier"
                   className="form-control-login"
-                  placeholder="05xxxxxxxx أو بريدك الإلكتروني"
+                  placeholder="بريدك الإلكتروني"
                   value={loginData.identifier}
                   onChange={handleChange}
                   required

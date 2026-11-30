@@ -383,3 +383,44 @@ export function atomicIdempotencyCompletionStatements({
     },
   ];
 }
+
+/**
+ * Append to the domain batch, after the financial rows and their enqueue
+ * triggers. Pick the immutable creation generation even when a later invoice
+ * statement in this batch advanced the booking head.
+ */
+export async function financialOperationCompletionStatements(db, execution, entityKind, data) {
+  const { salonId, operationId, fingerprint, executionToken } = execution;
+  const completion = atomicIdempotencyCompletionStatements({
+    ...execution,
+    status: 200,
+    responseBody: JSON.stringify({ ok: true, data }),
+  });
+  if (!data.booking_id) return completion;
+
+  // Reduced and older schemas cannot record operation reconciliation evidence.
+  // Replays on them remain unverified without changing the commit format.
+  const installed = await db.prepare(
+    "SELECT 1 AS installed FROM sqlite_master WHERE type = 'table' AND name = 'booking_reconciliation_generations'"
+  ).first();
+  if (!installed) return completion;
+
+  return [
+    ...completion,
+    {
+      sql: `INSERT INTO financial_operation_reconciliation
+        (salon_id, operation_id, request_fingerprint, execution_token,
+         entity_kind, entity_id, booking_id, generation)
+        SELECT g.salon_id, ?, ?, ?, ?, g.source_id, g.booking_id, g.generation
+        FROM booking_reconciliation_generations g
+        WHERE g.salon_id = ? AND g.booking_id = ? AND g.source_kind = ? AND g.source_id = ?`,
+      params: [
+        operationId, fingerprint, executionToken, entityKind,
+        salonId, data.booking_id, entityKind + '_create', data.id,
+      ],
+    },
+    {
+      sql: 'INSERT INTO booking_lifecycle_cas_guard (id) SELECT NULL WHERE changes() <> 1',
+    },
+  ];
+}

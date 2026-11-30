@@ -5974,6 +5974,18 @@ async function f64Runtime(t, { seedBooking = true } = {}) {
       runtime = createRuntime({ contents, persistence });
       return runtime.getD1Database("CORE_DB");
     },
+    async financial(kind, key, body, auth = "test:owner1:owner") {
+      const response = await runtime.dispatchFetch("https://worker.test/api/core/" + kind, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": key,
+          Authorization: "Bearer " + auth,
+        },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, body: await response.json() };
+    },
     async send(id, action, key, body = {}, auth = "test:owner1:owner") {
       const method = action === "delete" ? "DELETE" : action === "patch" ? "PATCH" : "POST";
       const encoded = encodeURIComponent(id);
@@ -6423,4 +6435,289 @@ test("B04 F8 booking discount usage and booking writes commit together", async t
   assert.equal(snapshot.booking_slot_locks.length, 6);
   assert.equal(JSON.parse(snapshot.discounts[0]).used_count, 1);
   assert.equal(snapshot.audit_logs.filter(row => JSON.parse(row).action === "booking_created").length, 1);
+});
+
+test("B08 D6 actual Worker isolates payment and refund obligations across superseding generations", async t => {
+  const { db: initialDb, financial, send, restart } = await f64Runtime(t);
+  let db = initialDb;
+  const { upsertCashbackPolicy } = await import("./core/repositories/cashback.js");
+  const { recoverBookingReconciliation } = await import("./core/repositories/booking-reconciliation.js");
+  const { confirmedResponseReconciliations } = await import("../src/helpers/hr/reconciliationStatus.js");
+  const bookingId = "b08-operation-booking";
+  await f64Booking(db, bookingId);
+  await upsertCashbackPolicy(db, "main", { enabled: true, earnBps: 1000 }, "owner1");
+  const lifecycle = await send(bookingId, "complete", "b08-complete");
+  assert.equal(lifecycle.status, 200, JSON.stringify(lifecycle));
+
+  const payment = (id, amountHalalas) => ({
+    id, bookingId, invoiceId: "invoice-" + bookingId, amountHalalas, method: "cash"
+  });
+  const first = payment("b08-payment-a", 4500);
+  const second = payment("b08-payment-b", 3000);
+  await db.prepare(`CREATE TRIGGER b08_cashback_fault BEFORE INSERT ON cashback_wallet_transactions
+    BEGIN SELECT RAISE(ABORT, 'synthetic cashback fault'); END`).run();
+  assert.equal((await financial("payments", "b08-pay-a", first)).status, 202);
+  const pendingSecond = await financial("payments", "b08-pay-b", second);
+  assert.equal(pendingSecond.status, 202, JSON.stringify(pendingSecond));
+  const refund = (id, amountHalalas) => ({ id, paymentId: first.id, amountHalalas, reason: "local test" });
+  const refundA = refund("b08-refund-a", 500);
+  const refundB = refund("b08-refund-b", 500);
+  assert.equal((await financial("refunds", "b08-ref-a", refundA)).status, 202);
+  const pendingRefund = await financial("refunds", "b08-ref-b", refundB);
+  assert.equal(pendingRefund.status, 202, JSON.stringify(pendingRefund));
+
+  const bindings = (await db.prepare(`SELECT operation_id, entity_id, generation
+    FROM financial_operation_reconciliation ORDER BY generation`).all()).results;
+  assert.deepEqual(bindings.map(row => row.entity_id), [first.id, second.id, refundA.id, refundB.id]);
+  assert.equal(new Set(bindings.map(row => row.generation)).size, 4);
+
+  await db.prepare("DROP TRIGGER b08_cashback_fault").run();
+  await db.prepare("DELETE FROM booking_reconciliation_jobs WHERE salon_id='main' AND booking_id=?").bind(bookingId).run();
+  db = await restart();
+  const missing = await financial("payments", "b08-pay-a", first);
+  assert.equal(missing.status, 202);
+  assert.equal(missing.body.reconciliation.effect, "durable_reconciliation_evidence_missing");
+
+  await recoverBookingReconciliation(db, "another-salon");
+  assert.equal(await db.prepare("SELECT 1 FROM booking_reconciliation_jobs WHERE booking_id=?").bind(bookingId).first(), null);
+  await recoverBookingReconciliation(db, "main");
+  const restored = await db.prepare("SELECT * FROM booking_reconciliation_jobs WHERE booking_id=?").bind(bookingId).first();
+  assert.equal(restored.attempts, 1);
+  assert.equal(restored.state, "pending");
+  await db.prepare("UPDATE booking_reconciliation_jobs SET next_attempt_at=0 WHERE booking_id=?").bind(bookingId).run();
+  await Promise.all([recoverBookingReconciliation(db, "main"), recoverBookingReconciliation(db, "main")]);
+
+  const before = await guestContractSnapshot(db);
+  for (const [kind, key, input] of [
+    ["payments", "b08-pay-a", first], ["payments", "b08-pay-b", second],
+    ["refunds", "b08-ref-a", refundA], ["refunds", "b08-ref-b", refundB],
+  ]) {
+    const response = await financial(kind, key, input);
+    assert.equal(response.status, 200, JSON.stringify(response));
+    const proof = response.body.reconciliation.evidence;
+    assert.equal(proof.entityId, input.id);
+    assert.equal(proof.operationGeneration, bindings.find(row => row.operation_id === key).generation);
+    assert.ok(proof.completedGeneration >= proof.operationGeneration);
+    assert.deepEqual(confirmedResponseReconciliations(response.body, 200, key), [{ id: key, status: "completed" }]);
+    assert.deepEqual(confirmedResponseReconciliations(response.body, 200, "different-key"), []);
+    const foreignProof = structuredClone(response.body);
+    foreignProof.reconciliation.evidence.entityId = second.id === input.id ? first.id : second.id;
+    assert.deepEqual(confirmedResponseReconciliations(foreignProof, 200, key), []);
+  }
+  await recoverBookingReconciliation(db, "main");
+  const after = await guestContractSnapshot(db);
+  for (const table of ["bookings", "invoices", "payments", "refunds", "income_entries", "expense_entries",
+    "cashback_wallet_transactions", "booking_reconciliation_jobs", "booking_reconciliation_attempts",
+    "financial_operation_reconciliation", "booking_reconciliation_completions"]) {
+    assert.deepEqual(after[table], before[table], table);
+  }
+  assert.equal(after.payments.length, 2);
+  assert.equal(after.refunds.length, 2);
+  const cashback = (await db.prepare("SELECT type,amount_halalas FROM cashback_wallet_transactions WHERE booking_id=?").bind(bookingId).all()).results;
+  assert.deepEqual(cashback, [{ type: "earn", amount_halalas: 650 }]);
+
+  await db.prepare("UPDATE app_users SET status='disabled' WHERE id='owner1'").run();
+  const revoked = await financial("payments", "b08-pay-a", first);
+  assert.equal(revoked.status, 403, JSON.stringify(revoked));
+});
+
+test("B08 D6 actual Worker rolls back money if the operation binding cannot be written", async t => {
+  const { db, financial } = await f64Runtime(t);
+  const bookingId = "b08-atomic-booking";
+  await f64Booking(db, bookingId);
+  await db.prepare(`CREATE TRIGGER b08_binding_fault BEFORE INSERT ON financial_operation_reconciliation
+    BEGIN SELECT RAISE(ABORT, 'synthetic binding fault'); END`).run();
+  const before = await guestContractSnapshot(db);
+  const response = await financial("payments", "b08-atomic-key", {
+    id: "b08-atomic-payment", bookingId, invoiceId: "invoice-" + bookingId, amountHalalas: 2000
+  });
+  assert.equal(response.status, 500);
+  const after = await guestContractSnapshot(db);
+  for (const table of ["bookings", "invoices", "payments", "income_entries", "financial_operation_reconciliation",
+    "booking_reconciliation_generations", "booking_reconciliation_jobs", "cashback_wallet_transactions"]) {
+    assert.deepEqual(after[table], before[table], table);
+  }
+  const op = await db.prepare("SELECT state,response_body FROM core_idempotency_operations WHERE operation_id='b08-atomic-key'").first();
+  assert.deepEqual(op, { state: "pending", response_body: null });
+});
+
+test("B08 D7 retries an actual target fault and fences an expired lease after job restoration", async t => {
+  const { db, financial } = await f64Runtime(t);
+  const { recoverBookingReconciliation } = await import("./core/repositories/booking-reconciliation.js");
+  const bookingId = "b08-target-booking";
+  await f64Booking(db, bookingId);
+  await db.prepare(`INSERT INTO payroll_periods (id,salon_id,payroll_month,month_start,month_end,created_at,updated_at)
+    VALUES ('b08-period','main','2027-01','2027-01-01','2027-01-31','2027-01-01','2027-01-01')`).run();
+  await db.prepare(`CREATE TRIGGER b08_target_fault BEFORE INSERT ON employee_target_ledger
+    BEGIN SELECT RAISE(ABORT, 'synthetic target fault'); END`).run();
+
+  const payment = { id: "b08-target-payment", bookingId, invoiceId: "invoice-" + bookingId, amountHalalas: 2000 };
+  const response = await financial("payments", "b08-target-operation", payment);
+  assert.equal(response.status, 202, JSON.stringify(response));
+  assert.equal(response.body.reconciliation.effect, "employee_targets");
+  const job = await db.prepare("SELECT * FROM booking_reconciliation_jobs WHERE booking_id=?").bind(bookingId).first();
+  assert.equal(job.state, "pending");
+  assert.equal(job.attempts, 1);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM employee_target_ledger").first()).n, 0);
+  await db.prepare("DROP TRIGGER b08_target_fault").run();
+
+  // Simulate an interrupted lease with the job row lost after its claim.
+  await db.batch([
+    db.prepare(`UPDATE booking_reconciliation_jobs SET next_attempt_at=0, lease_token='stale', lease_until=1
+      WHERE salon_id='main' AND booking_id=?`).bind(bookingId),
+    db.prepare(`UPDATE booking_reconciliation_attempts SET outcome='claimed', finished_at=NULL
+      WHERE salon_id='main' AND booking_id=? AND generation=? AND attempt=1`).bind(bookingId, job.generation),
+    db.prepare("DELETE FROM booking_reconciliation_jobs WHERE salon_id='main' AND booking_id=?").bind(bookingId),
+  ]);
+  await Promise.all([recoverBookingReconciliation(db, "main"), recoverBookingReconciliation(db, "main")]);
+
+  const attempts = (await db.prepare(`SELECT attempt,outcome FROM booking_reconciliation_attempts
+    WHERE booking_id=? AND generation=? ORDER BY attempt`).bind(bookingId, job.generation).all()).results;
+  assert.deepEqual(attempts, [{ attempt: 1, outcome: "interrupted" }, { attempt: 2, outcome: "completed" }]);
+  const replay = await financial("payments", "b08-target-operation", payment);
+  assert.equal(replay.status, 200, JSON.stringify(replay));
+  assert.equal(replay.body.reconciliation.evidence.completedAttempt, 2);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM employee_target_ledger").first()).n, 1);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM payments").first()).n, 1);
+  const before = await guestContractSnapshot(db);
+  await recoverBookingReconciliation(db, "main");
+  assert.deepEqual(await guestContractSnapshot(db), before);
+});
+
+test("B08 D7 enqueues relevant refund, invoice and item changes and ignores metadata and no-ops", async t => {
+  const { db, financial } = await f64Runtime(t);
+  const { patchRefund, voidRefund } = await import("./core/repositories/refunds.js");
+  const bookingId = "b08-producer-booking";
+  await f64Booking(db, bookingId);
+  const invoiceId = "invoice-" + bookingId;
+  const payment = await financial("payments", "b08-producer-pay", {
+    id: "b08-producer-payment", bookingId, invoiceId, amountHalalas: 6000
+  });
+  assert.equal(payment.status, 200, JSON.stringify(payment));
+  const refundId = "b08-producer-refund";
+  const refund = await financial("refunds", "b08-producer-ref", {
+    id: refundId, paymentId: payment.body.data.id, amountHalalas: 1000,
+  });
+  assert.equal(refund.status, 200, JSON.stringify(refund));
+
+  const head = () => db.prepare("SELECT * FROM booking_reconciliation_generation_heads WHERE salon_id='main' AND booking_id=?").bind(bookingId).first();
+  const before = await head();
+  await patchRefund(db, "main", refundId, { reason: "metadata only" }, { uid: "owner1" });
+  await db.prepare("UPDATE invoices SET status=status WHERE salon_id='main' AND id=?").bind(invoiceId).run();
+  await db.prepare("UPDATE booking_items SET staff_id=staff_id WHERE salon_id='main' AND id=?").bind("item-" + bookingId).run();
+  assert.deepEqual(await head(), before);
+
+  await patchRefund(db, "main", refundId, { amountHalalas: 1200 }, { uid: "owner1" });
+  const patched = await head();
+  assert.ok(patched.generation > before.generation);
+  assert.equal(patched.cashback, 1);
+  await voidRefund(db, "main", refundId, { uid: "owner1" });
+  const voided = await head();
+  assert.ok(voided.generation > patched.generation);
+  assert.equal(voided.employee_targets, 1);
+
+  await db.prepare(`UPDATE booking_items SET staff_id=NULL WHERE salon_id='main' AND id=?`).bind("item-" + bookingId).run();
+  const reassigned = await head();
+  assert.equal(reassigned.generation, voided.generation + 1);
+  assert.equal(reassigned.employee_targets, 1);
+  assert.equal(reassigned.cashback, 0);
+
+  await db.prepare(`INSERT INTO booking_items
+    (id, booking_id, salon_id, service_id, service_name_snapshot, unit_price_halalas, total_halalas, created_at)
+    VALUES ('b08-extra-item', ?, 'main', 'svc-a', 'Synthetic Service', 1000, 1000, '2027-01-10')`).bind(bookingId).run();
+  const inserted = await head();
+  assert.equal(inserted.source_id, "b08-extra-item");
+  assert.equal(inserted.generation, reassigned.generation + 1);
+  assert.equal(inserted.cashback, 1);
+  await db.prepare("DELETE FROM booking_items WHERE salon_id='main' AND id='b08-extra-item'").run();
+  assert.equal((await head()).generation, inserted.generation + 1);
+});
+
+test("B08 D7 soft deletion preserves history and cannot certify a prior unresolved obligation", async t => {
+  const { db, financial, send } = await f64Runtime(t);
+  const { upsertCashbackPolicy } = await import("./core/repositories/cashback.js");
+  const { recoverBookingReconciliation } = await import("./core/repositories/booking-reconciliation.js");
+  const bookingId = "b08-deleted-booking";
+  await f64Booking(db, bookingId);
+  await upsertCashbackPolicy(db, "main", { enabled: true, earnBps: 1000 }, "owner1");
+  assert.equal((await send(bookingId, "complete", "b08-before-delete-complete")).status, 200);
+  const payment = (id, amountHalalas) => ({ id, bookingId, invoiceId: "invoice-" + bookingId, amountHalalas });
+  const first = payment("b08-delete-pay-a", 4000);
+  const second = payment("b08-delete-pay-b", 3500);
+  assert.equal((await financial("payments", "b08-before-delete-pay", first)).status, 200);
+  await db.prepare(`CREATE TRIGGER b08_delete_cashback_fault BEFORE INSERT ON cashback_wallet_transactions
+    BEGIN SELECT RAISE(ABORT, 'synthetic cashback fault'); END`).run();
+  assert.equal((await financial("payments", "b08-pending-delete-pay", second)).status, 202);
+  assert.equal((await send(bookingId, "delete", "b08-delete")).status, 202);
+  await db.prepare("DROP TRIGGER b08_delete_cashback_fault").run();
+  await recoverBookingReconciliation(db, "main");
+  assert.equal((await send(bookingId, "delete", "b08-delete")).status, 200);
+  assert.equal((await financial("payments", "b08-before-delete-pay", first)).status, 200);
+  const replay = await financial("payments", "b08-pending-delete-pay", second);
+  assert.equal(replay.status, 202, JSON.stringify(replay));
+  assert.deepEqual(replay.body.reconciliation, {
+    status: "needs_attention", effect: "durable_reconciliation_coverage_missing",
+  });
+  const cashback = (await db.prepare("SELECT type,amount_halalas FROM cashback_wallet_transactions WHERE booking_id=?").bind(bookingId).all()).results;
+  assert.deepEqual(cashback, [{ type: "earn", amount_halalas: 400 }]);
+});
+
+test("B08 D7 a stale worker cannot overwrite a projection after a newer generation commits", async t => {
+  const { db, financial } = await f64Runtime(t);
+  const { reconcileQueuedBooking, recoverBookingReconciliation } = await import("./core/repositories/booking-reconciliation.js");
+  const bookingId = "b08-stale-owner-booking";
+  await f64Booking(db, bookingId);
+  await db.prepare(`INSERT INTO payroll_periods (id,salon_id,payroll_month,month_start,month_end,created_at,updated_at)
+    VALUES ('b08-stale-period','main','2027-01','2027-01-01','2027-01-31','2027-01-01','2027-01-01')`).run();
+  const first = await financial("payments", "b08-stale-payment-op", {
+    id: "b08-stale-payment", bookingId, invoiceId: "invoice-" + bookingId, amountHalalas: 3500,
+  });
+  assert.equal(first.status, 200, JSON.stringify(first));
+
+  const itemTime = time => db.prepare("UPDATE booking_items SET start_time=? WHERE salon_id='main' AND id=?")
+    .bind(time, "item-" + bookingId).run();
+  await itemTime("16:00");
+  const old = await db.prepare("SELECT generation FROM booking_reconciliation_jobs WHERE booking_id=?").bind(bookingId).first();
+
+  const ready = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const statements = new WeakMap();
+  const delayed = {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          const statement = db.prepare(sql).bind(...args);
+          statements.set(statement, sql);
+          return statement;
+        },
+      };
+    },
+    async batch(batch) {
+      if (batch.some(statement => statements.get(statement).includes("SELECT NULL WHERE NOT EXISTS"))) {
+        ready.resolve();
+        await resume.promise;
+      }
+      return db.batch(batch);
+    },
+  };
+
+  const stale = reconcileQueuedBooking(delayed, "main", bookingId);
+  await Promise.race([ready.promise, stale.then(() => assert.fail("Reconciliation never reached the projection write"))]);
+  try {
+    await itemTime("17:00");
+    await recoverBookingReconciliation(db, "main");
+  } finally {
+    resume.resolve();
+  }
+  const projected = await guestContractSnapshot(db);
+  await stale;
+  assert.deepEqual(await guestContractSnapshot(db), projected);
+  assert.equal(projected.employee_target_ledger.length, 1);
+  assert.equal(JSON.parse(projected.employee_target_ledger[0]).performed_at, "2027-01-10T17:00:00");
+  const attempts = (await db.prepare(`SELECT generation,outcome FROM booking_reconciliation_attempts
+    WHERE booking_id=? AND generation>=? ORDER BY generation`).bind(bookingId, old.generation).all()).results;
+  assert.deepEqual(attempts, [
+    { generation: old.generation, outcome: "superseded" },
+    { generation: old.generation + 1, outcome: "completed" },
+  ]);
 });

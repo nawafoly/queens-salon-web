@@ -492,8 +492,13 @@ export async function resolveCanonicalAttendanceIdentity(directoryDb, salonId, i
       };
     }
 
-    const employeeUid = [...verifiedUids][0] || "";
-
+    let employeeUid = [...verifiedUids][0] || "";
+    if (!requestedEmployeeUid && employeeUid) {
+      const candidate = await resolveCanonicalAttendanceIdentity(directoryDb, salonId, {
+        employeeUid, employeeDocId,
+      });
+      if (!candidate.ok) employeeUid = "";
+    }
     return {
       ok: true,
       employeeUid,
@@ -830,6 +835,10 @@ export async function handleAttendanceRequest({
           cacheExpiresAt: requester.permissionCache?.expiresAt || null,
         },
       });
+    }
+    if (!hasRuntimePermission(requester.runtime, "attendance.view") &&
+        (!identity || identity.employeeDocId !== normalizeText(requester.userData?.linkedEmployeeId))) {
+      return forbidden("attendance.own.view");
     }
     return listAttendanceRecords(url, db, directoryDb, salonId, identity);
   }
@@ -1352,6 +1361,15 @@ async function updateAttendanceSecurityEvent(request, db, requester, rawEventId)
   return json(200, { ok: true, id: eventId, status });
 }
 
+function attendanceRecordIdentityMatches(row, identity) {
+  const uid = normalizeText(row.employee_uid);
+  const doc = normalizeText(row.employee_doc_id);
+  // Historic rows may place a verified alias in either column. Every populated
+  // column must agree with the canonical resolution.
+  const aliases = new Set([identity.employeeUid, identity.employeeDocId].filter(Boolean));
+  return Boolean((uid || doc) && (!uid || aliases.has(uid)) && (!doc || aliases.has(doc)));
+}
+
 async function listAttendanceRecords(
   url,
   db,
@@ -1396,7 +1414,11 @@ async function listAttendanceRecords(
   const parsed = parseAttendanceRecordsQuery(params);
   if (!parsed.ok) return parsed.response;
 
-  const { filters, bindings, limit, offset, cursor } = parsed.value;
+  const { filters, bindings, limit, offset, cursor, consistent } = parsed.value;
+  const scope = consistent ? await attendanceRequestHash({
+    salonId, requestedEmployeeUid, requestedEmployeeDocId, attendanceAliases, filters, bindings,
+  }) : null;
+  if (consistent && cursor && cursor.scope !== scope) return invalidRecordsQuery("cursor").response;
 
   if (attendanceAliases.length) {
     const placeholders = attendanceAliases.map(() => "?").join(", ");
@@ -1484,9 +1506,22 @@ async function listAttendanceRecords(
         `
         )
         .bind(today.start, today.end),
+      ...(consistent ? [
+        db.prepare("SELECT revision FROM attendance_read_revision WHERE singleton = 1"),
+      ] : []),
     ]);
 
+    const revision = results[4]?.results?.[0]?.revision;
+    if (consistent && (!Number.isSafeInteger(revision) || revision < 0)) {
+      return json(503, { ok: false, message: "attendance_snapshot_unavailable" });
+    }
+    if (consistent && cursor && cursor.revision !== revision) {
+      return json(409, { ok: false, message: "attendance_snapshot_changed" });
+    }
     const rawRows = results[0]?.results || [];
+    if (identity && rawRows.some(row => !attendanceRecordIdentityMatches(row, identity))) {
+      return json(409, { ok: false, message: "attendance_record_ownership_conflict" });
+    }
     const hasMore = rawRows.length > limit;
     const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
     const employeeNames = await loadAttendanceEmployeeNames(
@@ -1504,6 +1539,7 @@ async function listAttendanceRecords(
 
     return json(200, {
       ok: true,
+      ...(consistent ? { snapshot: `${scope}:${revision}`, employee: identity ? { employeeUid: identity.employeeUid, employeeDocId: identity.employeeDocId } : null } : {}),
       records: pageRows.map(row =>
         mapAttendanceRecordRow(
           row,
@@ -1516,7 +1552,7 @@ async function listAttendanceRecords(
       limit,
       nextCursor:
         hasMore && lastRow
-          ? encodeAttendanceCursor(lastRow.server_time, lastRow.id)
+          ? encodeAttendanceCursor(lastRow.server_time, lastRow.id, consistent ? { scope, revision } : {})
           : null,
       state: effectiveState
         ? {
@@ -1889,6 +1925,8 @@ export function parseAttendanceRecordsQuery(searchParams) {
     bindings.push(toDate);
   }
 
+  if (fromDate && toDate && fromDate > toDate) return invalidRecordsQuery("dateRange");
+  const consistent = searchParams.get("snapshot") === "required";
   const rawLimit = Number(searchParams.get("limit"));
   const limit =
     Number.isInteger(rawLimit) && rawLimit > 0
@@ -1899,6 +1937,9 @@ export function parseAttendanceRecordsQuery(searchParams) {
   const cursorValue = normalizeText(searchParams.get("cursor"));
   const cursor = cursorValue ? decodeAttendanceCursor(cursorValue) : null;
   if (cursorValue && !cursor) return invalidRecordsQuery("cursor");
+  if (consistent && (page !== 1 || (cursor && (
+    !Number.isSafeInteger(cursor.revision) || cursor.revision < 0 || !cursor.scope
+  )))) return invalidRecordsQuery("cursor");
 
   return {
     ok: true,
@@ -1908,6 +1949,7 @@ export function parseAttendanceRecordsQuery(searchParams) {
       limit,
       page,
       offset: Math.min((page - 1) * limit, 100000),
+      consistent,
       cursor,
     },
   };
@@ -1989,8 +2031,8 @@ function getRiyadhDayBounds() {
   };
 }
 
-function encodeAttendanceCursor(serverTime, id) {
-  return btoa(JSON.stringify({ serverTime, id }))
+function encodeAttendanceCursor(serverTime, id, snapshot) {
+  return btoa(JSON.stringify({ serverTime, id, ...snapshot }))
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/g, "");
@@ -1998,6 +2040,7 @@ function encodeAttendanceCursor(serverTime, id) {
 
 function decodeAttendanceCursor(value) {
   try {
+    if (!/^[A-Za-z0-9_-]{1,2048}$/.test(value)) return null;
     const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
     const padding = "=".repeat((4 - (normalized.length % 4)) % 4);
     const decoded = JSON.parse(atob(normalized + padding));
@@ -2006,7 +2049,7 @@ function decodeAttendanceCursor(value) {
     if (!serverTime || !id || !Number.isFinite(Date.parse(serverTime))) {
       return null;
     }
-    return { serverTime, id };
+    return { serverTime, id, scope: decoded.scope, revision: decoded.revision };
   } catch {
     return null;
   }
@@ -2906,7 +2949,7 @@ async function resolveAttendanceEmployee({
     userData.linkedEmployeeId
   );
   const employeeDocId = normalizeText(
-    requestedEmployeeId || linkedEmployeeId
+    linkedEmployeeId
   );
 
   return {

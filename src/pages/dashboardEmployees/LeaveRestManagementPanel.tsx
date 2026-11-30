@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DashboardSelectBridgeV2 } from "../../components/dashboard-v2";
 import { useEmployeeLanguage } from "./employeeLanguage";
 import {
   DashboardDatePickerV2,
@@ -1426,7 +1427,7 @@ export default function LeaveRestManagementPanel({
               id="employee-live-v2-annual-adjustment-action"
               label={t("نوع التسوية")}
             >
-              <select
+              <DashboardSelectBridgeV2
                 id="employee-live-v2-annual-adjustment-action"
                 className="dsv2-input"
                 value={annualAdjustmentAction}
@@ -1445,7 +1446,7 @@ export default function LeaveRestManagementPanel({
                 <option value="deduct">
                   {t("خصم من الرصيد")}
                 </option>
-              </select>
+              </DashboardSelectBridgeV2>
             </DashboardFieldV2>
 
             <DashboardFieldV2
@@ -1869,7 +1870,7 @@ export default function LeaveRestManagementPanel({
             id="employee-live-v2-weekly-rest-adjustment-action"
             label={t("نوع التسوية")}
           >
-            <select
+            <DashboardSelectBridgeV2
               id="employee-live-v2-weekly-rest-adjustment-action"
               className="dsv2-input"
               value={
@@ -1890,7 +1891,7 @@ export default function LeaveRestManagementPanel({
               <option value="debit">
                 {t("خصم من الرصيد")}
               </option>
-            </select>
+            </DashboardSelectBridgeV2>
           </DashboardFieldV2>
 
           <DashboardFieldV2

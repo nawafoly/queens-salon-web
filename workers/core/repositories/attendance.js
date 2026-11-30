@@ -85,7 +85,13 @@ export async function listAttendance(db, salonId, query = {}, externalAttendance
   const params = [salonId];
   const financialRange = Boolean(employeeId && fromDate && toDate);
   const limitSql = financialRange ? '' : ' LIMIT 5000';
-  if (employeeId) { predicates.push('(employee_id = ? OR employee_uid = ?)'); params.push(employeeId,employeeId); }
+  if (financialRange) {
+    predicates.push('employee_id = ?');
+    params.push(employeeId);
+  } else if (employeeId) {
+    predicates.push('(employee_id = ? OR employee_uid = ?)');
+    params.push(employeeId, employeeId);
+  }
   if (fromDate) { predicates.push('date_key >= ?'); params.push(fromDate); }
   if (toDate) { predicates.push('date_key <= ?'); params.push(toDate); }
   const coreRows = await dbAll(
@@ -117,12 +123,20 @@ export async function listAttendance(db, salonId, query = {}, externalAttendance
        ${limitSql}`,
       externalParams
     );
-    rows = rows.concat(
-      filterAttendanceRows(malikatRows.filter(row=>!profile?.firebase_uid || !cleanText(row.employee_uid) ||
-        [employeeId,cleanText(profile.firebase_uid)].includes(cleanText(row.employee_uid))).map(row => ({...normalizeMalikatAttendance(row),
-        employee_id: employeeId && cleanText(row.employee_uid) === cleanText(profile?.firebase_uid)
-          ? employeeId : cleanText(row.employee_doc_id)})),employeeId,date)
-    );
+    if (financialRange) {
+      const aliases = new Set([employeeId, cleanText(profile?.firebase_uid)].filter(Boolean));
+      const scopedRows = malikatRows.map(row => {
+        const uid = cleanText(row.employee_uid);
+        const doc = cleanText(row.employee_doc_id);
+        if ((!uid && !doc) || (uid && !aliases.has(uid)) || (doc && !aliases.has(doc))) {
+          throw new AppError(409, 'core_attendance:record_ownership_conflict');
+        }
+        return { ...normalizeMalikatAttendance(row), salon_id: salonId, employee_id: employeeId };
+      });
+      rows = rows.concat(filterAttendanceRows(scopedRows, employeeId, date));
+    } else {
+      rows = rows.concat(filterAttendanceRows(malikatRows.map(normalizeMalikatAttendance), employeeId, date));
+    }
   }
 
   rows.sort((a, b) => cleanText(b.recorded_at).localeCompare(cleanText(a.recorded_at)));

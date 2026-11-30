@@ -43,16 +43,9 @@ function safeString(value: unknown) {
 }
 
 function hasRecognizedAuthToken(authToken: string) {
-  return authToken === "firebase" || authToken.startsWith("client-token-");
+  return authToken === "firebase";
 }
 
-export function isLegacyClientSession(session: StoredAuthSession | null | undefined) {
-  return Boolean(
-    session &&
-      session.role === "client" &&
-      String(session.authToken || "").startsWith("client-token-")
-  );
-}
 
 export function readStoredAuthSession(): StoredAuthSession | null {
   try {
@@ -158,7 +151,7 @@ export function writeStoredAuthSession(session: StoredAuthSessionInput) {
         : undefined;
   const permissionVersion =
     Number(session.permissionVersion || sourceProfile.permissionVersion || 0) || undefined;
-  const authToken = safeString(session.authToken) || "firebase";
+  const authToken = "firebase";
 
   const authPayload = {
     uid: session.uid,

@@ -1947,7 +1947,88 @@ test("B04 F43 actual HTTP payment commits and replays exact result", async t => 
 
   assert.deepEqual(
     JSON.parse(operation.response_body),
-    first.body
+    {
+      ok: true,
+      data: first.body.data,
+    }
+  );
+
+  assert.deepEqual(first.body.receipt, {
+    operationId: "f43-http-key",
+    salonId: "main",
+    bookingId: "test-booking",
+    entityId: "f41-payment",
+    kind: "payment",
+    outcome: "applied",
+  });
+
+  assert.equal(
+    first.body.reconciliation.status,
+    "completed"
+  );
+
+  assert.ok(
+    Number.isSafeInteger(
+      first.body.reconciliation.generation
+    )
+  );
+
+  assert.ok(
+    first.body.reconciliation.generation >= 1
+  );
+
+  assert.ok(
+    Number.isSafeInteger(
+      first.body.reconciliation.attempts
+    )
+  );
+
+  assert.ok(
+    first.body.reconciliation.attempts >= 1
+  );
+
+  assert.equal(
+    first.body.reconciliation.effect,
+    null
+  );
+
+  const durable = await f.db.prepare(`
+    SELECT state, generation, attempts
+    FROM booking_reconciliation_jobs
+    WHERE salon_id=? AND booking_id=?
+  `).bind("main","test-booking").first();
+
+  assert.equal(durable.state,"completed");
+
+  assert.equal(
+    first.body.reconciliation.generation,
+    durable.generation
+  );
+
+  assert.equal(
+    first.body.reconciliation.attempts,
+    durable.attempts
+  );
+
+  const committed = JSON.parse(
+    operation.response_body
+  );
+
+  assert.equal(
+    Object.hasOwn(committed,"receipt"),
+    false
+  );
+
+  assert.equal(
+    Object.hasOwn(committed,"reconciliation"),
+    false
+  );
+
+  assert.equal(
+    Object.hasOwn(
+      committed.data,"reconciliation_pending"
+    ),
+    false
   );
 });
 
@@ -2610,12 +2691,99 @@ test("B04 F452 actual refund HTTP commits and replays exact response",async t=>{
   const first = await f452Request(f);
   assert.equal(first.status,200,JSON.stringify(first.body));
 
+  const before = await f452Money(f.db);
+
   const retry = await f452Request(f);
   assert.equal(retry.status,200,JSON.stringify(retry.body));
   assert.deepEqual(retry.body,first.body);
-  const evidence = await f.db.prepare("SELECT state,response_body FROM core_idempotency_operations WHERE salon_id=? AND operation_id=?").bind("main","f452-http").first();
+
+  assert.deepEqual(
+    await f452Money(f.db),
+    before
+  );
+
+  const evidence = await f.db.prepare(
+    "SELECT state,response_body " +
+    "FROM core_idempotency_operations " +
+    "WHERE salon_id=? AND operation_id=?"
+  ).bind("main","f452-http").first();
+
   assert.equal(evidence.state,"completed");
-  assert.deepEqual(JSON.parse(evidence.response_body),first.body);
+
+  const committed = JSON.parse(
+    evidence.response_body
+  );
+
+  assert.deepEqual(committed,{
+    ok:true,
+    data:first.body.data,
+  });
+
+  assert.deepEqual(first.body.receipt,{
+    operationId:"f452-http",
+    salonId:"main",
+    bookingId:"test-booking",
+    entityId:"f44-refund",
+    kind:"refund",
+    outcome:"applied",
+  });
+
+  assert.equal(
+    first.body.reconciliation.status,
+    "completed"
+  );
+
+  assert.equal(
+    first.body.reconciliation.effect,
+    null
+  );
+
+  const durable = await f.db.prepare(`
+    SELECT state,generation,attempts
+    FROM booking_reconciliation_jobs
+    WHERE salon_id=? AND booking_id=?
+  `).bind("main","test-booking").first();
+
+  assert.equal(durable.state,"completed");
+
+  assert.ok(
+    Number.isSafeInteger(durable.generation)
+  );
+
+  assert.ok(durable.generation >= 1);
+
+  assert.ok(
+    Number.isSafeInteger(durable.attempts)
+  );
+
+  assert.ok(durable.attempts >= 1);
+
+  assert.equal(
+    first.body.reconciliation.generation,
+    durable.generation
+  );
+
+  assert.equal(
+    first.body.reconciliation.attempts,
+    durable.attempts
+  );
+
+  assert.equal(
+    Object.hasOwn(committed,"receipt"),
+    false
+  );
+
+  assert.equal(
+    Object.hasOwn(committed,"reconciliation"),
+    false
+  );
+
+  assert.equal(
+    Object.hasOwn(
+      committed.data,"reconciliation_pending"
+    ),
+    false
+  );
 
   const refunds = await f.db.prepare(
     "SELECT COUNT(*) AS n,SUM(amount_halalas) AS total FROM refunds"

@@ -1,4 +1,4 @@
-import { atomicIdempotencyCompletionStatements } from "../idempotency.js";
+import { financialOperationCompletionStatements } from "../idempotency.js";
 // CORE D1 ONLY — do not add Firestore fallback.
 
 import {
@@ -260,20 +260,7 @@ export async function createPayment(
   const statements = settledPaymentStatements(payment, invoice, actor);
 
   if (executionContext) {
-    statements.push(
-      ...atomicIdempotencyCompletionStatements({
-        salonId,
-        operationId: executionContext.operationId,
-        fingerprint: executionContext.fingerprint,
-        requestId: executionContext.requestId,
-        executionToken: executionContext.executionToken,
-        status: 200,
-        responseBody: JSON.stringify({
-          ok: true,
-          data: payment,
-        }),
-      })
-    );
+    statements.push(...await financialOperationCompletionStatements(db, executionContext, 'payment', payment));
   }
   try {
     await dbBatch(db, statements);

@@ -1,4 +1,5 @@
-﻿import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { DashboardSelectBridgeV2 } from "../components/dashboard-v2";
 import { DashboardEmptyStateV2, DashboardErrorStateV2, DashboardSkeletonV2 } from "../components/dashboard-v2";
 import { CoreInventoryService, type InventoryItem, type InventoryMovement } from "../services/CoreInventoryService";
 import { CoreApiError } from "../services/coreApiClient";
@@ -67,12 +68,12 @@ export default function DashboardInventoryMovements() {
   return (
     <div className="inventory-inner-workspace inventory-inner-operations"><div className="inventory-inner-intro"><div><span className="inventory-inner-eyebrow">سجل العمليات</span><h4>الحركات المخزنية</h4><p>تابع الوارد والصادر والرصيد بعد كل حركة حسب موقع التخزين.</p></div></div><div className="inventory-inner-operation-content">
       <div className="d-flex justify-content-end mb-3">
-        <select className="form-select" style={{ maxWidth: 240 }} value={locationId} onChange={(e) => setLocationId(e.target.value)}>
+        <DashboardSelectBridgeV2 className="form-select" style={{ maxWidth: 240 }} value={locationId} onChange={(e) => setLocationId(e.target.value)}>
           <option value="">كل المواقع</option>
           {locations.map((loc) => (
             <option key={loc.id} value={loc.id}>{loc.name}</option>
           ))}
-        </select>
+        </DashboardSelectBridgeV2>
       </div>
       {!visible.length ? (
         <DashboardEmptyStateV2 title="لا توجد حركات" description="لا توجد حركات لهذا الموقع." />

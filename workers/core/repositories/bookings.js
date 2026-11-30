@@ -23,7 +23,7 @@ import {
 import { getClient } from './clients.js';
 import { AppError } from '../errors.js';
 import { auditInsertStatement } from './audit.js';
-import { bookingExecutionStatements } from '../booking-execution.js';
+import { bookingExecutionStatements, bookingReconciliationStartStatements } from '../booking-execution.js';
 import { getService, resolveBookingService, serviceIsActive } from './services.js';
 import { getActivePromoForService } from './service-promo-prices.js';
 import {
@@ -2231,6 +2231,7 @@ async function commitBookingLifecycle(db, salonId, booking, action, statements, 
     await dbBatch(db, [
       ...bookingRevisionGuardStatements(salonId, booking, options.allowFinancialTimestampChange),
       ...(options.preconditions ?? []),
+      ...await bookingReconciliationStartStatements(db, execution, changed),
       ...statements,
       ...receipt,
     ]);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DashboardSelectBridgeV2, DashboardDateInputV2 } from "../../components/dashboard-v2";
 import { FiEdit3, FiRefreshCw } from "react-icons/fi";
 import { DashboardModalV2 } from "../../components/dashboard-v2";
 import { clientsText, type DashboardLanguage } from "../../helpers/dashboardClientsLanguage";
@@ -471,7 +472,7 @@ export default function CustomerRecordModal({
               </label>
               <label className="dsv2-field">
                 <span className="dsv2-field__label">{t("تاريخ الميلاد")}</span>
-                <input className="dsv2-input" dir="ltr" type="date" value={editBirthdate} onChange={(event) => setEditBirthdate(event.target.value)} disabled={editSaving} />
+                <DashboardDateInputV2 className="dsv2-input"   value={editBirthdate} onChange={(event) => setEditBirthdate(event.target.value)} disabled={editSaving} />
               </label>
               <div className="dsv2-customers-client-edit-actions">
                 <button type="button" className="dsv2-btn dsv2-btn--secondary" onClick={cancelEditing} disabled={editSaving}>{t("إلغاء")}</button>
@@ -583,7 +584,7 @@ export default function CustomerRecordModal({
                       {canManageClient ? (
                         <label className="dsv2-field">
                           <span className="dsv2-field__label">{t("تغيير المختصة المفضلة")}</span>
-                          <select
+                          <DashboardSelectBridgeV2
                             className="dsv2-input"
                             value={overview.relationship.preferredSpecialist?.id || ""}
                             onChange={(event) => void updatePreferredSpecialist(event.target.value)}
@@ -595,7 +596,7 @@ export default function CustomerRecordModal({
                                 {staff.name || staff.id}
                               </option>
                             ))}
-                          </select>
+                          </DashboardSelectBridgeV2>
                         </label>
                       ) : null}
                       {preferenceMessage ? (

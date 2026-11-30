@@ -174,6 +174,14 @@ export default {
       );
     }
 
+    const boundSalonId = cleanText(env.ATTENDANCE_DB_SALON_ID);
+    if (boundSalonId && boundSalonId !== getSalonId(env)) {
+      return withCors(json(503, { ok: false, message: "attendance_binding_tenant_mismatch" }), request, env);
+    }
+    if (!boundSalonId && url.searchParams.get("snapshot") === "required") {
+      return withCors(json(503, { ok: false, message: "attendance_binding_tenant_unconfigured" }), request, env);
+    }
+
     try {
       const response = await handleAttendanceRequest({
         request,

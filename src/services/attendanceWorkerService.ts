@@ -1,4 +1,4 @@
-import { auth } from "./firebase";
+import { auth, getAuthSessionGeneration } from "./firebase";
 import { attendanceOperationRequest, type AttendanceOperationResult } from "./attendanceOperationClient";
 import {
   getBrowserPosition,
@@ -83,6 +83,8 @@ type AttendanceRecordsResponse = {
   records?: AttendanceWorkerRecord[];
   state?: AttendanceWorkerState | null;
   total?: number;
+  snapshot?: string;
+  employee?: { employeeUid: string; employeeDocId: string } | null;
   page?: number;
   limit?: number;
   nextCursor?: string | null;
@@ -299,9 +301,10 @@ function getDeviceInfo() {
 }
 
 function assertAttendanceRequestSession(
-  expectedUser: typeof auth.currentUser
+  expectedUser: typeof auth.currentUser,
+  expectedGeneration: number
 ) {
-  if (!expectedUser || auth.currentUser !== expectedUser) {
+  if (!expectedUser || auth.currentUser !== expectedUser || getAuthSessionGeneration() !== expectedGeneration) {
     throw new Error("attendance_auth_session_changed");
   }
 }
@@ -312,6 +315,7 @@ async function requestAttendanceWorker<T>(
   params?: Record<string, string | undefined>
 ): Promise<T> {
   const currentUser = auth.currentUser;
+  const expectedGeneration = getAuthSessionGeneration();
 
   if (!currentUser) {
     throw new Error(
@@ -333,20 +337,22 @@ type WorkerPayload = T & {
     requiredPermission?: string;
   };
 
+  let sent = false;
   const executeRequest = async (
     forceRefreshToken: boolean
   ): Promise<{
     response: Response;
     payload: WorkerPayload | null;
   }> => {
-    assertAttendanceRequestSession(currentUser);
+    assertAttendanceRequestSession(currentUser, expectedGeneration);
 
     const idToken = await currentUser.getIdToken(
       forceRefreshToken
     );
 
-    assertAttendanceRequestSession(currentUser);
+    assertAttendanceRequestSession(currentUser, expectedGeneration);
 
+    sent = true;
     const response = await fetch(
       buildWorkerUrl(pathname, params),
       {
@@ -367,7 +373,7 @@ type WorkerPayload = T & {
       .json()
       .catch(() => null)) as WorkerPayload | null;
 
-    assertAttendanceRequestSession(currentUser);
+    assertAttendanceRequestSession(currentUser, expectedGeneration);
 
     return { response, payload };
   };
@@ -402,7 +408,7 @@ type WorkerPayload = T & {
   } catch (cause) {
     if (
       cause instanceof Error &&
-      cause.message === "attendance_auth_session_changed"
+      cause.message === "attendance_auth_session_changed" && !(mutation && sent)
     ) {
       throw cause;
     }
@@ -429,7 +435,7 @@ type WorkerPayload = T & {
     throw error;
   }
 
-  assertAttendanceRequestSession(currentUser);
+  assertAttendanceRequestSession(currentUser, expectedGeneration);
 
   const { response, payload } = result;
   if (response.ok && payload) mutation?.finish(payload as AttendanceOperationResult);
@@ -551,6 +557,7 @@ export async function fetchAttendanceRecordsFromWorker(
     type?: AttendanceWorkerType;
     limit?: number;
     cursor?: string;
+    consistent?: boolean;
   }
 ) {
   attendanceDebug(
@@ -579,6 +586,7 @@ export async function fetchAttendanceRecordsFromWorker(
           )
         ),
         cursor: cleanText(input.cursor),
+        snapshot: input.consistent ? "required" : undefined,
       }
     );
 
@@ -631,6 +639,8 @@ export async function fetchAttendanceRecordsFromWorker(
     state: payload.state || null,
     total: payload.total,
     nextCursor: cleanText(payload.nextCursor) || null,
+    snapshot: cleanText(payload.snapshot),
+    employee: payload.employee ?? null,
   };
 }
 
@@ -649,26 +659,30 @@ export async function fetchCompleteAttendanceRecordsFromWorker(
   }
 ) {
   const expectedUser = auth.currentUser;
+  const expectedGeneration = getAuthSessionGeneration();
 
-  assertAttendanceRequestSession(expectedUser);
+  assertAttendanceRequestSession(expectedUser, expectedGeneration);
 
   const records: AttendanceWorkerRecord[] = [];
   const seenRecordIds = new Set<string>();
   const seenCursors = new Set<string>();
   let cursor = "";
   let expectedTotal: number | null = null;
+  let expectedSnapshot = "";
+  let verifiedEmployee: AttendanceRecordsResponse["employee"] = null;
   let state: AttendanceRecordsResponse["state"] = null;
 
   for (let pageNumber = 1; pageNumber <= ATTENDANCE_COMPLETE_MAX_PAGES; pageNumber += 1) {
-    assertAttendanceRequestSession(expectedUser);
+    assertAttendanceRequestSession(expectedUser, expectedGeneration);
 
     const page = await fetchAttendanceRecordsFromWorker({
       ...input,
       limit: ATTENDANCE_COMPLETE_PAGE_SIZE,
+      consistent: true,
       cursor,
     });
 
-    assertAttendanceRequestSession(expectedUser);
+    assertAttendanceRequestSession(expectedUser, expectedGeneration);
 
     if (!Number.isSafeInteger(page.total) || page.total < 0) {
       throw new Error("attendance_records_invalid_total");
@@ -680,7 +694,25 @@ export async function fetchCompleteAttendanceRecordsFromWorker(
     if (page.total !== expectedTotal) {
       throw new Error("attendance_records_total_changed_during_pagination");
     }
-    if (pageNumber === 1) state = page.state || null;
+    if (!page.snapshot) throw new Error("attendance_snapshot_unavailable");
+    const scoped = Boolean(input.employeeDocId || input.employeeUid);
+    if (
+      (scoped && (
+        !page.employee || !page.employee.employeeDocId ||
+        (input.employeeDocId && page.employee.employeeDocId !== input.employeeDocId) ||
+        (input.employeeUid && page.employee.employeeUid !== input.employeeUid)
+      )) ||
+      (!scoped && page.employee)
+    ) {
+      throw new Error("attendance_record_scope_mismatch");
+    }
+    if (pageNumber === 1) {
+      state = page.state || null;
+      expectedSnapshot = page.snapshot;
+      verifiedEmployee = page.employee;
+    } else if (page.snapshot !== expectedSnapshot) {
+      throw new Error("attendance_snapshot_changed");
+    }
 
     for (const record of page.records) {
       if (
@@ -692,6 +724,17 @@ export async function fetchCompleteAttendanceRecordsFromWorker(
         throw new Error("attendance_records_invalid_record");
       }
 
+      if (record.serverTime !== undefined && (
+        typeof record.serverTime !== "string" || !Number.isFinite(Date.parse(record.serverTime)) ||
+        !["check_in", "check_out"].includes(record.type) || !["allowed", "rejected"].includes(record.result)
+      )) throw new Error("attendance_records_invalid_record");
+      if (verifiedEmployee) {
+        const ids = [record.employeeUid, record.employeeDocId].map(cleanText).filter(Boolean);
+        const aliases = [verifiedEmployee.employeeUid, verifiedEmployee.employeeDocId].filter(Boolean);
+        if (!ids.length || ids.some(id => !aliases.includes(id))) {
+          throw new Error("attendance_record_ownership_conflict");
+        }
+      }
       const recordId = cleanText(record.id);
       if (!recordId) throw new Error("attendance_records_missing_record_id");
       if (seenRecordIds.has(recordId)) {
@@ -717,6 +760,7 @@ export async function fetchCompleteAttendanceRecordsFromWorker(
         records,
         state,
         total: expectedTotal,
+        employee: verifiedEmployee,
         nextCursor: null,
       };
     }
@@ -791,21 +835,16 @@ function recordVerification(
 function recordMatchesEmployee(
   record: AttendanceWorkerRecord,
   employeeUid: string,
-  employeeId: string,
-  extraIds: unknown[] = []
+  employeeId: string
 ) {
   const recordUid = cleanText(record.employeeUid);
   const recordDocId = cleanText(record.employeeDocId);
-  const ids = new Set(
-    [employeeUid, employeeId, ...extraIds]
-      .map(cleanText)
-      .filter(Boolean)
-  );
-
-  return (
-    (!!recordUid && ids.has(recordUid)) ||
-    (!!recordDocId && ids.has(recordDocId))
-  );
+  const aliases = new Set([employeeUid, employeeId].map(cleanText).filter(Boolean));
+  const hasMatch = aliases.has(recordUid) || aliases.has(recordDocId);
+  if (hasMatch && ((recordUid && !aliases.has(recordUid)) || (recordDocId && !aliases.has(recordDocId)))) {
+    throw new Error("attendance_record_ownership_conflict");
+  }
+  return hasMatch;
 }
 
 function toAttendanceRawRecord(record: AttendanceWorkerRecord): AttendanceRawRecord {
@@ -1079,20 +1118,10 @@ export async function listAttendanceByDateRangeForEmployeeFromWorker(
   const employeeUid = cleanText(input.employeeUid);
   const employeeId = cleanText(input.employeeId);
   const employeeDocId = cleanText(input.employeeDocId) || employeeId;
-  const employeeIds = Array.from(
-    new Set(
-      [
-        employeeUid,
-        employeeId,
-        employeeDocId,
-        ...(input.employeeIds || []),
-      ].map(cleanText).filter(Boolean)
-    )
-  );
   const fromDate = cleanText(input.fromDate);
   const toDate = cleanText(input.toDate);
 
-  if (!employeeUid || !employeeDocId || !fromDate || !toDate) {
+  if (!employeeDocId || employeeDocId !== employeeId || !fromDate || !toDate) {
     throw new Error("attendance_employee_identity_unavailable");
   }
 
@@ -1110,9 +1139,10 @@ export async function listAttendanceByDateRangeForEmployeeFromWorker(
     result: "allowed",
   });
 
-  const employeeRecords = result.records.filter((record) =>
-    recordMatchesEmployee(record, employeeUid, employeeId, employeeIds)
-  );
+  const employeeRecords = result.records;
+  if (employeeRecords.some(record => !recordMatchesEmployee(record, result.employee?.employeeUid || "", employeeDocId))) {
+    throw new Error("attendance_record_ownership_conflict");
+  }
 
   const dates = getRecordDateKeysInRange(employeeRecords, fromDate, toDate);
 

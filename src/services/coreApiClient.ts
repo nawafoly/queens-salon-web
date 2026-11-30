@@ -1,4 +1,4 @@
-import { auth } from "./firebase";
+import { auth, getAuthSessionGeneration } from "./firebase";
 import { pendingResponseReconciliations, confirmedResponseReconciliations } from "../helpers/hr/reconciliationStatus.js";
 import { requireCoreWorkerUrl } from "../config/dataSourceFlags";
 
@@ -104,8 +104,8 @@ const CORE_WRITE_OUTCOME_UNKNOWN_EVENT = "queens:core-write-outcome-unknown";
 
 type CoreRequestUser = typeof auth.currentUser;
 
-function assertCoreRequestSession(expectedUser: CoreRequestUser) {
-  if (auth.currentUser !== expectedUser) {
+function assertCoreRequestSession(expectedUser: CoreRequestUser, expectedGeneration: number) {
+  if (auth.currentUser !== expectedUser || getAuthSessionGeneration() !== expectedGeneration) {
     throw new CoreApiError(
       401,
       "core_auth:session_changed",
@@ -194,9 +194,10 @@ async function requestOnce<T>(
   options: CoreApiRequestOptions,
   forceTokenRefresh: boolean,
   operationId: string,
-  expectedUser: CoreRequestUser
+  expectedUser: CoreRequestUser,
+  expectedGeneration: number
 ): Promise<T> {
-  assertCoreRequestSession(expectedUser);
+  assertCoreRequestSession(expectedUser, expectedGeneration);
   const baseUrl = requireCoreWorkerUrl();
   const url = new URL(`${baseUrl}${path.startsWith("/") ? path : `/${path}`}`);
 
@@ -212,6 +213,7 @@ async function requestOnce<T>(
     options.timeoutMs ?? 15_000
   );
 
+  let sent = false;
   try {
     const method = options.method ?? "GET";
     const requestId = createCoreRequestId();
@@ -232,8 +234,9 @@ async function requestOnce<T>(
       ? await currentUser.getIdToken(forceTokenRefresh)
       : "";
 
-    assertCoreRequestSession(expectedUser);
+    assertCoreRequestSession(expectedUser, expectedGeneration);
 
+    sent = true;
     const response = await fetch(url.toString(), {
       method,
       signal: controller.signal,
@@ -257,7 +260,7 @@ async function requestOnce<T>(
       details?: unknown;
     };
 
-    assertCoreRequestSession(expectedUser);
+    assertCoreRequestSession(expectedUser, expectedGeneration);
 
     if (!response.ok || payload.ok === false) {
       const code = String(payload.error || `core_api:http_${response.status}`);
@@ -292,6 +295,13 @@ async function requestOnce<T>(
 
     return result as T;
   } catch (error) {
+    if (getAuthSessionGeneration() !== expectedGeneration || auth.currentUser !== expectedUser) {
+      if (sent && isMutatingCoreMethod(options.method ?? "GET")) {
+        throw new CoreApiError(0, "core_api:write_outcome_unknown",
+          localizedMessage(0, "core_api:write_outcome_unknown", ""), { operationId });
+      }
+      assertCoreRequestSession(expectedUser, expectedGeneration);
+    }
     if (error instanceof CoreApiError) {
       throw error;
     }
@@ -345,13 +355,15 @@ async function executeCoreRequest<T>(
   operationId: string
 ): Promise<T> {
   const expectedUser = auth.currentUser;
+  const expectedGeneration = getAuthSessionGeneration();
   try {
     return await requestOnce<T>(
       path,
       options,
       false,
       operationId,
-      expectedUser
+      expectedUser,
+      expectedGeneration
     );
   } catch (error) {
     if (
@@ -366,7 +378,8 @@ async function executeCoreRequest<T>(
         options,
         true,
         operationId,
-        expectedUser
+        expectedUser,
+        expectedGeneration
       );
     }
     throw error;

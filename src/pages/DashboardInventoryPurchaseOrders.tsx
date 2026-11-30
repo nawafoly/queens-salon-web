@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { DashboardSelectBridgeV2 } from "../components/dashboard-v2";
 import { CoreInventoryService } from "../services/CoreInventoryService";
 import { CoreApiError } from "../services/coreApiClient";
 
@@ -67,10 +68,10 @@ export default function DashboardInventoryPurchaseOrders() {
       {notice ? <div className="alert alert-info py-2">{notice}</div> : null}
       <div className="inventory-inner-panel"><div className="inventory-inner-panel-heading"><span className="inventory-inner-step">01</span><div><h5>إنشاء أمر شراء</h5><p>حدّد المورد وأضف ملاحظة اختيارية.</p></div></div><div className="row g-3">
         <div className="col-md-4"><label className="inventory-inner-label" htmlFor="inventory-po-supplier">المورد</label>
-          <select id="inventory-po-supplier" className="form-select" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+          <DashboardSelectBridgeV2 id="inventory-po-supplier" className="form-select" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
             <option value="">بدون مورد</option>
             {suppliers.map((s) => <option key={s.id || s.supplier_id} value={s.id || s.supplier_id}>{s.name || s.supplier_name || s.id}</option>)}
-          </select>
+          </DashboardSelectBridgeV2>
         </div>
         <div className="col-md-5"><label className="inventory-inner-label" htmlFor="inventory-po-note">ملاحظة الأمر</label>
           <input id="inventory-po-note" className="form-control" placeholder="ملاحظة" value={note} onChange={(e) => setNote(e.target.value)} />
@@ -84,10 +85,10 @@ export default function DashboardInventoryPurchaseOrders() {
       <div className="inventory-inner-panel"><div className="inventory-inner-panel-heading"><span className="inventory-inner-step">02</span><div><h5>تفاصيل المواد</h5><p>اختر الأمر والمادة وأدخل الكمية وتكلفة الوحدة.</p></div></div><div className="row g-3">
         <div className="col-md-3"><label className="inventory-inner-label" htmlFor="inventory-po-order-id">رقم الأمر</label><input id="inventory-po-order-id" className="form-control" placeholder="رقم الأمر" value={orderId} onChange={(e) => setOrderId(e.target.value)} /></div>
         <div className="col-md-3"><label className="inventory-inner-label" htmlFor="inventory-po-item">المادة</label>
-          <select id="inventory-po-item" className="form-select" value={itemId} onChange={(e) => setItemId(e.target.value)}>
+          <DashboardSelectBridgeV2 id="inventory-po-item" className="form-select" value={itemId} onChange={(e) => setItemId(e.target.value)}>
             <option value="">مادة</option>
             {items.map((it) => <option key={it.id} value={it.id}>{it.name || it.item_name || it.id}</option>)}
-          </select>
+          </DashboardSelectBridgeV2>
         </div>
         <div className="col-md-2"><label className="inventory-inner-label" htmlFor="inventory-po-qty">الكمية</label><input id="inventory-po-qty" inputMode="decimal" className="form-control" value={qty} onChange={(e) => setQty(e.target.value)} /></div>
         <div className="col-md-2"><label className="inventory-inner-label" htmlFor="inventory-po-cost">تكلفة الوحدة (ر.س)</label><input id="inventory-po-cost" inputMode="decimal" className="form-control" value={cost} onChange={(e) => setCost(e.target.value)} /></div>

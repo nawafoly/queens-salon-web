@@ -48,7 +48,6 @@ import type { UiRole } from "./services/userProfile";
 import { resolveDashboardLandingPath } from "./helpers/routePaths";
 import {
   clearStoredAuthSession,
-  isLegacyClientSession,
   readStoredAuthSession,
   writeStoredAuthSession,
 } from "./services/localAuthSession";
@@ -176,17 +175,6 @@ function getNameFromStorage(): string {
   return String(localStorage.getItem("userName") || "").trim();
 }
 
-function hasCachedClientProfile(): boolean {
-  try {
-    const profile = JSON.parse(localStorage.getItem("user_profile_v1") || "null");
-    if (!profile || typeof profile !== "object") return false;
-
-    const role = profile?.role ? normalizeAuthRole(profile.role) : "client";
-    return role === "client";
-  } catch {
-    return false;
-  }
-}
 
 function writeLiveAuthCache(args: {
   uid: string;
@@ -330,18 +318,9 @@ const App: React.FC = () => {
   const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
   const [authUser, setAuthUser] = useState<FirebaseUser | null>(null);
   const [showWelcome, setShowWelcome] = useState(false);
-  const [userName, setUserName] = useState(() => {
-    const session = readStoredAuthSession();
-    return isLegacyClientSession(session) ? session?.displayName || "" : "";
-  });
-  const [userRole, setUserRole] = useState<UiRole>(() => {
-    const session = readStoredAuthSession();
-    return isLegacyClientSession(session) ? "client" : "guest";
-  });
-  const [userActive, setUserActive] = useState(() => {
-    const session = readStoredAuthSession();
-    return isLegacyClientSession(session);
-  });
+  const [userName, setUserName] = useState("");
+  const [userRole, setUserRole] = useState<UiRole>("guest");
+  const [userActive, setUserActive] = useState(false);
   const [accountState, setAccountState] = useState<LiveAccountState>("active");
 
   const location = useLocation();
@@ -371,19 +350,7 @@ const App: React.FC = () => {
   const hasAnyPermission = (permissions: AppPermission[]) =>
     permissions.some((permission) => effectivePermissionSet.has(permission));
 
-  const legacyClientSession = isLegacyClientSession(storedSession);
-  const hasProfileShellCache =
-    legacyClientSession || isClientRole(userRole) || hasCachedClientProfile();
-
-  const effectiveSessionUser = authUser
-    ? authUser
-    : legacyClientSession && storedSession
-      ? ({
-          uid: storedSession.uid,
-          email: storedSession.email,
-          displayName: storedSession.displayName,
-        } as FirebaseUser)
-      : null;
+  const effectiveSessionUser = authUser;
 
   const isInDashboard =
     location.pathname.startsWith("/dashboard") ||
@@ -414,12 +381,6 @@ const App: React.FC = () => {
     const currentSession = readStoredAuthSession();
     setStoredSession(currentSession);
 
-    if (isLegacyClientSession(currentSession)) {
-      setUserRole("client");
-      setUserName(currentSession?.displayName || getNameFromStorage());
-      setUserActive(true);
-      setAccountState("active");
-    }
   }, []);
 
   useEffect(() => {
@@ -434,20 +395,12 @@ const App: React.FC = () => {
       if (!user) {
         const currentSession = readStoredAuthSession();
 
-        if (isLegacyClientSession(currentSession)) {
-          setStoredSession(currentSession);
-          setUserRole("client");
-          setUserName(currentSession?.displayName || getNameFromStorage());
-          setUserActive(true);
-          setAccountState("active");
-        } else {
-          if (currentSession) clearStoredAuthSession();
-          setStoredSession(null);
-          setUserRole("guest");
-          setUserName("");
-          setUserActive(false);
-          setAccountState("active");
-        }
+        if (currentSession) clearStoredAuthSession();
+        setStoredSession(null);
+        setUserRole("guest");
+        setUserName("");
+        setUserActive(false);
+        setAccountState("active");
 
         setAuthReady(true);
         return;
@@ -527,7 +480,7 @@ const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!authUser || isLegacyClientSession(readStoredAuthSession())) return;
+    if (!authUser) return;
 
     let alive = true;
     let inFlight = false;
@@ -628,12 +581,6 @@ const App: React.FC = () => {
       const currentSession = readStoredAuthSession();
       setStoredSession(currentSession);
 
-      if (!authUser && isLegacyClientSession(currentSession)) {
-        setUserRole("client");
-        setUserName(currentSession?.displayName || getNameFromStorage());
-        setUserActive(true);
-        setAccountState("active");
-      }
     };
 
     window.addEventListener("authChanged", onAuthChanged);
@@ -711,11 +658,9 @@ const App: React.FC = () => {
 
   const renderClientRoute = (children: React.ReactElement) => {
     if (!authReady || !firebaseAuthReady) {
-      if (hasProfileShellCache) return children;
       return <LoadingBrand text="جاري تجهيز مساحة العمل..." />;
     }
 
-    if (!authUser && legacyClientSession) return children;
     if (!authUser) return <Navigate to="/login" replace />;
 
     const role = userRole;

@@ -1598,7 +1598,7 @@ test('ordinary employee checkout restores reversed weekly rest entitlement', asy
     handleAttendanceRequest,
   } = await import('./attendance-worker.js');
 
-  async function employeeCheckout() {
+  async function employeeCheckout(linkedEmployeeId = 'test-employee') {
     const request = new Request(
       'https://test.invalid/attendance/record',
       {
@@ -1633,6 +1633,7 @@ test('ordinary employee checkout restores reversed weekly rest entitlement', asy
         email: 'staff@example.invalid',
         userData: {
           employeeId: 'test-employee',
+          linkedEmployeeId: linkedEmployeeId,
         },
         runtime: {
           isActive: true,
@@ -1647,6 +1648,18 @@ test('ordinary employee checkout restores reversed weekly rest entitlement', asy
       queryFirestoreDocuments: async () => [],
     });
   }
+
+  const denied = await employeeCheckout(null);
+  assert.equal(denied.status, 403, await denied.clone().text());
+  assert.equal(await f.balance(), 0);
+
+  const deniedOperation = await f.attendance.prepare(`
+    SELECT id
+    FROM attendance_operations
+    WHERE id = 'punch:ordinary-rest-checkout'
+  `).first();
+
+  assert.equal(deniedOperation, null);
 
   const response = await employeeCheckout();
 

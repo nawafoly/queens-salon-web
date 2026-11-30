@@ -25,7 +25,7 @@ const referenceCss = fs.readFileSync(
 );
 
 test("workflow dialogs share one Dashboard V2 modal reference", () => {
-  const offboardingTitle = employees.indexOf('title="إنهاء خدمة الموظفة"');
+  const offboardingTitle = employees.indexOf('title={t("إنهاء خدمة الموظفة")}');
   assert.ok(offboardingTitle >= 0, "employee offboarding modal not found");
 
   const offboardingStart = employees.lastIndexOf(
@@ -44,7 +44,7 @@ test("workflow dialogs share one Dashboard V2 modal reference", () => {
     offboardingStart,
     offboardingClose + "</DashboardModalV2>".length
   );
-  assert.match(offboardingArea, /dsv2-workflow-reference/);
+  assert.match(offboardingArea.slice(0, offboardingArea.indexOf("footer={")), /className="dsv2-workflow-reference"/);
 
   const payrollReferenceCount = (
     payroll.match(/payroll-modal[^"]*dsv2-workflow-reference/g) || []

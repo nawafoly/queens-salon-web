@@ -55,6 +55,23 @@ export function bookingExecutionStatements(execution, salonId, booking, action, 
   ];
 }
 
+// Capture the pre-mutation head inside the batch. Item mutations can enqueue
+// before the parent revision changes, and notes-only patches never enqueue.
+export async function bookingReconciliationStartStatements(db, execution, changed) {
+  if (!execution || !changed || db.__fakeD1) return [];
+  const installed = await dbFirst(db,
+    "SELECT 1 AS installed FROM sqlite_master WHERE type = 'table' AND name = 'booking_reconciliation_generations'");
+  if (!installed) return [];
+  const { operationId, scope: { salonId, bookingId } } = execution;
+  return [{
+    sql: `INSERT INTO booking_lifecycle_reconciliation (salon_id, operation_id, booking_id, generation_before)
+      VALUES (?, ?, ?, COALESCE((
+        SELECT generation FROM booking_reconciliation_generation_heads WHERE salon_id = ? AND booking_id = ?
+      ), 0))`,
+    params: [salonId, operationId, bookingId, salonId, bookingId],
+  }];
+}
+
 export async function readBookingExecutionReceipt(db, execution, gate) {
   const { scope, operationId, fingerprint } = execution;
   const row = await dbFirst(db, `

@@ -61,6 +61,7 @@ function fixture() {
   vm.runInNewContext(compiled, {
     exports,
     auth,
+    getAuthSessionGeneration: () => 0,
     fetchAttendanceRecordsFromWorker: async input => {
       calls.push(input);
 
@@ -78,6 +79,7 @@ function fixture() {
 
   return {
     auth,
+    getAuthSessionGeneration: () => 0,
     calls,
     pages,
     load: () => exports.fetchCompleteAttendanceRecordsFromWorker({
@@ -99,7 +101,7 @@ function records(count, offset = 0) {
 }
 
 function page(rows, total, cursor = null) {
-  return { records: rows, total, nextCursor: cursor, state: null };
+  return { records: rows, total, nextCursor: cursor, state: null, snapshot: "synthetic-snapshot", employee: { employeeUid: "synthetic-uid", employeeDocId: "synthetic-employee" } };
 }
 
 for (const count of [0, 199, 200]) {

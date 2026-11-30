@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { DashboardDateInputV2 } from "../../components/dashboard-v2";
 import {
   CoreHrService,
   type CoreAttendancePolicyState,
@@ -279,8 +280,8 @@ function AttendancePolicyEditor({
 
               <label>
                 {tr("تاريخ بداية الإعفاء", "Start date")}
-                <input
-                  type="date"
+                <DashboardDateInputV2
+
                   value={from}
                   onChange={e => setFrom(e.target.value)}
                 />
@@ -292,8 +293,8 @@ function AttendancePolicyEditor({
                   "Last exempt day (optional)"
                 )}
 
-                <input
-                  type="date"
+                <DashboardDateInputV2
+
                   min={from || undefined}
                   value={to}
                   onChange={e => setTo(e.target.value)}
@@ -400,8 +401,8 @@ function AttendancePolicyEditor({
                               "آخر يوم للإعفاء",
                               "Last exempt day"
                             )}
-                            <input
-                              type="date"
+                            <DashboardDateInputV2
+
                               min={period.effective_from}
                               value={endingDate}
                               onChange={e =>

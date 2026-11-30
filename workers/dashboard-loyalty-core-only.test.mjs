@@ -52,7 +52,7 @@ test("dashboard loyalty summary covers the full salon, not the bounded client ro
   const page = read("src/pages/DashboardLoyalty.tsx");
   const repo = read("workers/core/repositories/clients.js");
 
-  const summaryUses = page.match(/formatNumber\(summary\.totalClients\)/g) || [];
+  const summaryUses = page.match(/formatNumber\(summary\.totalClients,\s*language\)/g) || [];
   assert.ok(
     summaryUses.length >= 2,
     "header and total-clients metric must both use the full-salon summary"
@@ -82,33 +82,55 @@ test("dashboard loyalty search runs in Core before the 500-row bound", () => {
 
   const listSection = repo.slice(listStart, summaryStart);
 
+  const filterStart = repo.indexOf("function clientDirectoryFilters");
+  assert.ok(filterStart >= 0 && filterStart < listStart);
+
+  const filterSection = repo.slice(filterStart, listStart);
+
+  assert.match(
+    filterSection,
+    /INSTR\(\$\{clientDirectoryNormalizedNameSql\("c"\)\}, \?\) > 0/
+  );
+
   assert.match(
     listSection,
-    /INSTR\(LOWER\(COALESCE\(c\.name, ''\)\), \?\) > 0/
+    /const filters = clientDirectoryFilters\(query\)/
   );
+
+  assert.match(listSection, /const searchClause = filters\.clause/);
+  assert.match(listSection, /const searchParams = filters\.params/);
+
   assert.doesNotMatch(listSection, / LIKE \?/);
   assert.doesNotMatch(listSection, /%\$\{search\}%/);
 
-  const loyaltyFilter = listSection.indexOf(
-    "WHERE c.salon_id = ?${searchClause}"
-  );
-  const loyaltyLimit = listSection.indexOf("LIMIT 500", loyaltyFilter);
+  const loyaltyStart = listSection.indexOf("if (includeLoyalty)");
+  assert.ok(loyaltyStart >= 0);
 
-  assert.ok(loyaltyFilter >= 0, "loyalty SQL search clause must exist");
-  assert.ok(
-    loyaltyLimit > loyaltyFilter,
-    "loyalty search must execute before LIMIT 500"
+  const loyaltySection = listSection.slice(loyaltyStart);
+
+  assert.match(
+    loyaltySection,
+    /WITH selected_clients AS\s*\([\s\S]*?WHERE c\.salon_id = \?\$\{searchClause\}\s+ORDER BY c\.updated_at DESC, c\.id DESC\s+LIMIT \? OFFSET \?\s*\)/
   );
 
-  const plainFilter = listSection.indexOf(
-    "WHERE salon_id = ?${plainSearchClause}"
+  assert.match(
+    loyaltySection,
+    /\[salonId, \.\.\.filters\.params, limit, offset, salonId, salonId, salonId\]/
   );
-  const plainLimit = listSection.indexOf("LIMIT 500", plainFilter);
 
-  assert.ok(plainFilter >= 0, "plain client SQL search clause must exist");
-  assert.ok(
-    plainLimit > plainFilter,
-    "plain client search must execute before LIMIT 500"
+  assert.match(
+    loyaltySection,
+    /SELECT c\.\*\s+FROM clients c\s+WHERE c\.salon_id = \?\$\{searchClause\}\s+ORDER BY \$\{selectedOrder\}\s+LIMIT \? OFFSET \?/
+  );
+
+  assert.match(
+    loyaltySection,
+    /\[salonId, \.\.\.searchParams, limit, offset\]/
+  );
+
+  assert.match(
+    repo,
+    /Math\.min\(500, Math\.trunc\(parsed\)\)/
   );
 });
 

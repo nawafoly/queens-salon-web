@@ -1,6 +1,6 @@
 // CORE D1 ONLY. Audited correction of a specific service's historical staff
 // attribution. This must never write to payments, income or invoices.
-import { changes, cleanText, dbAll, dbBatch, dbFirst, nowIso, requiredId } from '../d1.js';
+import { cleanText, dbAll, dbBatch, dbFirst, nowIso, requiredId } from '../d1.js';
 import { AppError } from '../errors.js';
 import { auditInsertWhenPreviousUpdateChanged } from './audit.js';
 import { loadTargetIdentityIndex, resolveTargetEmployeeId } from './employee-targets.js';
@@ -270,14 +270,34 @@ export async function correctCompletedBookingItemStaff(db, salonId, bookingIdVal
     sql: "SELECT CASE WHEN changes() = 1 THEN 1 ELSE json_extract('INVALID_LEDGER_TRANSFER', '$.value') END AS asserted",
     params: [],
   };
-  const statements = ledgerUpdate
-    ? [update, audit, ledgerUpdate,
-        ...(summaryTransfer.snapshots.length ? [assertTransferredLedger] : []),
-        ...summaryTransfer.statements]
-    : [update, audit];
-  const result = await dbBatch(db, statements);
-  if (changes(result[0]) !== 1 || (ledgerUpdate && changes(result[2]) !== 1)) {
-    throw new AppError(409, 'core_booking_item:concurrent_staff_change');
+  const assertChangedItem = {
+    sql: "SELECT CASE WHEN changes() = 1 THEN 1 ELSE json_extract('INVALID_STAFF_CAS', '$.value') END AS asserted",
+    params: [],
+  };
+  const assertWrittenAudit = {
+    sql: "SELECT CASE WHEN changes() = 1 THEN 1 ELSE json_extract('INVALID_STAFF_AUDIT', '$.value') END AS asserted",
+    params: [],
+  };
+
+  const statements = [
+    update,
+    assertChangedItem,
+    audit,
+    assertWrittenAudit,
+    ...(ledgerUpdate ? [
+      ledgerUpdate,
+      assertTransferredLedger,
+      ...summaryTransfer.statements,
+    ] : []),
+  ];
+
+  try {
+    await dbBatch(db, statements);
+  } catch (error) {
+    if (/malformed JSON/i.test(cleanText(error?.message))) {
+      throw new AppError(409, 'core_booking_item:concurrent_staff_change');
+    }
+    throw error;
   }
   return { bookingId, bookingItemId: itemId, staffId: nextStaffId, staffName: target.name,
     targetLedgerReconciled: Boolean(ledgerUpdate),

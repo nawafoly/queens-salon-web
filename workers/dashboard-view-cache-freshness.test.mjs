@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const page = readFileSync("src/pages/Dashboard.tsx", "utf8");
+const page = readFileSync("src/pages/Dashboard.tsx", "utf8").replace(/\r\n/g, "\n");
 
 test("dashboard view cache has a bounded freshness contract", () => {
   assert.match(
@@ -92,7 +92,7 @@ test("successful dashboard refresh clears stale-data warning", () => {
     successPos
   );
   const cacheWritePos = page.indexOf(
-    "writeDashboardViewCache({",
+    "writeDashboardViewCache(dashboardCacheScope, {",
     successPos
   );
 
@@ -110,11 +110,10 @@ test("silent focus refresh may suppress alert but not stale-data warning", () =>
   const catchStart = page.indexOf(
     "if (hasDashboardDataRef.current) {"
   );
-  const alertStart = page.indexOf(
-    "if (!options?.silent && !hasDashboardDataRef.current)",
-    catchStart
-  );
-
-  assert.ok(catchStart >= 0);
-  assert.ok(alertStart > catchStart);
+  const catchEnd = page.indexOf("\n  };", catchStart);
+  assert.ok(catchStart >= 0 && catchEnd > catchStart);
+  const failure = page.slice(catchStart, catchEnd);
+  assert.match(failure, /if \(hasDashboardDataRef\.current\) \{\s*setRefreshWarning/);
+  assert.match(failure, /else \{\s*setRefreshWarning/);
+  assert.doesNotMatch(failure, /(?:window\.)?alert\s*\(/);
 });

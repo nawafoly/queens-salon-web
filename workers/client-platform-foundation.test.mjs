@@ -125,9 +125,32 @@ test('cashback lifecycle stays disabled until policy activation and supports clo
   assert.match(cashback, /cashWithdrawalAllowed: false/);
   assert.match(cashback, /transferAllowed: false/);
 
-  assert.match(bookings, /reconcileCashbackForBooking/);
-  assert.match(payments, /reconcileCashbackForBooking/);
-  assert.match(refunds, /reconcileCashbackForBooking/);
+  const reconciliation = readFileSync(
+    'workers/core/repositories/booking-reconciliation.js',
+    'utf8'
+  );
+
+  for (const repository of [bookings, payments, refunds]) {
+    assert.match(
+      repository,
+      /import\s*\{\s*reconcileRequiredBookingEffects\s*\}\s*from\s*['"]\.\/booking-reconciliation\.js['"]/
+    );
+
+    assert.match(repository, /reconcileRequiredBookingEffects\(/);
+
+    assert.doesNotMatch(
+      repository,
+      /reconcileCashbackForBooking\(/
+    );
+  }
+
+  assert.match(reconciliation, /reconcileCashbackForBooking\(/);
+  assert.match(reconciliation, /reconcileQueuedBooking/);
+  assert.match(reconciliation, /reconcileRequiredBookingEffects/);
+  assert.match(
+    reconciliation,
+    /reconcileCashbackForBooking\(db,\s*salonId,\s*bookingId,\s*actorUid,\s*guard\)/
+  );
   assert.match(worker, /\/api\/core\/admin\/cashback\/policy/);
   assert.match(worker, /cashback:redeem/);
   assert.match(worker, /expireCashbackCredits\(env\.CORE_DB, salonId\)/);

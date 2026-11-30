@@ -1,4 +1,4 @@
-import { auth } from "./firebase";
+import { auth, getAuthSessionGeneration } from "./firebase";
 import { attendanceOperationRequest, type AttendanceOperationResult } from "./attendanceOperationClient";
 
 const DEFAULT_ATTENDANCE_WORKER_URL =
@@ -26,13 +26,21 @@ type SelectiveClearResponse = AttendanceOperationResult & {
 
 async function postSelectiveClear(body: Record<string, unknown>) {
   const currentUser = auth.currentUser;
+  const expectedGeneration = getAuthSessionGeneration();
   if (!currentUser) {
     throw new Error("يجب تسجيل الدخول قبل تعديل سجل الحضور.");
   }
   const mutation = await attendanceOperationRequest(currentUser.uid,body);
 
+  const assertCurrentSession = () => {
+    if (auth.currentUser !== currentUser || getAuthSessionGeneration() !== expectedGeneration) {
+      throw new Error("attendance_auth_session_changed");
+    }
+  };
   const execute = async (forceRefreshToken: boolean) => {
+    assertCurrentSession();
     const idToken = await currentUser.getIdToken(forceRefreshToken);
+    assertCurrentSession();
     const response = await fetch(
       `${getWorkerBaseUrl()}/attendance/admin-adjustment`,
       {
@@ -47,6 +55,7 @@ async function postSelectiveClear(body: Record<string, unknown>) {
       }
     );
     const payload = (await response.json().catch(() => null)) as SelectiveClearResponse | null;
+    assertCurrentSession();
     return { response, payload };
   };
 

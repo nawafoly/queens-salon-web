@@ -7,6 +7,7 @@ import ts from "typescript";
 function loadClient() {
   const auth = { currentUser: null };
   const requests = [];
+  let generation = 0;
   let fetchHandler;
 
   const source = readFileSync(
@@ -26,6 +27,7 @@ function loadClient() {
   vm.runInNewContext(compiled, {
     exports,
     auth,
+    getAuthSessionGeneration: () => generation,
     requireCoreWorkerUrl: () => "http://127.0.0.1:8807",
     pendingResponseReconciliations: () => [],
     confirmedResponseReconciliations: () => [],
@@ -44,8 +46,10 @@ function loadClient() {
 
   return {
     auth,
+    getAuthSessionGeneration: () => generation,
     requests,
     api: exports.coreApiRequest,
+    advanceSession: () => { generation += 1; },
     respond(fn) {
       fetchHandler = fn;
     },
@@ -124,7 +128,7 @@ test("401 cannot replay an operation under another account", async () => {
       body: { amount: 100 },
       operationId: "synthetic-operation",
     }),
-    error => error.code === "core_auth:session_changed"
+    error => error.code === "core_api:write_outcome_unknown" && error.details.operationId === "synthetic-operation"
   );
 
   assert.equal(f.requests.length, 1);
@@ -198,4 +202,18 @@ test("independent GET calls do not reuse an unscoped in-flight response", async 
   ]);
 
   assert.equal(f.requests.length, 2);
+});
+
+test("a response cannot cross an A to B to A session transition", async () => {
+  const f = loadClient();
+  const original = user("account-a");
+  f.auth.currentUser = original;
+  f.respond(async () => {
+    f.auth.currentUser = user("account-b");
+    f.advanceSession();
+    f.auth.currentUser = original;
+    f.advanceSession();
+    return response(200, { ok: true, data: ["old session"] });
+  });
+  await assert.rejects(f.api("/api/test"), error => error.code === "core_auth:session_changed");
 });
