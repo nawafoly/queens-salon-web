@@ -5734,7 +5734,12 @@ test("B04 F62 reschedule replay does not advance revision again",async t=>{
 
   const first=await f62Request(db,id,options);
 
-  assert.equal(first.status,200,JSON.stringify(first));
+  assert.equal(first.status,202,JSON.stringify(first));
+  assert.equal(first.body.ok,true);
+  assert.equal(first.body.receipt.outcome,"applied");
+  assert.equal(first.body.receipt.revision,1);
+  assert.equal(first.body.reconciliation.status,"pending");
+  assert.equal(first.body.reconciliation.attempts,0);
 
   const before=await f62DomainSnapshot(db);
 
@@ -5766,7 +5771,12 @@ test("B04 F62 patch replay requires current authorization",async t=>{
 
   const first=await f62Request(db,id,options);
 
-  assert.equal(first.status,200,JSON.stringify(first));
+  assert.equal(first.status,202,JSON.stringify(first));
+  assert.equal(first.body.ok,true);
+  assert.equal(first.body.receipt.outcome,"applied");
+  assert.equal(first.body.receipt.revision,1);
+  assert.equal(first.body.reconciliation.status,"pending");
+  assert.equal(first.body.reconciliation.attempts,0);
 
   const before=await f62DomainSnapshot(db);
 
@@ -5799,7 +5809,12 @@ test("B04 F62 delete replay cannot release sessions twice",async t=>{
 
   const first=await f62Request(db,id,options);
 
-  assert.equal(first.status,200,JSON.stringify(first));
+  assert.equal(first.status,202,JSON.stringify(first));
+  assert.equal(first.body.ok,true);
+  assert.equal(first.body.receipt.outcome,"applied");
+  assert.equal(first.body.receipt.revision,1);
+  assert.equal(first.body.reconciliation.status,"pending");
+  assert.equal(first.body.reconciliation.attempts,0);
 
   const before=await f62DomainSnapshot(db);
 
@@ -5996,7 +6011,9 @@ test("B04 F64 actual Worker HTTP replays a dropped response after restart and la
   const db = await testRuntime.restart();
   const before = await guestContractSnapshot(db);
   const replay = await testRuntime.send(id, "patch", "f64-lost", patch);
-  assert.equal(replay.status, 200, JSON.stringify(replay));
+  assert.equal(replay.status, 202, JSON.stringify(replay));
+  assert.equal(replay.body.reconciliation.status, "pending");
+  assert.equal(replay.body.reconciliation.attempts, 0);
   assert.deepEqual(replay.body.receipt, {
     version: "booking-lifecycle-v1", operationId: "f64-lost", bookingId: id,
     action: "patch", revision: 1, outcome: "applied",
@@ -6005,17 +6022,23 @@ test("B04 F64 actual Worker HTTP replays a dropped response after restart and la
   assert.deepEqual(await guestContractSnapshot(db), before);
 
   const later = await testRuntime.send(id, "reschedule", "f64-later", { startTime: "16:00" });
-  assert.equal(later.status, 200, JSON.stringify(later));
+  assert.equal(later.status, 202, JSON.stringify(later));
+  assert.equal(later.body.receipt.revision, 2);
+  assert.equal(later.body.reconciliation.status, "pending");
   const current = await testRuntime.send(id, "patch", "f64-lost", patch);
   assert.deepEqual(current.body.receipt, replay.body.receipt);
   assert.equal(current.body.data.start_time, "16:00");
 
   const deleted = await testRuntime.send(id, "delete", "f64-delete");
-  assert.equal(deleted.status, 200, JSON.stringify(deleted));
+  assert.equal(deleted.status, 202, JSON.stringify(deleted));
+  assert.equal(deleted.body.receipt.revision, 3);
+  assert.equal(deleted.body.reconciliation.status, "pending");
+  assert.equal(deleted.body.reconciliation.attempts, 0);
   const deletedSnapshot = await guestContractSnapshot(db);
   assert.deepEqual(await testRuntime.send(id, "delete", "f64-delete"), deleted);
   const historical = await testRuntime.send(id, "patch", "f64-lost", patch);
-  assert.equal(historical.status, 200);
+  assert.equal(historical.status, 202);
+  assert.equal(historical.body.reconciliation.status, "pending");
   assert.equal(historical.body.data, null);
   assert.deepEqual(historical.body.receipt, replay.body.receipt);
   assert.deepEqual(await guestContractSnapshot(db), deletedSnapshot);
@@ -6067,14 +6090,24 @@ test("B04 F64 actual Worker rejects missing and corrupted commit evidence withou
   const { db, send } = await f64Runtime(t);
   const id = "f64-invalid-evidence";
   await f64Booking(db, id);
-  assert.equal((await send(id, "patch", "f64-corrupt", { notes: "Committed" })).status, 200);
+  const committed = await send(
+    id, "patch", "f64-corrupt", { notes: "Committed" }
+  );
+  assert.equal(committed.status, 202);
+  assert.equal(committed.body.receipt.outcome, "applied");
+  assert.equal(committed.body.reconciliation.status, "pending");
   await db.prepare("UPDATE core_idempotency_operations SET response_body = '{}' WHERE operation_id = 'f64-corrupt'").run();
   const corrupt = await guestContractSnapshot(db);
   const rejected = await send(id, "patch", "f64-corrupt", { notes: "Committed" });
   assert.equal(rejected.status, 409);
   assert.equal(rejected.body.error, "core_booking:execution_evidence_unverified");
   assert.deepEqual(await guestContractSnapshot(db), corrupt);
-  assert.equal((await send(id, "patch", "f64-missing", { notes: "Later" })).status, 200);
+  const later = await send(
+    id, "patch", "f64-missing", { notes: "Later" }
+  );
+  assert.equal(later.status, 202);
+  assert.equal(later.body.receipt.revision, 2);
+  assert.equal(later.body.reconciliation.status, "pending");
   await db.prepare("DELETE FROM booking_lifecycle_receipts WHERE operation_id = 'f64-missing'").run();
   const missing = await guestContractSnapshot(db);
   const noEvidence = await send(id, "patch", "f64-missing", { notes: "Later" });
@@ -6128,7 +6161,9 @@ test("B04 F64 actual Worker internal rollback preserves evidence and blocks fina
   await db.prepare("UPDATE bookings SET source = 'internal', party_id = 'fixture-party' WHERE id = ?").bind(id).run();
   const before = await guestContractSnapshot(db);
   const rollback = await send(id, "rollback", "f64-rollback");
-  assert.equal(rollback.status, 200, JSON.stringify(rollback));
+  assert.equal(rollback.status, 202, JSON.stringify(rollback));
+  assert.equal(rollback.body.reconciliation.status, "pending");
+  assert.equal(rollback.body.reconciliation.attempts, 0);
   assert.equal(rollback.body.receipt.action, "rollback");
   assert.equal(rollback.body.data.status, "cancelled");
   const after = await guestContractSnapshot(db);
@@ -6215,13 +6250,64 @@ test("B04 F64 and F7 retries cashback failure with the committed booking and pay
   ).bind(id).all();
   assert.deepEqual(results, [{ type: "earn", amount_halalas: 750 }]);
   const recovered = await guestContractSnapshot(db);
-  assert.equal((await send(id, "complete", "f64-cashback-retry")).status, 200);
+  const recoveredReplay = await send(
+    id, "complete", "f64-cashback-retry"
+  );
+
+  assert.equal(recoveredReplay.status, 200);
+  assert.deepEqual(
+    recoveredReplay.body.receipt,
+    completed.body.receipt
+  );
+  assert.equal(
+    recoveredReplay.body.reconciliation?.status,
+    "completed"
+  );
+  assert.equal(
+    recoveredReplay.body.reconciliation?.attempts,
+    2
+  );
+  assert.equal(
+    recoveredReplay.body.reconciliation?.generation,
+    (await job()).generation
+  );
+
+  const { confirmedResponseReconciliations } = await import(
+    "../src/helpers/hr/reconciliationStatus.js"
+  );
+
+  assert.deepEqual(
+    confirmedResponseReconciliations(
+      recoveredReplay.body,
+      recoveredReplay.status,
+      "f64-cashback-retry"
+    ),
+    [{
+      id: "f64-cashback-retry",
+      status: "completed"
+    }]
+  );
+
+  assert.deepEqual(await guestContractSnapshot(db), recovered);
   await recoverBookingReconciliation(db, "main");
   assert.deepEqual(await guestContractSnapshot(db), recovered);
 
   const deletion = await send(id, "delete", "f64-delete-preserves-cashback");
-  assert.equal(deletion.status, 200, JSON.stringify(deletion));
+  assert.equal(deletion.status, 202, JSON.stringify(deletion));
+  assert.equal(deletion.body.receipt.outcome, "applied");
+  assert.equal(deletion.body.reconciliation.status, "pending");
+  assert.equal(deletion.body.reconciliation.attempts, 0);
   await recoverBookingReconciliation(db, "main");
+  assert.equal((await job()).state, "completed");
+
+  const deletionReplay = await send(
+    id, "delete", "f64-delete-preserves-cashback"
+  );
+
+  assert.equal(deletionReplay.status, 200);
+  assert.deepEqual(deletionReplay.body.receipt, deletion.body.receipt);
+  assert.equal(deletionReplay.body.reconciliation.status, "completed");
+
   const deleted = await guestContractSnapshot(db);
   assert.deepEqual(deleted.cashback_wallet_transactions, recovered.cashback_wallet_transactions);
   assert.deepEqual(deleted.payments, recovered.payments);
@@ -6242,9 +6328,21 @@ test("B04 F64 actual Worker fences competing ordinary and package reschedules", 
         send(id, "reschedule", id + "-17", { startTime: "17:00" }),
       ];
       const attempts = await Promise.all(requests);
-      const applied = attempts.filter(response => response.status === 200);
+      const applied = attempts.filter(response =>
+        [200, 202].includes(response.status)
+      );
+
+      for (const response of applied) {
+        assert.equal(response.body.ok, true);
+        assert.equal(response.body.receipt.outcome, "applied");
+        assert.equal(response.body.receipt.bookingId, id);
+
+        if (response.status === 202) {
+          assert.equal(response.body.reconciliation.status, "pending");
+        }
+      }
       assert.ok(applied.length, JSON.stringify(attempts));
-      assert.ok(attempts.every(response => [200, 409].includes(response.status)), JSON.stringify(attempts));
+      assert.ok(attempts.every(response => [200, 202, 409].includes(response.status)), JSON.stringify(attempts));
       const revisions = applied.map(response => response.body.receipt.revision).sort();
       assert.deepEqual(revisions, applied.length === 1 ? [1] : [1, 2]);
       const booking = await e1BookingState(db, id);
@@ -6278,7 +6376,10 @@ test("B04 F8 actual Worker rolls back reschedule at item and slot writes", async
     });
   }
   const response = await send(id, "reschedule", id, body);
-  assert.equal(response.status, 200, JSON.stringify(response));
+  assert.equal(response.status, 202, JSON.stringify(response));
+  assert.equal(response.body.receipt.outcome, "applied");
+  assert.equal(response.body.reconciliation.status, "pending");
+  assert.equal(response.body.reconciliation.attempts, 0);
   assert.equal(response.body.data.start_time, body.startTime);
   assert.equal(response.body.receipt.revision, 1);
 });

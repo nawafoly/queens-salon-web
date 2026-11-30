@@ -298,6 +298,14 @@ function getDeviceInfo() {
   };
 }
 
+function assertAttendanceRequestSession(
+  expectedUser: typeof auth.currentUser
+) {
+  if (!expectedUser || auth.currentUser !== expectedUser) {
+    throw new Error("attendance_auth_session_changed");
+  }
+}
+
 async function requestAttendanceWorker<T>(
   pathname: string,
   init: RequestInit = {},
@@ -331,9 +339,13 @@ type WorkerPayload = T & {
     response: Response;
     payload: WorkerPayload | null;
   }> => {
+    assertAttendanceRequestSession(currentUser);
+
     const idToken = await currentUser.getIdToken(
       forceRefreshToken
     );
+
+    assertAttendanceRequestSession(currentUser);
 
     const response = await fetch(
       buildWorkerUrl(pathname, params),
@@ -354,6 +366,8 @@ type WorkerPayload = T & {
     const payload = (await response
       .json()
       .catch(() => null)) as WorkerPayload | null;
+
+    assertAttendanceRequestSession(currentUser);
 
     return { response, payload };
   };
@@ -386,6 +400,13 @@ type WorkerPayload = T & {
       result = await executeRequest(true);
     }
   } catch (cause) {
+    if (
+      cause instanceof Error &&
+      cause.message === "attendance_auth_session_changed"
+    ) {
+      throw cause;
+    }
+
     const networkMessage =
       pathname === "/attendance/records" ||
       pathname === "/attendance/monthly-summaries"
@@ -407,6 +428,8 @@ type WorkerPayload = T & {
     if (mutation) error.message = `انقطع الاتصال قبل تأكيد النتيجة؛ قد يكون الحضور محفوظًا. أعد المحاولة للتحقق بنفس معرّف العملية: ${mutation.body.operationId}. Connection lost before confirmation; attendance may be saved. Retry to check the same operation.`;
     throw error;
   }
+
+  assertAttendanceRequestSession(currentUser);
 
   const { response, payload } = result;
   if (response.ok && payload) mutation?.finish(payload as AttendanceOperationResult);
@@ -586,12 +609,132 @@ export async function fetchAttendanceRecordsFromWorker(
     )}`
   );
 
+  if (
+    typeof payload.total !== "number" ||
+    !Number.isSafeInteger(payload.total) ||
+    payload.total < 0 ||
+    payload.total < records.length
+  ) {
+    throw new Error("attendance_records_invalid_total");
+  }
+
+  if (
+    payload.nextCursor !== null &&
+    payload.nextCursor !== undefined &&
+    typeof payload.nextCursor !== "string"
+  ) {
+    throw new Error("attendance_records_invalid_cursor");
+  }
+
   return {
     records,
     state: payload.state || null,
-    total: Number(payload.total || 0),
+    total: payload.total,
     nextCursor: cleanText(payload.nextCursor) || null,
   };
+}
+
+const ATTENDANCE_COMPLETE_PAGE_SIZE = 200;
+const ATTENDANCE_COMPLETE_MAX_RECORDS = 100_000;
+const ATTENDANCE_COMPLETE_MAX_PAGES = 1_000;
+
+export async function fetchCompleteAttendanceRecordsFromWorker(
+  input: {
+    employeeUid: string;
+    employeeDocId?: string;
+    fromDate?: string;
+    toDate?: string;
+    result?: AttendanceWorkerResult;
+    type?: AttendanceWorkerType;
+  }
+) {
+  const expectedUser = auth.currentUser;
+
+  assertAttendanceRequestSession(expectedUser);
+
+  const records: AttendanceWorkerRecord[] = [];
+  const seenRecordIds = new Set<string>();
+  const seenCursors = new Set<string>();
+  let cursor = "";
+  let expectedTotal: number | null = null;
+  let state: AttendanceRecordsResponse["state"] = null;
+
+  for (let pageNumber = 1; pageNumber <= ATTENDANCE_COMPLETE_MAX_PAGES; pageNumber += 1) {
+    assertAttendanceRequestSession(expectedUser);
+
+    const page = await fetchAttendanceRecordsFromWorker({
+      ...input,
+      limit: ATTENDANCE_COMPLETE_PAGE_SIZE,
+      cursor,
+    });
+
+    assertAttendanceRequestSession(expectedUser);
+
+    if (!Number.isSafeInteger(page.total) || page.total < 0) {
+      throw new Error("attendance_records_invalid_total");
+    }
+    if (page.total > ATTENDANCE_COMPLETE_MAX_RECORDS) {
+      throw new Error("attendance_records_bounded_limit_exceeded");
+    }
+    if (expectedTotal === null) expectedTotal = page.total;
+    if (page.total !== expectedTotal) {
+      throw new Error("attendance_records_total_changed_during_pagination");
+    }
+    if (pageNumber === 1) state = page.state || null;
+
+    for (const record of page.records) {
+      if (
+        !record ||
+        typeof record !== "object" ||
+        Array.isArray(record) ||
+        typeof record.id !== "string"
+      ) {
+        throw new Error("attendance_records_invalid_record");
+      }
+
+      const recordId = cleanText(record.id);
+      if (!recordId) throw new Error("attendance_records_missing_record_id");
+      if (seenRecordIds.has(recordId)) {
+        throw new Error("attendance_records_duplicate_across_pages");
+      }
+      seenRecordIds.add(recordId);
+      records.push(record);
+
+      if (
+        records.length > expectedTotal ||
+        records.length > ATTENDANCE_COMPLETE_MAX_RECORDS
+      ) {
+        throw new Error("attendance_records_unexpected_extra_records");
+      }
+    }
+
+    const nextCursor = cleanText(page.nextCursor);
+    if (!nextCursor) {
+      if (records.length !== expectedTotal) {
+        throw new Error("attendance_records_incomplete_result");
+      }
+      return {
+        records,
+        state,
+        total: expectedTotal,
+        nextCursor: null,
+      };
+    }
+    if (!page.records.length) {
+      throw new Error("attendance_records_empty_page_with_cursor");
+    }
+
+    if (records.length >= expectedTotal) {
+      throw new Error("attendance_records_unexpected_cursor");
+    }
+    if (nextCursor === cursor || seenCursors.has(nextCursor)) {
+      throw new Error("attendance_records_repeated_cursor");
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+
+  throw new Error("attendance_records_page_limit_exceeded");
 }
 
 function toRiyadhDateKey(value: string) {
@@ -759,13 +902,12 @@ export async function getAttendanceForDateFromWorker(
   }
 ) {
   const result =
-    await fetchAttendanceRecordsFromWorker({
+    await fetchCompleteAttendanceRecordsFromWorker({
       employeeUid: input.employeeUid,
       employeeDocId: input.employeeId,
       fromDate: input.date,
       toDate: input.date,
       result: "allowed",
-      limit: 20,
     });
 
   const activeWorkDate =
@@ -775,13 +917,12 @@ export async function getAttendanceForDateFromWorker(
 
   if (activeWorkDate && activeWorkDate !== input.date) {
     const activeResult =
-      await fetchAttendanceRecordsFromWorker({
+      await fetchCompleteAttendanceRecordsFromWorker({
         employeeUid: input.employeeUid,
         employeeDocId: input.employeeId,
         fromDate: activeWorkDate,
         toDate: activeWorkDate,
         result: "allowed",
-        limit: 20,
       });
 
     return buildAttendanceDay(
@@ -820,13 +961,12 @@ export async function listAttendanceByDateRangeFromWorker(
   }
 ): Promise<StaffAttendanceWithId[]> {
   const result =
-    await fetchAttendanceRecordsFromWorker({
+    await fetchCompleteAttendanceRecordsFromWorker({
       employeeUid: input.employeeUid,
       employeeDocId: input.employeeId,
       fromDate: input.fromDate,
       toDate: input.toDate,
       result: "allowed",
-      limit: 200,
     });
 
   const dates = new Set<string>();
@@ -894,32 +1034,14 @@ export async function listAttendanceForEmployeesDateFromWorker(
 
   // Load the entire team's records for the selected day in one paginated request
   // instead of issuing one HTTP request per employee.
-  const allRecords: AttendanceWorkerRecord[] = [];
-  const seenCursors = new Set<string>();
-  let cursor = "";
-
-  do {
-    const page = await fetchAttendanceRecordsFromWorker({
-      employeeUid: "",
-      employeeDocId: "",
-      fromDate: date,
-      toDate: date,
-      result: "allowed",
-      limit: 200,
-      cursor,
-    });
-
-    allRecords.push(...page.records);
-
-    const nextCursor = cleanText(page.nextCursor);
-    if (!nextCursor || seenCursors.has(nextCursor)) {
-      cursor = "";
-      break;
-    }
-
-    seenCursors.add(nextCursor);
-    cursor = nextCursor;
-  } while (cursor);
+  const complete = await fetchCompleteAttendanceRecordsFromWorker({
+    employeeUid: "",
+    employeeDocId: "",
+    fromDate: date,
+    toDate: date,
+    result: "allowed",
+  });
+  const allRecords = complete.records;
 
   attendanceDebug(
     `team-batch date=${date}`,
@@ -970,25 +1092,22 @@ export async function listAttendanceByDateRangeForEmployeeFromWorker(
   const fromDate = cleanText(input.fromDate);
   const toDate = cleanText(input.toDate);
 
-  const requestEmployeeUid = employeeUid || employeeDocId || employeeId;
-
-  if (!requestEmployeeUid || !employeeDocId || !fromDate || !toDate) {
-    return [];
+  if (!employeeUid || !employeeDocId || !fromDate || !toDate) {
+    throw new Error("attendance_employee_identity_unavailable");
   }
 
   attendanceDebug(
-    `employeeUid=${requestEmployeeUid}`,
+    `employeeUid=${employeeUid}`,
     `employeeId=${employeeDocId}`,
     `range=${fromDate}..${toDate}`
   );
 
-  const result = await fetchAttendanceRecordsFromWorker({
-    employeeUid: requestEmployeeUid,
+  const result = await fetchCompleteAttendanceRecordsFromWorker({
+    employeeUid,
     employeeDocId,
     fromDate,
     toDate,
     result: "allowed",
-    limit: 200,
   });
 
   const employeeRecords = result.records.filter((record) =>

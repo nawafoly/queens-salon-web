@@ -217,7 +217,10 @@ import {
 } from "./dashboardEmployees/shared";
 import { resolveEmployeeSaveCommandPlan } from "./dashboardEmployees/employeeSaveCommandOwnership";
 import { employeeWorkState } from "./dashboardEmployees/employeeDirectoryStatus";
-import { normalizeEmployeeIdentityId } from "../helpers/employeeIdentityId";
+import {
+  isCanonicalEmployeeIdentityId,
+  normalizeEmployeeIdentityId,
+} from "../helpers/employeeIdentityId";
 
 function cleanText(value: unknown) {
   return String(value || "").trim();
@@ -686,10 +689,6 @@ function uniqueCleanTexts(values: unknown[]) {
   );
 }
 
-function isFullAttendanceIdentifier(value: unknown) {
-  return /^[A-Za-z0-9_-]{20,}$/.test(cleanText(value));
-}
-
 function attendanceDebug(...args: unknown[]) {
   if (!(import.meta as any).env?.DEV) return;
   console.info("[attendance-debug]", ...args);
@@ -710,18 +709,11 @@ function resolveEmployeeAttendanceIdentity(
 ) {
   const source = profile || {};
   const uidCandidates = uniqueCleanTexts([
+    (source as any).firebaseUid,
+    (source as any).firebase_uid,
     (source as any).employeeUid,
     (source as any).linkedUid,
     (source as any).authUid,
-    (source as any).uid,
-    (source as any).userId,
-    (source as any).linkedUserId,
-    (source as any).employeeDocId,
-    (source as any).linkedEmployeeDocId,
-    (source as any).employeeId,
-    (source as any).id,
-    selectedEmployeeId,
-    (source as any).employeeKey,
   ]);
   const primaryDocCandidates = uniqueCleanTexts([
     (source as any).employeeId,
@@ -730,28 +722,29 @@ function resolveEmployeeAttendanceIdentity(
     (source as any).employeeDocId,
     (source as any).linkedEmployeeDocId,
     (source as any).employeeKey,
-  ]);
-  const fallbackDocCandidates = uniqueCleanTexts([
-    (source as any).employeeDocId,
-    (source as any).linkedEmployeeDocId,
-    ...uidCandidates,
-  ]);
-  const fullUid = uidCandidates.find(isFullAttendanceIdentifier) || "";
-  const employeeUid =
-    fullUid || uidCandidates[0] || primaryDocCandidates[0] || "";
-  const employeeDocId =
-    primaryDocCandidates.find((value) => value !== employeeUid) ||
-    fallbackDocCandidates.find((value) => value !== employeeUid) ||
-    primaryDocCandidates[0] ||
-    employeeUid;
+  ]).filter(isCanonicalEmployeeIdentityId);
+  const employeeUid = uidCandidates.length === 1 ? uidCandidates[0] : "";
+  const employeeDocId = primaryDocCandidates.length === 1
+    ? primaryDocCandidates[0]
+    : "";
+  const error = uidCandidates.length > 1
+    ? "attendance_employee_uid_conflict"
+    : primaryDocCandidates.length > 1
+      ? "attendance_employee_identity_conflict"
+      : !employeeUid
+        ? "attendance_employee_uid_unavailable"
+        : !employeeDocId
+          ? "attendance_employee_identity_unavailable"
+          : "";
 
   return {
+    ok: !error,
+    error,
     employeeUid,
     employeeDocId,
     allIds: uniqueCleanTexts([
       ...uidCandidates,
       ...primaryDocCandidates,
-      ...fallbackDocCandidates,
       employeeUid,
       employeeDocId,
     ]),
@@ -1999,6 +1992,11 @@ function DashboardEmployeesContent() {
   const attendanceLoadRequestRef = useRef(0);
   const attendanceInFlightKeyRef = useRef("");
   const attendanceLoadedKeyRef = useRef("");
+  const attendanceContextRef = useRef({ employeeId: "", accountUid: "" });
+  attendanceContextRef.current = {
+    employeeId: cleanText(selectedEmployeeId),
+    accountUid: cleanText(authUser?.uid),
+  };
   const staffListRef = useRef<StaffPublicUi[]>([]);
   const [selectedEmployeeLeaveRequests, setSelectedEmployeeLeaveRequests] = useState<EmployeeLeaveRequest[]>([]);
   const [attendanceEditOpen, setAttendanceEditOpen] = useState(false);
@@ -2260,10 +2258,13 @@ function DashboardEmployeesContent() {
     }
 
     const employeeId = String(selectedEmployeeId || "").trim();
-    if (!employeeId) {
+    const accountUid = cleanText(authUser?.uid);
+    if (!employeeId || !accountUid) {
       setEmployeeAttendanceRows([]);
       setSelectedEmployeeLeaveRequests([]);
-      setEmployeeAttendanceError("");
+      setEmployeeAttendanceError(
+        employeeId ? "Authenticated account unavailable" : ""
+      );
       setEmployeeAttendanceLoading(false);
       return;
     }
@@ -2289,7 +2290,18 @@ function DashboardEmployeesContent() {
       employeeProfile,
       employeeId
     );
+    if (!attendanceIdentity.ok) {
+      setEmployeeAttendanceRows([]);
+      setSelectedEmployeeLeaveRequests([]);
+      setEmployeeAttendanceError(attendanceIdentity.error);
+      setEmployeeAttendanceLoading(false);
+      attendanceInFlightKeyRef.current = "";
+      attendanceLoadedKeyRef.current = "";
+      return;
+    }
     const attendanceKey = [
+      accountUid,
+      SALON_ID,
       employeeId,
       attendanceIdentity.employeeUid,
       attendanceIdentity.employeeDocId,
@@ -2302,6 +2314,11 @@ function DashboardEmployeesContent() {
     }
 
     const requestId = ++attendanceLoadRequestRef.current;
+    const requestIsCurrent = () =>
+      requestId === attendanceLoadRequestRef.current &&
+      attendanceContextRef.current.employeeId === employeeId &&
+      attendanceContextRef.current.accountUid === accountUid &&
+      cleanText(getAuthUser()?.uid) === accountUid;
     attendanceInFlightKeyRef.current = attendanceKey;
     setEmployeeAttendanceLoading(true);
     setEmployeeAttendanceError("");
@@ -2324,7 +2341,7 @@ function DashboardEmployeesContent() {
         }),
         listEmployeeLeaveRequests(500),
       ]);
-      if (requestId !== attendanceLoadRequestRef.current) return;
+      if (!requestIsCurrent()) return;
       const shiftEmployeeId = attendanceIdentity.employeeDocId;
       const resolvedShiftsByDate = new Map<string, CoreResolvedShift>();
 
@@ -2341,12 +2358,9 @@ function DashboardEmployeesContent() {
           }
         }
       } catch (shiftError) {
-        console.warn("employee attendance shift batch resolve failed", {
-          employeeId: shiftEmployeeId,
-          month: monthKey,
-          shiftError,
-        });
+        throw shiftError;
       }
+      if (!requestIsCurrent()) return;
 
       const shiftRows = rows.map((row) => {
         const date = cleanText((row as any).date || (row as any).dateKey || (row as any).dayKey);
@@ -2377,7 +2391,7 @@ function DashboardEmployeesContent() {
       );
       attendanceLoadedKeyRef.current = attendanceKey;
     } catch (error) {
-      if (requestId !== attendanceLoadRequestRef.current) return;
+      if (!requestIsCurrent()) return;
       setEmployeeAttendanceRows([]);
       setSelectedEmployeeLeaveRequests([]);
       const status = Number((error as { status?: number })?.status || 0);
@@ -2393,14 +2407,14 @@ function DashboardEmployeesContent() {
         setErrorMsg(message);
       }
     } finally {
-      if (requestId === attendanceLoadRequestRef.current) {
+      if (requestIsCurrent()) {
         setEmployeeAttendanceLoading(false);
         if (attendanceInFlightKeyRef.current === attendanceKey) {
           attendanceInFlightKeyRef.current = "";
         }
       }
     }
-  }, [canViewAttendance, employeeAttendanceMonth, list, selectedEmployeeId]);
+  }, [authUser?.uid, canViewAttendance, employeeAttendanceMonth, list, selectedEmployeeId]);
 
   useEffect(() => {
     if (!selectedEmployeeId) return;
@@ -2415,6 +2429,15 @@ function DashboardEmployeesContent() {
     setEmployeeAttendanceMonth(todayKey.slice(0, 7));
     setEmployeeAttendanceSelectedDate(todayKey);
   }, [selectedEmployeeId]);
+
+  useEffect(() => {
+    attendanceLoadRequestRef.current += 1;
+    attendanceInFlightKeyRef.current = "";
+    attendanceLoadedKeyRef.current = "";
+    setEmployeeAttendanceRows([]);
+    setSelectedEmployeeLeaveRequests([]);
+    setEmployeeAttendanceLoading(false);
+  }, [authUser?.uid]);
 
   useEffect(() => {
     void loadAttendanceZones();

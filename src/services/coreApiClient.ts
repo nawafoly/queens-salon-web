@@ -100,7 +100,19 @@ const CORE_API_CODE_MESSAGES: Record<string, string> = {
 };
 
 const CORE_WRITE_OUTCOME_UNKNOWN_EVENT = "queens:core-write-outcome-unknown";
-const inFlightGetRequests = new Map<string, Promise<unknown>>();
+
+
+type CoreRequestUser = typeof auth.currentUser;
+
+function assertCoreRequestSession(expectedUser: CoreRequestUser) {
+  if (auth.currentUser !== expectedUser) {
+    throw new CoreApiError(
+      401,
+      "core_auth:session_changed",
+      "Authentication session changed during the request."
+    );
+  }
+}
 
 function isMutatingCoreMethod(method: CoreApiRequestOptions["method"]) {
   return method !== "GET";
@@ -177,23 +189,14 @@ function createCoreOperationId(): string {
   return crypto.randomUUID();
 }
 
-function coreGetRequestKey(path: string, options: CoreApiRequestOptions) {
-  const query = Object.entries(options.query ?? {})
-    .filter(([, value]) => value !== undefined && value !== null && value !== "")
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
-    .join("&");
-  const uid = String(auth.currentUser?.uid || "anonymous");
-  const timeoutMs = options.timeoutMs ?? 15_000;
-  return `${uid}:${timeoutMs}:${path}${query ? `?${query}` : ""}`;
-}
-
 async function requestOnce<T>(
   path: string,
   options: CoreApiRequestOptions,
   forceTokenRefresh: boolean,
-  operationId: string
+  operationId: string,
+  expectedUser: CoreRequestUser
 ): Promise<T> {
+  assertCoreRequestSession(expectedUser);
   const baseUrl = requireCoreWorkerUrl();
   const url = new URL(`${baseUrl}${path.startsWith("/") ? path : `/${path}`}`);
 
@@ -224,10 +227,12 @@ async function requestOnce<T>(
       );
     }
 
-    const currentUser = auth.currentUser;
+    const currentUser = expectedUser;
     const token = currentUser
       ? await currentUser.getIdToken(forceTokenRefresh)
       : "";
+
+    assertCoreRequestSession(expectedUser);
 
     const response = await fetch(url.toString(), {
       method,
@@ -251,6 +256,8 @@ async function requestOnce<T>(
       message?: string;
       details?: unknown;
     };
+
+    assertCoreRequestSession(expectedUser);
 
     if (!response.ok || payload.ok === false) {
       const code = String(payload.error || `core_api:http_${response.status}`);
@@ -337,24 +344,29 @@ async function executeCoreRequest<T>(
   options: CoreApiRequestOptions,
   operationId: string
 ): Promise<T> {
+  const expectedUser = auth.currentUser;
   try {
     return await requestOnce<T>(
       path,
       options,
       false,
-      operationId
+      operationId,
+      expectedUser
     );
   } catch (error) {
     if (
       error instanceof CoreApiError &&
       error.status === 401 &&
-      auth.currentUser
+      error.code !== "core_auth:session_changed" &&
+      expectedUser &&
+      auth.currentUser === expectedUser
     ) {
       return requestOnce<T>(
         path,
         options,
         true,
-        operationId
+        operationId,
+        expectedUser
       );
     }
     throw error;
@@ -378,14 +390,5 @@ export async function coreApiRequest<T>(
     return executeCoreRequest<T>(path, options, operationId);
   }
 
-  const requestKey = coreGetRequestKey(path, options);
-  const existing = inFlightGetRequests.get(requestKey);
-  if (existing) return existing as Promise<T>;
-
-  const request = executeCoreRequest<T>(path, options, operationId)
-    .finally(() => {
-      inFlightGetRequests.delete(requestKey);
-    });
-  inFlightGetRequests.set(requestKey, request as Promise<unknown>);
-  return request;
+  return executeCoreRequest<T>(path, options, operationId);
 }

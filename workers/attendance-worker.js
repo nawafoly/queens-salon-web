@@ -19,14 +19,6 @@ import {
   reconcileLockedPayrollImpactForEmployeeDate,
 } from "./core/repositories/payroll.js";
 
-const ATTENDANCE_ALLOWED_ROLES = new Set([
-  "owner",
-  "admin",
-  "accountant",
-  "hr",
-  "staff",
-  "reception",
-]);
 const ATTENDANCE_TYPES = new Set(["check_in", "check_out"]);
 const ATTENDANCE_RESULTS = new Set(["allowed", "rejected"]);
 const ATTENDANCE_ADMIN_ROLES = new Set(["owner", "admin", "hr"]);
@@ -287,21 +279,19 @@ export function evaluateCheckInWindow({ type, now, shift }) {
 }
 
 async function resolveCoreEmployeeId(directoryDb, salonId, requester, employeeResolution) {
-  if (!directoryDb) return "";
-  const candidates = Array.from(new Set([
-    employeeResolution?.employeeDocId,
-    employeeResolution?.linkedEmployeeId,
-    ...(Array.isArray(employeeResolution?.identityIds) ? employeeResolution.identityIds : []),
-    requester?.uid,
-  ].map(normalizeText).filter(Boolean))).slice(0, 20);
-  if (!candidates.length) return "";
-  const placeholders = candidates.map(() => "?").join(",");
-  const row = await directoryDb.prepare(
-    `SELECT id FROM employee_profiles
-     WHERE salon_id=? AND (id IN (${placeholders}) OR firebase_uid IN (${placeholders}))
-     ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`
-  ).bind(salonId, ...candidates, ...candidates, normalizeText(employeeResolution?.employeeDocId)).first();
-  return normalizeText(row?.id);
+  const identity = await resolveCanonicalAttendanceIdentity(
+    directoryDb,
+    salonId,
+    {
+      employeeUid: requester?.uid,
+      employeeDocId:
+        employeeResolution?.employeeDocId ||
+        employeeResolution?.linkedEmployeeId,
+    }
+  );
+  return identity.ok === true
+    ? normalizeText(identity.employeeDocId)
+    : "";
 }
 
 function parseCoreAllowedZoneIds(value) {
@@ -328,25 +318,18 @@ export async function resolveAttendanceZoneAssignment({
   requester,
   requestedEmployeeId = "",
   employeeResolution = {},
-  legacyEmployeeData = {},
-  legacyUserData = {},
 }) {
-  const legacyAllowedZoneIds = pickAllowedZoneIds(
-    legacyEmployeeData,
-    legacyUserData
-  );
-  const fallback = {
-    ok: true,
-    source: "legacy",
+  const unavailable = {
+    ok: false,
+    source: "core",
     coreEmployeeId: "",
     coreEmployeeUid: "",
-    allowedZoneIds: legacyAllowedZoneIds,
-    legacyAllowedZoneIds,
-    legacyUsed: true,
-    message: "",
+    allowedZoneIds: [],
+    legacyUsed: false,
+    message: "attendance_core_employee_authority_unavailable",
   };
 
-  if (!directoryDb) return fallback;
+  if (!directoryDb) return unavailable;
 
   const coreIdentity = await resolveCanonicalAttendanceIdentity(
     directoryDb,
@@ -356,20 +339,13 @@ export async function resolveAttendanceZoneAssignment({
       employeeDocId:
         normalizeText(requestedEmployeeId) ||
         normalizeText(employeeResolution?.employeeDocId),
-      identityIds: employeeResolution?.identityIds,
     }
   );
 
   if (coreIdentity.ok === false) {
-    if (coreIdentity.message === "attendance_employee_identity_not_found") {
-      return fallback;
-    }
     return {
-      ...fallback,
+      ...unavailable,
       ok: false,
-      source: "core",
-      allowedZoneIds: [],
-      legacyUsed: false,
       message: coreIdentity.message || "attendance_employee_identity_mismatch",
     };
   }
@@ -381,7 +357,14 @@ export async function resolveAttendanceZoneAssignment({
     coreEmployeeId
   );
 
-  if (!employment) return fallback;
+  if (!employment) {
+    return {
+      ...unavailable,
+      coreEmployeeId,
+      coreEmployeeUid: normalizeText(coreIdentity.employeeUid),
+      message: "attendance_employee_employment_not_found",
+    };
+  }
 
   return {
     ok: true,
@@ -389,7 +372,6 @@ export async function resolveAttendanceZoneAssignment({
     coreEmployeeId,
     coreEmployeeUid: normalizeText(coreIdentity.employeeUid),
     allowedZoneIds: parseCoreAllowedZoneIds(employment.allowed_zone_ids_json),
-    legacyAllowedZoneIds,
     legacyUsed: false,
     message: "",
   };
@@ -398,84 +380,119 @@ export async function resolveAttendanceZoneAssignment({
 export async function resolveCanonicalAttendanceIdentity(directoryDb, salonId, input = {}) {
   const requestedEmployeeUid = normalizeText(input?.employeeUid);
   const requestedEmployeeDocId = normalizeText(input?.employeeDocId);
-  const candidates = Array.from(
-    new Set(
-      [
-        requestedEmployeeDocId,
-        requestedEmployeeUid,
-        ...(Array.isArray(input?.identityIds) ? input.identityIds : []),
-      ]
-        .map(normalizeText)
-        .filter(Boolean)
-    )
-  ).slice(0, 20);
-
-  const fallback = {
-    ok: true,
-    employeeUid: requestedEmployeeUid || requestedEmployeeDocId,
-    employeeDocId: requestedEmployeeDocId || requestedEmployeeUid,
-    aliases: candidates,
+  const empty = {
+    ok: false,
+    employeeUid: "",
+    employeeDocId: "",
+    aliases: [],
   };
 
-  if (!candidates.length) return fallback;
+  if (!requestedEmployeeUid && !requestedEmployeeDocId) {
+    return {
+      ...empty,
+      message: "attendance_employee_identity_required",
+    };
+  }
   if (!directoryDb) {
     return {
-      ...fallback,
-      ok: false,
+      ...empty,
       message: "attendance_employee_identity_resolution_unavailable",
     };
   }
 
-  const placeholders = candidates.map(() => "?").join(",");
   try {
-    const result = await directoryDb
-      .prepare(
-        `SELECT id, firebase_uid, updated_at
-         FROM employee_profiles
-         WHERE salon_id = ?
-           AND (id IN (${placeholders}) OR firebase_uid IN (${placeholders}))
-         ORDER BY updated_at DESC`
-      )
-      .bind(salonId, ...candidates, ...candidates)
-      .all();
+    const [docResult, profileUidResult, linkUidResult] = await Promise.all([
+      requestedEmployeeDocId
+        ? directoryDb.prepare(
+            `SELECT id, firebase_uid
+               FROM employee_profiles
+              WHERE salon_id = ? AND id = ?`
+          ).bind(salonId, requestedEmployeeDocId).all()
+        : Promise.resolve({ results: [] }),
+      requestedEmployeeUid
+        ? directoryDb.prepare(
+            `SELECT id, firebase_uid
+               FROM employee_profiles
+              WHERE salon_id = ? AND firebase_uid = ?`
+          ).bind(salonId, requestedEmployeeUid).all()
+        : Promise.resolve({ results: [] }),
+      requestedEmployeeUid
+        ? directoryDb.prepare(
+            `SELECT ep.id, ep.firebase_uid, au.firebase_uid AS account_firebase_uid
+               FROM app_users au
+               JOIN user_employee_links link
+                 ON link.salon_id = au.salon_id
+                AND link.user_id = au.id
+                AND link.link_status = 'active'
+               JOIN employee_profiles ep
+                 ON ep.salon_id = link.salon_id
+                AND ep.id = link.employee_id
+              WHERE au.salon_id = ?
+                AND au.firebase_uid = ?
+                AND au.status = 'active'
+                AND au.deleted_at IS NULL`
+          ).bind(salonId, requestedEmployeeUid).all()
+        : Promise.resolve({ results: [] }),
+    ]);
 
-    const rows = result.results || [];
-    const matches = (value) =>
-      rows.filter(
-        (row) =>
-          normalizeText(row.id) === value ||
-          normalizeText(row.firebase_uid) === value
-      );
-    const uidRows = requestedEmployeeUid ? matches(requestedEmployeeUid) : [];
-    const docRows = requestedEmployeeDocId ? matches(requestedEmployeeDocId) : [];
+    const docRows = docResult.results || [];
+    const uidRows = [
+      ...(profileUidResult.results || []),
+      ...(linkUidResult.results || []),
+    ];
+    const canonicalIds = new Set(
+      [...docRows, ...uidRows]
+        .map(row => normalizeText(row?.id))
+        .filter(Boolean)
+    );
 
-    if (
-      uidRows.length &&
-      docRows.length &&
-      normalizeText(uidRows[0].id) !== normalizeText(docRows[0].id)
-    ) {
+    if (docRows.length > 1 || canonicalIds.size > 1) {
       return {
-        ok: false,
-        message: "attendance_employee_identity_mismatch",
-        employeeUid: "",
-        employeeDocId: "",
-        aliases: candidates,
+        ...empty,
+        message: canonicalIds.size > 1
+          ? "attendance_employee_identity_mismatch"
+          : "attendance_employee_identity_ambiguous",
       };
     }
 
-    const row = docRows[0] || uidRows[0] || rows[0] || null;
-    if (!row) {
+    if (requestedEmployeeDocId && docRows.length !== 1) {
       return {
-        ...fallback,
-        ok: false,
+        ...empty,
         message: "attendance_employee_identity_not_found",
       };
     }
 
-    const employeeDocId =
-      normalizeText(row.id) || requestedEmployeeDocId || requestedEmployeeUid;
-    const employeeUid =
-      normalizeText(row.firebase_uid) || requestedEmployeeUid || employeeDocId;
+    if (requestedEmployeeUid && uidRows.length === 0) {
+      return {
+        ...empty,
+        message: "attendance_employee_uid_not_found",
+      };
+    }
+
+    const employeeDocId = [...canonicalIds][0] || "";
+    if (!employeeDocId) {
+      return {
+        ...empty,
+        message: "attendance_employee_identity_not_found",
+      };
+    }
+
+    const verifiedUids = new Set(
+      [...docRows, ...uidRows]
+        .flatMap(row => [row?.firebase_uid, row?.account_firebase_uid])
+        .map(normalizeText)
+        .filter(Boolean)
+    );
+    if (requestedEmployeeUid) verifiedUids.add(requestedEmployeeUid);
+
+    if (verifiedUids.size > 1) {
+      return {
+        ...empty,
+        message: "attendance_employee_uid_conflict",
+      };
+    }
+
+    const employeeUid = [...verifiedUids][0] || "";
 
     return {
       ok: true,
@@ -483,13 +500,7 @@ export async function resolveCanonicalAttendanceIdentity(directoryDb, salonId, i
       employeeDocId,
       aliases: Array.from(
         new Set(
-          [
-            employeeUid,
-            employeeDocId,
-            requestedEmployeeUid,
-            requestedEmployeeDocId,
-            ...candidates,
-          ]
+          [employeeUid, employeeDocId]
             .map(normalizeText)
             .filter(Boolean)
         )
@@ -498,8 +509,7 @@ export async function resolveCanonicalAttendanceIdentity(directoryDb, salonId, i
   } catch (error) {
     console.warn("[attendance] canonical employee identity lookup failed", error);
     return {
-      ...fallback,
-      ok: false,
+      ...empty,
       message: "attendance_employee_identity_resolution_failed",
     };
   }
@@ -651,8 +661,6 @@ export async function handleAttendanceRequest({
   directoryDb,
   salonId = "main",
   resolveRequesterContext,
-  fetchFirestoreDocument,
-  queryFirestoreDocuments,
 }) {
   const pathname = url.pathname;
   const zoneMatch = pathname.match(/^\/attendance\/work-zones\/([^/]+)$/);
@@ -795,14 +803,16 @@ export async function handleAttendanceRequest({
   if (pathname === "/attendance/records" && request.method === "GET") {
     const requestedEmployeeUid = normalizeText(url.searchParams.get("employeeUid"));
     const requestedEmployeeDocId = normalizeText(url.searchParams.get("employeeDocId"));
-    const identity = await resolveCanonicalAttendanceIdentity(directoryDb, salonId, {
-      employeeUid: requestedEmployeeUid,
-      employeeDocId: requestedEmployeeDocId,
-    });
-    if (identity.ok === false) {
+    const identity = requestedEmployeeUid || requestedEmployeeDocId
+      ? await resolveCanonicalAttendanceIdentity(directoryDb, salonId, {
+          employeeUid: requestedEmployeeUid,
+          employeeDocId: requestedEmployeeDocId,
+        })
+      : null;
+    if (identity?.ok === false) {
       return json(400, { ok: false, message: identity.message });
     }
-    const employeeUid = identity.employeeUid || requestedEmployeeUid;
+    const employeeUid = identity?.employeeUid || requestedEmployeeUid;
     if (!canReadAttendanceRecords(requester.runtime, requester.uid, employeeUid)) {
       return json(403, {
         ok: false,
@@ -906,8 +916,6 @@ export async function handleAttendanceRequest({
       directoryDb,
       requester,
       salonId,
-      fetchFirestoreDocument,
-      queryFirestoreDocuments,
     });
   }
 
@@ -2291,8 +2299,7 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
   if (!input.ok) return input.response;
 
   const requestedEmployeeUid = normalizeText(input.data?.employeeUid);
-  const requestedEmployeeDocId =
-    normalizeText(input.data?.employeeDocId) || requestedEmployeeUid;
+  const requestedEmployeeDocId = normalizeText(input.data?.employeeDocId);
   const date = normalizeText(input.data?.date);
   const checkInTime = normalizeText(input.data?.checkInTime);
   const checkOutTime = normalizeText(input.data?.checkOutTime);
@@ -2890,357 +2897,26 @@ function uniqueTextValues(values) {
   );
 }
 
-function employeeRecordUidCandidates(data) {
-  return uniqueTextValues([
-    data?.linkedUid,
-    data?.uid,
-    data?.linkedUserId,
-    data?.employeeUid,
-  ]);
-}
-
-function employeeRecordEmailCandidates(data) {
-  return uniqueTextValues([data?.email, data?.userEmail]).map(value =>
-    value.toLowerCase()
-  );
-}
-
-function attendanceRecordHasZone(data) {
-  return pickAllowedZoneIds(data || {}, {}).length > 0;
-}
-
-function mergeAttendanceEmployeeData(...sources) {
-  const output = {};
-
-  for (const source of sources) {
-    if (!source || typeof source !== "object") continue;
-
-    for (const [key, value] of Object.entries(source)) {
-      if (value === undefined || value === null) continue;
-
-      if (Array.isArray(value)) {
-        if (value.length || !Array.isArray(output[key])) {
-          output[key] = value;
-        }
-        continue;
-      }
-
-      if (
-        value &&
-        typeof value === "object" &&
-        !Array.isArray(value) &&
-        !(value instanceof Date)
-      ) {
-        output[key] = mergeAttendanceEmployeeData(
-          output[key],
-          value
-        );
-        continue;
-      }
-
-      const isEmptyString =
-        typeof value === "string" && !normalizeText(value);
-
-      if (!isEmptyString || output[key] === undefined) {
-        output[key] = value;
-      }
-    }
-  }
-
-  return output;
-}
-
-async function fetchAttendanceEmployeeRecord({
-  requester,
-  fetchFirestoreDocument,
-  collectionName,
-  id,
-}) {
-  const cleanId = normalizeText(id);
-  if (!cleanId || typeof fetchFirestoreDocument !== "function") return null;
-
-  const result = await fetchFirestoreDocument({
-    projectId: requester.projectId,
-    idToken: requester.idToken,
-    documentPath: `${collectionName}/${cleanId}`,
-  });
-
-  if (!result?.ok || !result.found) return null;
-
-  const documentId = normalizeText(result.data?.documentId || cleanId);
-  return {
-    id: documentId,
-    source: collectionName,
-    data: {
-      documentId,
-      id: documentId,
-      ...(result.data?.data || {}),
-    },
-  };
-}
-
-async function queryAttendanceEmployeeRecords({
-  requester,
-  queryFirestoreDocuments,
-  collectionName,
-  fieldPath,
-  value,
-}) {
-  const cleanValue = normalizeText(value);
-  if (!cleanValue || typeof queryFirestoreDocuments !== "function") return [];
-
-  const result = await queryFirestoreDocuments({
-    projectId: requester.projectId,
-    idToken: requester.idToken,
-    collectionPath: collectionName,
-    filters: [{ fieldPath, op: "EQUAL", value: cleanValue }],
-    limit: 5,
-  });
-
-  if (!result?.ok || !Array.isArray(result.documents)) return [];
-
-  return result.documents.map(document => {
-    const documentId = normalizeText(document?.documentId);
-    return {
-      id: documentId,
-      source: collectionName,
-      data: {
-        documentId,
-        id: documentId,
-        ...(document?.data || {}),
-      },
-    };
-  }).filter(record => record.id);
-}
-
-function employeeRecordBelongsToRequester(
-  record,
-  requester,
-  linkedEmployeeId,
-  trustedEmailIds
-) {
-  const uid = normalizeText(requester.uid);
-  const email = normalizeText(requester.email).toLowerCase();
-  const recordUids = employeeRecordUidCandidates(record?.data);
-
-  if (record?.id && record.id === uid) return true;
-  if (linkedEmployeeId && record?.id === linkedEmployeeId) return true;
-  if (recordUids.includes(uid)) return true;
-
-  if (recordUids.length && !recordUids.includes(uid)) {
-    return false;
-  }
-
-  return Boolean(
-    email &&
-      trustedEmailIds?.has(record?.id) &&
-      employeeRecordEmailCandidates(record?.data).includes(email)
-  );
-}
-
-function attendanceEmployeeRecordScore(record, preferredIds) {
-  let score = 0;
-  if (preferredIds.has(record.id)) score += 100;
-  if (employeeRecordUidCandidates(record.data).length) score += 60;
-  if (attendanceRecordHasZone(record.data)) score += 20;
-  if (record.source === "employees") score += 10;
-  return score;
-}
-
 async function resolveAttendanceEmployee({
   requester,
   requestedEmployeeId,
-  fetchFirestoreDocument,
-  queryFirestoreDocuments,
 }) {
   const userData = requester.userData || {};
   const linkedEmployeeId = normalizeText(
-    userData.linkedEmployeeId ||
-      userData.linkedEmployeeDocId ||
-      userData.employeeId
+    userData.linkedEmployeeId
   );
-  const explicitIds = uniqueTextValues([
-    requestedEmployeeId,
-    linkedEmployeeId,
-    userData.employeeId,
-    userData.linkedEmployeeDocId,
-  ]).filter(id => id !== requester.uid);
-  const lookupIds = uniqueTextValues([
-    ...explicitIds,
-    requester.uid,
-  ]);
-
-  const directRecords = await Promise.all(
-    lookupIds.flatMap(id => [
-      fetchAttendanceEmployeeRecord({
-        requester,
-        fetchFirestoreDocument,
-        collectionName: "employees",
-        id,
-      }),
-      fetchAttendanceEmployeeRecord({
-        requester,
-        fetchFirestoreDocument,
-        collectionName: "staff_public",
-        id,
-      }),
-    ])
-  );
-
-  const uidQueries = await Promise.all([
-    queryAttendanceEmployeeRecords({
-      requester,
-      queryFirestoreDocuments,
-      collectionName: "employees",
-      fieldPath: "linkedUid",
-      value: requester.uid,
-    }),
-    queryAttendanceEmployeeRecords({
-      requester,
-      queryFirestoreDocuments,
-      collectionName: "employees",
-      fieldPath: "uid",
-      value: requester.uid,
-    }),
-    queryAttendanceEmployeeRecords({
-      requester,
-      queryFirestoreDocuments,
-      collectionName: "employees",
-      fieldPath: "linkedUserId",
-      value: requester.uid,
-    }),
-    queryAttendanceEmployeeRecords({
-      requester,
-      queryFirestoreDocuments,
-      collectionName: "staff_public",
-      fieldPath: "linkedUid",
-      value: requester.uid,
-    }),
-    queryAttendanceEmployeeRecords({
-      requester,
-      queryFirestoreDocuments,
-      collectionName: "staff_public",
-      fieldPath: "uid",
-      value: requester.uid,
-    }),
-    queryAttendanceEmployeeRecords({
-      requester,
-      queryFirestoreDocuments,
-      collectionName: "staff_public",
-      fieldPath: "linkedUserId",
-      value: requester.uid,
-    }),
-  ]);
-
-  const email = normalizeText(requester.email).toLowerCase();
-  const emailQueries = email
-    ? await Promise.all([
-        queryAttendanceEmployeeRecords({
-          requester,
-          queryFirestoreDocuments,
-          collectionName: "staff_public",
-          fieldPath: "email",
-          value: email,
-        }),
-        queryAttendanceEmployeeRecords({
-          requester,
-          queryFirestoreDocuments,
-          collectionName: "staff_public",
-          fieldPath: "userEmail",
-          value: email,
-        }),
-      ])
-    : [];
-
-  const byKey = new Map();
-  for (const record of [
-    ...directRecords.filter(Boolean),
-    ...uidQueries.flat(),
-    ...emailQueries.flat(),
-  ]) {
-    byKey.set(`${record.source}:${record.id}`, record);
-  }
-
-  const allRecords = Array.from(byKey.values());
-  const emailMatchedIds = new Set(
-    allRecords
-      .filter(record => {
-        const recordUids = employeeRecordUidCandidates(record.data);
-        return (
-          email &&
-          employeeRecordEmailCandidates(record.data).includes(email) &&
-          !recordUids.some(candidate => candidate !== requester.uid)
-        );
-      })
-      .map(record => record.id)
-  );
-  const trustedEmailIds =
-    emailMatchedIds.size === 1 ? emailMatchedIds : new Set();
-  const preferredIds = new Set(explicitIds);
-  const linkedRecords = allRecords
-    .filter(record =>
-      employeeRecordBelongsToRequester(
-        record,
-        requester,
-        linkedEmployeeId,
-        trustedEmailIds
-      )
-    )
-    .sort(
-      (left, right) =>
-        attendanceEmployeeRecordScore(right, preferredIds) -
-        attendanceEmployeeRecordScore(left, preferredIds)
-    );
-
-  const selected = linkedRecords[0] || null;
   const employeeDocId = normalizeText(
-    selected?.id ||
-      requestedEmployeeId ||
-      linkedEmployeeId ||
-      requester.uid
-  );
-
-  const [employeeRecord, staffRecord] = await Promise.all([
-    fetchAttendanceEmployeeRecord({
-      requester,
-      fetchFirestoreDocument,
-      collectionName: "employees",
-      id: employeeDocId,
-    }),
-    fetchAttendanceEmployeeRecord({
-      requester,
-      fetchFirestoreDocument,
-      collectionName: "staff_public",
-      id: employeeDocId,
-    }),
-  ]);
-
-  const employeeData = mergeAttendanceEmployeeData(
-    staffRecord?.data,
-    employeeRecord?.data,
-    selected?.data
+    requestedEmployeeId || linkedEmployeeId
   );
 
   return {
     linkedEmployeeId,
     employeeDocId,
-    employeeData,
-    employeeFound: Boolean(
-      selected ||
-        employeeRecord ||
-        staffRecord
-    ),
+    employeeData: {},
+    employeeFound: Boolean(linkedEmployeeId),
     identityIds: uniqueTextValues([
       requester.uid,
       linkedEmployeeId,
-      selected?.id,
-      employeeRecord?.id,
-      staffRecord?.id,
-      employeeData.employeeId,
-      employeeData.linkedEmployeeDocId,
-      employeeData.linkedUid,
-      employeeData.uid,
-      employeeData.linkedUserId,
     ]),
   };
 }
@@ -3257,8 +2933,6 @@ async function recordAttendance({
   directoryDb,
   requester,
   salonId,
-  fetchFirestoreDocument,
-  queryFirestoreDocuments,
 }) {
   const input = await readJsonBody(request);
   if (!input.ok) return input.response;
@@ -3274,7 +2948,6 @@ async function recordAttendance({
   if (!location)
     return json(400, { ok: false, message: "invalid_gps_location" });
 
-  const userData = requester.userData || {};
   const requestedEmployeeId = normalizeText(
     input.data?.employeeId || input.data?.employeeDocId
   );
@@ -3286,20 +2959,20 @@ async function recordAttendance({
   const employeeResolution = await resolveAttendanceEmployee({
     requester,
     requestedEmployeeId,
-    fetchFirestoreDocument,
-    queryFirestoreDocuments,
   });
   const linkedEmployeeId = employeeResolution.linkedEmployeeId;
   let employeeDocId = employeeResolution.employeeDocId;
-  const employeeData = employeeResolution.employeeData || {};
-
-  if (
-    !ATTENDANCE_ALLOWED_ROLES.has(requester.runtime?.role) &&
-    !userData.employeeProfileEnabled &&
-    !linkedEmployeeId &&
-    !requestedEmployeeId
-  ) {
-    return json(403, { ok: false, message: "attendance_not_enabled" });
+  if (!linkedEmployeeId) {
+    return json(403, {
+      ok: false,
+      message: "attendance_employee_link_required",
+    });
+  }
+  if (requestedEmployeeId && requestedEmployeeId !== linkedEmployeeId) {
+    return json(403, {
+      ok: false,
+      message: "attendance_employee_mismatch",
+    });
   }
 
   const zoneAssignment = await resolveAttendanceZoneAssignment({
@@ -3308,8 +2981,6 @@ async function recordAttendance({
     requester,
     requestedEmployeeId,
     employeeResolution,
-    legacyEmployeeData: employeeData,
-    legacyUserData: userData,
   });
   if (zoneAssignment.ok === false) {
     return json(403, {
@@ -3369,11 +3040,7 @@ async function recordAttendance({
           resolvedZoneIds: [],
           missingZoneIds: [],
         }
-      : await resolveZones(db, allowedZoneIds, {
-          fetchFirestoreDocument,
-          requester,
-          salonId,
-        });
+      : await resolveZones(db, allowedZoneIds);
   const zoneCheck = evaluateAttendanceZones(location, zoneResolution.zones);
   const clientIp = getRequestClientIp(request);
 
@@ -4144,7 +3811,7 @@ async function readLastSuccessfulDeviceId(db, employeeUid) {
   return normalizeText(row?.device_id) || null;
 }
 
-export async function resolveZones(db, allowedZoneIds, options = {}) {
+export async function resolveZones(db, allowedZoneIds) {
   if (!allowedZoneIds.length)
     return {
       zones: [],
@@ -4164,26 +3831,10 @@ export async function resolveZones(db, allowedZoneIds, options = {}) {
     )
     .bind(...allowedZoneIds)
     .all();
-  let zones = (result.results || []).map(mapWorkZoneRow);
-  let resolvedZoneIds = zones.map(zone => normalizeText(zone.id)).filter(Boolean);
-  let resolvedZoneIdSet = new Set(resolvedZoneIds);
-  let missingZoneIds = allowedZoneIds.filter(id => !resolvedZoneIdSet.has(id));
-
-  if (missingZoneIds.length) {
-    const syncedZones = await syncMissingWorkZonesFromFirestore(
-      db,
-      missingZoneIds,
-      options
-    );
-    if (syncedZones.length) {
-      zones = [...zones, ...syncedZones];
-      resolvedZoneIds = zones
-        .map(zone => normalizeText(zone.id))
-        .filter(Boolean);
-      resolvedZoneIdSet = new Set(resolvedZoneIds);
-      missingZoneIds = allowedZoneIds.filter(id => !resolvedZoneIdSet.has(id));
-    }
-  }
+  const zones = (result.results || []).map(mapWorkZoneRow);
+  const resolvedZoneIds = zones.map(zone => normalizeText(zone.id)).filter(Boolean);
+  const resolvedZoneIdSet = new Set(resolvedZoneIds);
+  const missingZoneIds = allowedZoneIds.filter(id => !resolvedZoneIdSet.has(id));
 
   if (!zones.length)
     return {
@@ -4566,130 +4217,6 @@ function normalizeDeviceInfo(value) {
     standalone: info.standalone === true,
     touchPoints: Math.max(0, Math.min(20, Number(info.touchPoints || 0) || 0)),
   };
-}
-
-function normalizeFirestoreWorkZone(id, data) {
-  const raw = data && typeof data === "object" ? data : {};
-  const center =
-    raw.center && typeof raw.center === "object" ? raw.center : {};
-  const zone = normalizeWorkZoneInput({
-    name: raw.name || raw.title || id,
-    type: raw.type || "radius",
-    center: {
-      lat:
-        raw.lat ??
-        raw.latitude ??
-        raw.centerLat ??
-        raw.center_lat ??
-        center.lat ??
-        center.latitude,
-      lng:
-        raw.lng ??
-        raw.longitude ??
-        raw.centerLng ??
-        raw.center_lng ??
-        center.lng ??
-        center.longitude,
-    },
-    radiusMeters:
-      raw.radiusMeters ??
-      raw.radius ??
-      raw.radius_meters,
-    active:
-      raw.active ??
-      (normalizeText(raw.status).toLowerCase() === "inactive"
-        ? false
-        : true),
-    officeIp: raw.officeIp ?? raw.office_ip,
-  });
-
-  if (!zone.ok) return null;
-
-  return {
-    id,
-    ...zone.value,
-    createdAt: raw.createdAt || null,
-    updatedAt: raw.updatedAt || null,
-  };
-}
-
-async function syncWorkZoneRow(db, zone, requesterUid) {
-  const now = new Date().toISOString();
-  const actorUid = normalizeText(requesterUid) || "firestore_sync";
-
-  await db
-    .prepare(
-      `
-      INSERT INTO work_zones (
-        id, name, type, center_lat, center_lng, radius_meters, active, office_ip,
-        created_by_uid, created_at, updated_by_uid, updated_at
-      ) VALUES (?, ?, 'radius', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        name = excluded.name,
-        type = 'radius',
-        center_lat = excluded.center_lat,
-        center_lng = excluded.center_lng,
-        radius_meters = excluded.radius_meters,
-        active = excluded.active,
-        office_ip = excluded.office_ip,
-        updated_by_uid = excluded.updated_by_uid,
-        updated_at = excluded.updated_at
-    `
-    )
-    .bind(
-      zone.id,
-      zone.name,
-      zone.center.lat,
-      zone.center.lng,
-      zone.radiusMeters,
-      zone.active ? 1 : 0,
-      zone.officeIp,
-      actorUid,
-      now,
-      actorUid,
-      now
-    )
-    .run();
-}
-
-async function syncMissingWorkZonesFromFirestore(db, missingZoneIds, options) {
-  const fetchFirestoreDocument = options?.fetchFirestoreDocument;
-  const requester = options?.requester || {};
-  const salonId = normalizeText(options?.salonId) || "main";
-
-  if (
-    typeof fetchFirestoreDocument !== "function" ||
-    !requester.projectId ||
-    !requester.idToken
-  ) {
-    return [];
-  }
-
-  const syncedZones = [];
-
-  for (const rawId of missingZoneIds) {
-    const id = normalizeWorkZoneId(rawId);
-    if (!id) continue;
-
-    const result = await fetchFirestoreDocument({
-      projectId: requester.projectId,
-      idToken: requester.idToken,
-      documentPath: `salons/${salonId}/work_zones/${id}`,
-    }).catch(() => null);
-
-    if (!result?.ok || !result.found) continue;
-
-    const zone = normalizeFirestoreWorkZone(
-      id,
-      result.data?.data || {}
-    );
-    if (!zone) continue;
-
-    await syncWorkZoneRow(db, zone, requester.uid);
-    syncedZones.push(zone);
-  }
-
-  return syncedZones;
 }
 
 function mapWorkZoneRow(row) {

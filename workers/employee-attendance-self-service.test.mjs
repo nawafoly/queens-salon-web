@@ -171,31 +171,92 @@ test("check-in fails closed without canonical Core shift", () => {
   );
 });
 
+function readCalendarStatusColors(css, status, property) {
+  const values = [];
+
+  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selectors = match[1];
+
+    if (
+      !new RegExp(
+        "\\.is-" + status + "(?![\\w-])"
+      ).test(selectors)
+    ) {
+      continue;
+    }
+
+    const declaration = new RegExp(
+      "--employee-attendance-day-" +
+        property +
+        "\\s*:\\s*(#[0-9a-f]{6})\\b",
+      "ig"
+    );
+
+    for (const value of match[2].matchAll(declaration)) {
+      values.push(value[1].toLowerCase());
+    }
+  }
+
+  assert.ok(values.length > 0, "Missing status: " + status);
+
+  return [...new Set(values)];
+}
+
 test("late, leave and exception calendar colors are distinct", async () => {
   const css = await source(
     "src/styles/dashboard-v2/components/employee-attendance-month-status.css"
   );
 
-  assert.match(
-    css,
-    /\.is-late[\s\S]*#d97706/
-  );
+  const expected = {
+    complete: "#15803d",
+    absent: "#dc2626",
+    late: "#ea580c",
+    leave: "#9333ea",
+    "off-day": "#2563eb",
+    exception: "#db2777",
+    shortage: "#ca8a04",
+    partial: "#475569",
+  };
 
-  assert.match(
-    css,
-    /\.is-leave[\s\S]*#7c3aed/
-  );
+  for (const [status, accent] of Object.entries(expected)) {
+    assert.deepEqual(
+      readCalendarStatusColors(css, status, "accent"),
+      [accent],
+      "Conflicting accent declarations: " + status
+    );
+  }
 
-  assert.match(
-    css,
-    /\.is-exception[\s\S]*#0369a1/
-  );
-
-  assert.notEqual(
-    "#d97706",
-    "#7c3aed"
+  assert.equal(
+    new Set(Object.values(expected)).size,
+    Object.keys(expected).length
   );
 });
+
+test("calendar palette parser cannot borrow another status color", () => {
+  const css = `
+    .day.is-late {
+      --employee-attendance-day-accent: #d97706;
+    }
+    .day.is-leave {
+      --employee-attendance-day-accent: #ca8a04;
+    }
+  `;
+
+  assert.deepEqual(
+    readCalendarStatusColors(css, "late", "accent"),
+    ["#d97706"]
+  );
+
+  assert.deepEqual(
+    readCalendarStatusColors(css, "leave", "accent"),
+    ["#ca8a04"]
+  );
+
+  assert.throws(
+    () => readCalendarStatusColors(css, "exception", "accent")
+  );
+});
+
 test("employee calendar keeps one short primary label and promotes off-day exceptions to exception", async () => {
   const view = await source(
     "src/components/AttendanceMonthView.tsx"
@@ -229,18 +290,32 @@ test("employee attendance calendar follows the employee portal language", async 
   assert.match(overview, /language=\{language\}/);
 });
 
-test("weekly off uses a pale yellow distinct from late", async () => {
+test("all attendance statuses have distinct canonical backgrounds", async () => {
   const css = await source(
     "src/styles/dashboard-v2/components/employee-attendance-month-status.css"
   );
 
-  assert.match(
-    css,
-    /\.is-off-day[\s\S]*#fefce8/
-  );
+  const expected = {
+    complete: "#ecfdf3",
+    absent: "#fee2e2",
+    late: "#fff7ed",
+    leave: "#f3e8ff",
+    "off-day": "#eff6ff",
+    exception: "#fce7f3",
+    shortage: "#fefce8",
+    partial: "#f1f5f9",
+  };
 
-  assert.match(
-    css,
-    /\.is-late[\s\S]*#fff7ed/
+  for (const [status, color] of Object.entries(expected)) {
+    assert.deepEqual(
+      readCalendarStatusColors(css, status, "bg"),
+      [color],
+      "Conflicting background: " + status
+    );
+  }
+
+  assert.equal(
+    new Set(Object.values(expected)).size,
+    Object.keys(expected).length
   );
 });

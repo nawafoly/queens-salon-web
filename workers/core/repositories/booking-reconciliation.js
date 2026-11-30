@@ -1,4 +1,4 @@
-﻿import { changes, dbAll, dbBatch, dbFirst, dbRun } from '../d1.js';
+import { changes, dbAll, dbBatch, dbFirst, dbRun } from '../d1.js';
 
 const MAX_ATTEMPTS = 8;
 const LEASE_SECONDS = 120;
@@ -132,12 +132,201 @@ export async function reconcileQueuedBooking(db, salonId, bookingId, actorUid = 
 
 export async function bookingReconciliationNotice(db, salonId, bookingId) {
   const job = await readJob(db, salonId, bookingId);
-  if (!job || job.state === 'completed' || job.attempts === 0) return null;
+  if (!job || job.state === 'completed') return null;
   return {
     status: job.state,
     generation: job.generation,
     attempts: job.attempts,
     effect: job.last_error,
+  };
+}
+
+export async function bookingReconciliationCompletionEvidence(
+  db,
+  salonId,
+  bookingId,
+  revision
+) {
+  if (
+    typeof salonId !== 'string' ||
+    !salonId.trim() ||
+    typeof bookingId !== 'string' ||
+    !bookingId.trim() ||
+    !Number.isSafeInteger(revision) ||
+    revision < 0
+  ) {
+    return null;
+  }
+
+  const evidence = await dbFirst(db, `
+    SELECT
+      j.state,
+      j.generation,
+      j.attempts,
+      j.last_error,
+      j.lease_token,
+      j.lease_until,
+      a.outcome,
+      a.finished_at,
+      b.lifecycle_revision
+    FROM booking_reconciliation_jobs j
+    JOIN bookings b
+      ON b.salon_id = j.salon_id
+      AND b.id = j.booking_id
+    JOIN booking_reconciliation_attempts a
+      ON a.salon_id = j.salon_id
+      AND a.booking_id = j.booking_id
+      AND a.generation = j.generation
+      AND a.attempt = j.attempts
+      AND a.source_kind = j.source_kind
+      AND a.source_id = j.source_id
+    WHERE j.salon_id = ?
+      AND j.booking_id = ?
+      AND b.lifecycle_revision = ?
+  `, [salonId, bookingId, revision]);
+
+  if (
+    !evidence ||
+    evidence.state !== 'completed' ||
+    evidence.outcome !== 'completed' ||
+    evidence.lifecycle_revision !== revision ||
+    !Number.isSafeInteger(evidence.generation) ||
+    evidence.generation < 1 ||
+    !Number.isSafeInteger(evidence.attempts) ||
+    evidence.attempts < 1 ||
+    evidence.attempts > MAX_ATTEMPTS ||
+    !Number.isSafeInteger(evidence.finished_at) ||
+    evidence.finished_at <= 0 ||
+    evidence.last_error !== null ||
+    evidence.lease_token !== null ||
+    evidence.lease_until !== null
+  ) {
+    return null;
+  }
+
+  return {
+    status: 'completed',
+    generation: evidence.generation,
+    attempts: evidence.attempts,
+    effect: null,
+  };
+}
+
+/**
+ * Read the current projection state in one SQL snapshot.
+ * This function never executes or retries financial mutations.
+ */
+export async function readFinancialReconciliationStatus(
+  db,
+  salonId,
+  bookingId
+) {
+  if (
+    typeof salonId !== 'string' ||
+    !salonId.trim() ||
+    typeof bookingId !== 'string' ||
+    !bookingId.trim()
+  ) {
+    return {
+      status: 'needs_attention',
+      effect: 'durable_reconciliation_scope_invalid',
+    };
+  }
+
+  let evidence;
+
+  try {
+    evidence = await dbFirst(db, `
+      SELECT
+        j.state,
+        j.generation,
+        j.attempts,
+        j.last_error,
+        j.lease_token,
+        j.lease_until,
+        j.source_kind,
+        j.source_id,
+        a.outcome,
+        a.finished_at,
+        b.lifecycle_revision
+      FROM booking_reconciliation_jobs j
+      JOIN bookings b
+        ON b.salon_id = j.salon_id
+        AND b.id = j.booking_id
+      LEFT JOIN booking_reconciliation_attempts a
+        ON a.salon_id = j.salon_id
+        AND a.booking_id = j.booking_id
+        AND a.generation = j.generation
+        AND a.attempt = j.attempts
+        AND a.source_kind = j.source_kind
+        AND a.source_id = j.source_id
+      WHERE j.salon_id = ?
+        AND j.booking_id = ?
+    `, [salonId, bookingId]);
+  } catch {
+    return {
+      status: 'needs_attention',
+      effect: 'durable_reconciliation_read_failed',
+    };
+  }
+
+  if (!evidence) {
+    return {
+      status: 'needs_attention',
+      effect: 'durable_reconciliation_evidence_missing',
+    };
+  }
+
+  const invalid = {
+    status: 'needs_attention',
+    effect: 'durable_reconciliation_evidence_invalid',
+  };
+
+  if (
+    !Number.isSafeInteger(evidence.generation) ||
+    evidence.generation < 1 ||
+    !Number.isSafeInteger(evidence.attempts) ||
+    evidence.attempts < 0 ||
+    evidence.attempts > MAX_ATTEMPTS ||
+    !Number.isSafeInteger(evidence.lifecycle_revision) ||
+    evidence.lifecycle_revision < 0
+  ) {
+    return invalid;
+  }
+
+  const metadata = {
+    generation: evidence.generation,
+    attempts: evidence.attempts,
+  };
+
+  if (
+    evidence.state === 'pending' ||
+    evidence.state === 'needs_attention'
+  ) {
+    return {
+      status: evidence.state,
+      ...metadata,
+      effect: evidence.last_error,
+    };
+  }
+
+  if (
+    evidence.state !== 'completed' ||
+    evidence.outcome !== 'completed' ||
+    evidence.attempts < 1 ||
+    !Number.isSafeInteger(evidence.finished_at) ||
+    evidence.finished_at <= 0 ||
+    evidence.last_error !== null ||
+    evidence.lease_token !== null ||
+    evidence.lease_until !== null
+  ) {
+    return invalid;
+  }
+
+  return {
+    status: 'completed',
+    ...metadata,
+    effect: null,
   };
 }
 
@@ -148,6 +337,43 @@ export async function reconcileQueuedBookingAfterCommit(db, salonId, bookingId, 
     console.error("booking_reconciliation_deferred");
     return EFFECTS;
   }
+}
+
+/**
+ * A missing durable job is not evidence of completed reconciliation.
+ * Never execute unfenced financial projections as a compatibility fallback.
+ */
+export async function reconcileRequiredBookingEffects(
+  db,
+  salonId,
+  bookingId,
+  actorUid = ''
+) {
+  if (!bookingId) {
+    return [];
+  }
+
+  const result = await reconcileQueuedBookingAfterCommit(
+    db,
+    salonId,
+    bookingId,
+    actorUid
+  );
+
+  if (result === null) {
+    return ['durable_reconciliation_evidence_missing'];
+  }
+
+  if (
+    !Array.isArray(result) ||
+    result.some(effect =>
+      typeof effect !== 'string' || !effect.trim()
+    )
+  ) {
+    return ['durable_reconciliation_evidence_invalid'];
+  }
+
+  return result;
 }
 
 export async function recoverBookingReconciliation(db, salonId, limit = 20) {

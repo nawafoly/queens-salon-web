@@ -24,8 +24,6 @@ import {
 import { SCHEDULE_EXCEPTION_CHANGED_EVENT } from "./shiftExceptionRestore";
 import { useEmployeeLanguage } from "./employeeLanguage";
 
-const RESOLVED_SHIFT_CACHE: Record<string, CoreResolvedShift | null> = {};
-const RESOLVED_SHIFT_PENDING: Record<string, Promise<CoreResolvedShift | null> | undefined> = {};
 const LABEL_WEEKLY_OFF = "راحة أسبوعية";
 const LABEL_TEMP_WEEKLY_OFF = "راحة أسبوعية مؤقتة";
 const LABEL_EXCEPTION_OFF = "يوم راحة استثنائي";
@@ -1506,18 +1504,6 @@ export default function AttendanceSection({
        * The event must never become an operational
        * off/work-day source.
        */
-      Object.keys(
-        RESOLVED_SHIFT_CACHE
-      ).forEach((key) => {
-        delete RESOLVED_SHIFT_CACHE[key];
-      });
-
-      Object.keys(
-        RESOLVED_SHIFT_PENDING
-      ).forEach((key) => {
-        delete RESOLVED_SHIFT_PENDING[key];
-      });
-
       setCoreResolvedShiftsByDate({});
       setCoreShiftError("");
       setCoreScheduleRefreshVersion((version) => version + 1);
@@ -2182,6 +2168,12 @@ export default function AttendanceSection({
     Boolean(coreShiftError) ||
     Boolean(corePermissionError) ||
     Boolean(coreAbsenceError);
+  const attendanceAuthoritativeUnavailable =
+    loading ||
+    Boolean(error) ||
+    attendanceCoreBlocked ||
+    !isCoreEmployeeIdentifier(employeeId) ||
+    !cleanText(attendanceFirebaseUid);
 
   const restActionSelectedShift =
     coreResolvedShiftsByDate[cleanText(selectedDate)] || null;
@@ -2258,6 +2250,10 @@ export default function AttendanceSection({
   );
 
   const clearSelectedPunchTime = async (type: "check_in" | "check_out") => {
+    if (attendanceAuthoritativeUnavailable) {
+      setPunchClearError("Authoritative employee attendance data is unavailable");
+      return;
+    }
     if (attendanceCoreBlocked) {
       setPunchClearError(
         coreShiftError ||
@@ -2374,7 +2370,7 @@ export default function AttendanceSection({
       )}
 
       <EmployeeAttendanceTabLiveV2
-        readOnly={loading || attendanceCoreBlocked || Boolean(clearingPunchType)}
+        readOnly={attendanceAuthoritativeUnavailable || Boolean(clearingPunchType)}
         loading={
           loading ||
           coreShiftLoading ||
@@ -2902,7 +2898,7 @@ export default function AttendanceSection({
                 <button
                   type="button"
                   className="dsv2-btn dsv2-btn--danger dsv2-btn--sm"
-                  disabled={attendanceCoreBlocked || Boolean(clearingPunchType)}
+                  disabled={attendanceAuthoritativeUnavailable || Boolean(clearingPunchType)}
                   onClick={() => void clearSelectedPunchTime("check_in")}
                 >
                   {clearingPunchType === "check_in" ? t("جاري مسح الحضور...") : t("مسح وقت الحضور")}
@@ -2912,7 +2908,7 @@ export default function AttendanceSection({
                 <button
                   type="button"
                   className="dsv2-btn dsv2-btn--danger dsv2-btn--sm"
-                  disabled={attendanceCoreBlocked || Boolean(clearingPunchType)}
+                  disabled={attendanceAuthoritativeUnavailable || Boolean(clearingPunchType)}
                   onClick={() => void clearSelectedPunchTime("check_out")}
                 >
                   {clearingPunchType === "check_out" ? t("جاري مسح الانصراف...") : t("مسح وقت الانصراف")}

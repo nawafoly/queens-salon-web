@@ -14,16 +14,16 @@
 
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__day.is-late,
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__legend span.is-late {
-  --employee-attendance-day-accent: #d97706;
-  --employee-attendance-day-bg: #fffbeb;
-  --employee-attendance-day-border: #fcd34d;
+  --employee-attendance-day-accent: #ea580c;
+  --employee-attendance-day-bg: #fff7ed;
+  --employee-attendance-day-border: #fdba74;
 }
 
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__day.is-partial,
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__legend span.is-partial {
-  --employee-attendance-day-accent: #ea580c;
-  --employee-attendance-day-bg: #fff7ed;
-  --employee-attendance-day-border: #fdba74;
+  --employee-attendance-day-accent: #475569;
+  --employee-attendance-day-bg: #f1f5f9;
+  --employee-attendance-day-border: #cbd5e1;
 }
 
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__day.is-absent,
@@ -35,9 +35,9 @@
 
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__day.is-leave,
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__legend span.is-leave {
-  --employee-attendance-day-accent: #ca8a04;
-  --employee-attendance-day-bg: #fefce8;
-  --employee-attendance-day-border: #fde047;
+  --employee-attendance-day-accent: #9333ea;
+  --employee-attendance-day-bg: #f3e8ff;
+  --employee-attendance-day-border: #d8b4fe;
 }
 
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__day.is-off-day,
@@ -61,23 +61,23 @@
 /* employee-attendance-hotfix-palette */
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__day.is-late,
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__legend span.is-late {
-  --employee-attendance-day-accent: #d97706;
-  --employee-attendance-day-bg: #fffbeb;
-  --employee-attendance-day-border: #fcd34d;
+  --employee-attendance-day-accent: #ea580c;
+  --employee-attendance-day-bg: #fff7ed;
+  --employee-attendance-day-border: #fdba74;
 }
 
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__day.is-leave,
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__legend span.is-leave {
-  --employee-attendance-day-accent: #ca8a04;
-  --employee-attendance-day-bg: #fefce8;
-  --employee-attendance-day-border: #fde047;
+  --employee-attendance-day-accent: #9333ea;
+  --employee-attendance-day-bg: #f3e8ff;
+  --employee-attendance-day-border: #d8b4fe;
 }
 
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__day.is-exception,
 .dashboard-v2.employee-portal .employee-overview-v2-page.employee-attendance-month-page .attendance-month--employee-portal-v2 .attendance-month__legend span.is-exception {
-  --employee-attendance-day-accent: #0369a1;
-  --employee-attendance-day-bg: #e0f2fe;
-  --employee-attendance-day-border: #7dd3fc;
+  --employee-attendance-day-accent: #db2777;
+  --employee-attendance-day-bg: #fce7f3;
+  --employee-attendance-day-border: #f9a8d4;
 }
 
 
@@ -129,16 +129,16 @@
 .dashboard-v2 .attendance-month__legend span.is-shortage,
 .dashboard-v2.employee-portal .attendance-month__day.is-shortage,
 .dashboard-v2.employee-portal .attendance-month__legend span.is-shortage {
-  --employee-attendance-day-accent: #c2410c;
-  --employee-attendance-day-bg: #fff7ed;
-  --employee-attendance-day-border: #fdba74;
+  --employee-attendance-day-accent: #ca8a04;
+  --employee-attendance-day-bg: #fefce8;
+  --employee-attendance-day-border: #fde047;
 }
 
 .dashboard-v2 .attendance-month__day.is-late,
 .dashboard-v2 .attendance-month__legend span.is-late {
-  --employee-attendance-day-accent: #d97706;
-  --employee-attendance-day-bg: #fffbeb;
-  --employee-attendance-day-border: #fcd34d;
+  --employee-attendance-day-accent: #ea580c;
+  --employee-attendance-day-bg: #fff7ed;
+  --employee-attendance-day-border: #fdba74;
 }
 
 .dashboard-v2 .attendance-month__day.is-absent,
@@ -178,11 +178,11 @@
 
 .dashboard-v2.employee-portal .attendance-month__day.is-shortage,
 .dashboard-v2.employee-portal .attendance-month__legend span.is-shortage {
-  --employee-attendance-day-accent: #c2410c !important;
-  --employee-attendance-day-bg: #fff7ed !important;
-  --employee-attendance-day-border: #fdba74 !important;
-  background: #fff7ed !important;
-  border-color: #fdba74 !important;
+  --employee-attendance-day-accent: #ca8a04 !important;
+  --employee-attendance-day-bg: #fefce8 !important;
+  --employee-attendance-day-border: #fde047 !important;
+  background: #fefce8 !important;
+  border-color: #fde047 !important;
 }
 
 /* legend + cells: unmistakable status colors */
@@ -197,21 +197,21 @@
 }
 .dashboard-v2 .attendance-month__legend span.is-late,
 .dashboard-v2 .attendance-month__day.is-late {
-  --employee-attendance-day-accent: #d97706;
-  --employee-attendance-day-bg: #fffbeb;
-  --employee-attendance-day-border: #fcd34d;
-  background: #fffbeb !important;
-  border-color: #fcd34d !important;
-  color: #d97706 !important;
+  --employee-attendance-day-accent: #ea580c;
+  --employee-attendance-day-bg: #fff7ed;
+  --employee-attendance-day-border: #fdba74;
+  background: #fff7ed !important;
+  border-color: #fdba74 !important;
+  color: #ea580c !important;
 }
 .dashboard-v2 .attendance-month__legend span.is-shortage,
 .dashboard-v2 .attendance-month__day.is-shortage {
-  --employee-attendance-day-accent: #c2410c;
-  --employee-attendance-day-bg: #ffedd5;
-  --employee-attendance-day-border: #fb923c;
-  background: #ffedd5 !important;
-  border-color: #fb923c !important;
-  color: #9a3412 !important;
+  --employee-attendance-day-accent: #ca8a04;
+  --employee-attendance-day-bg: #fefce8;
+  --employee-attendance-day-border: #fde047;
+  background: #fefce8 !important;
+  border-color: #fde047 !important;
+  color: #ca8a04 !important;
 }
 .dashboard-v2 .attendance-month__legend span.is-absent,
 .dashboard-v2 .attendance-month__day.is-absent {
@@ -224,12 +224,12 @@
 }
 .dashboard-v2 .attendance-month__legend span.is-partial,
 .dashboard-v2 .attendance-month__day.is-partial {
-  --employee-attendance-day-accent: #ea580c;
-  --employee-attendance-day-bg: #fff7ed;
-  --employee-attendance-day-border: #fdba74;
-  background: #fff7ed !important;
-  border-color: #fdba74 !important;
-  color: #ea580c !important;
+  --employee-attendance-day-accent: #475569;
+  --employee-attendance-day-bg: #f1f5f9;
+  --employee-attendance-day-border: #cbd5e1;
+  background: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
+  color: #475569 !important;
 }
 
 .dashboard-v2 .attendance-month__legend span.is-off-day,
@@ -247,10 +247,10 @@
 .dashboard-v2 .attendance-month__day.is-late,
 .dashboard-v2.employee-portal .attendance-month__legend span.is-late,
 .dashboard-v2.employee-portal .attendance-month__day.is-late {
-  --employee-attendance-day-accent: #d97706 !important;
-  --employee-attendance-day-bg: #fffbeb !important;
-  --employee-attendance-day-border: #fcd34d !important;
-  background: #fffbeb !important;
-  border-color: #fcd34d !important;
-  color: #d97706 !important;
+  --employee-attendance-day-accent: #ea580c !important;
+  --employee-attendance-day-bg: #fff7ed !important;
+  --employee-attendance-day-border: #fdba74 !important;
+  background: #fff7ed !important;
+  border-color: #fdba74 !important;
+  color: #ea580c !important;
 }

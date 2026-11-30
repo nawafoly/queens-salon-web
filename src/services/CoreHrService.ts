@@ -1,5 +1,6 @@
 // CORE D1 ONLY — do not add Firestore fallback.
 import { coreApiRequest } from "./coreApiClient";
+import { auth } from "./firebase";
 import { buildDateKeysInRange } from "../helpers/hr/workSchedule";
 import { normalizeEmployeeIdentityId, normalizeEmployeeIdentityIds } from "../helpers/employeeIdentityId";
 import type {
@@ -125,69 +126,24 @@ type CoreResolvedShiftRangeResult = {
   rows: CoreResolvedShift[];
 };
 
-type ResolvedShiftRangeCacheEntry = {
-  employeeIds: string[];
-  expiresAt: number;
-  value: CoreResolvedShiftRangeResult;
-};
-
-type ResolvedShiftRangeInFlightEntry = {
-  employeeIds: string[];
-  epoch: number;
-  promise: Promise<CoreResolvedShiftRangeResult>;
-};
-
-const RESOLVED_SHIFT_RANGE_CACHE_TTL_MS = 5_000;
-const RESOLVED_SHIFT_RANGE_CACHE_MAX_ENTRIES = 32;
-const resolvedShiftRangeCache = new Map<string, ResolvedShiftRangeCacheEntry>();
-const resolvedShiftRangeInFlight = new Map<string, ResolvedShiftRangeInFlightEntry>();
 let resolvedShiftRangeCacheEpoch = 0;
 
 function normalizeResolvedShiftEmployeeIds(values: readonly unknown[]) {
   return normalizeEmployeeIdentityIds(values);
 }
 
-function resolvedShiftRangeCacheKey(
-  employeeIds: readonly string[],
-  dateFrom: string,
-  dateTo: string
-) {
-  return JSON.stringify([dateFrom, dateTo, employeeIds]);
-}
-
-function pruneResolvedShiftRangeCache(now = Date.now()) {
-  for (const [key, entry] of resolvedShiftRangeCache) {
-    if (entry.expiresAt <= now) resolvedShiftRangeCache.delete(key);
-  }
-
-  while (resolvedShiftRangeCache.size > RESOLVED_SHIFT_RANGE_CACHE_MAX_ENTRIES) {
-    const oldestKey = resolvedShiftRangeCache.keys().next().value as string | undefined;
-    if (!oldestKey) break;
-    resolvedShiftRangeCache.delete(oldestKey);
-  }
-}
-
-function invalidateResolvedShiftRangeCache(employeeId?: string) {
+function invalidateResolvedShiftRangeCache(_employeeId?: string) {
+  // Conservatively invalidate all active range reads.
   resolvedShiftRangeCacheEpoch += 1;
-  const targetEmployeeId = normalizeEmployeeIdentityId(employeeId);
-
-  if (!targetEmployeeId) {
-    resolvedShiftRangeCache.clear();
-    resolvedShiftRangeInFlight.clear();
-    return;
-  }
-
-  for (const [key, entry] of resolvedShiftRangeCache) {
-    if (entry.employeeIds.includes(targetEmployeeId)) {
-      resolvedShiftRangeCache.delete(key);
-    }
-  }
-
-  // Epoch invalidation makes any request that started before this mutation
-  // retry once. Clear all in-flight keys so that retry can never join itself.
-  resolvedShiftRangeInFlight.clear();
 }
 
+function assertResolvedShiftRequestSession(
+  expectedUser: typeof auth.currentUser
+) {
+  if (!expectedUser || auth.currentUser !== expectedUser) {
+    throw new Error("core_hr:resolved_shift_session_changed");
+  }
+}
 export type CoreMyEmployeeProfileUpdate = {
   name?: string;
   phone?: string;
@@ -625,19 +581,73 @@ export const CoreHrService = {
       }
     );
 
-    const rows = Array.isArray(payload.rows)
-      ? payload.rows.map((row) =>
-          camel<CoreResolvedShift>(row as Record<string, unknown>)
-        )
-      : [];
+    if (!payload || !Array.isArray(payload.rows)) {
+      throw new Error("core_hr:invalid_resolved_shift_rows");
+    }
+
+    const dateFrom = payload.date_from ?? payload.dateFrom;
+    const dateTo = payload.date_to ?? payload.dateTo;
+    const employeesCount = payload.employees_count ?? payload.employeesCount;
+    const daysCount = payload.days_count ?? payload.daysCount;
+
+    const expectedIds = new Set(input.employeeIds);
+    const expectedDates = new Set(
+      buildDateKeysInRange(input.dateFrom, input.dateTo)
+    );
+
+    if (
+      dateFrom !== input.dateFrom ||
+      dateTo !== input.dateTo ||
+      employeesCount !== expectedIds.size ||
+      daysCount !== expectedDates.size
+    ) {
+      throw new Error("core_hr:resolved_shift_scope_mismatch");
+    }
+
+    const rows = payload.rows.map((raw) => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("core_hr:invalid_resolved_shift_row");
+      }
+
+      return camel<CoreResolvedShift>(
+        raw as Record<string, unknown>
+      );
+    });
+
+    const seen = new Set<string>();
+
+    for (const row of rows) {
+      const evidence = row as unknown as Record<string, unknown>;
+      const employeeId = evidence.employeeId;
+      const date = evidence.date ?? evidence.workDate;
+
+      if (
+        typeof employeeId !== "string" ||
+        typeof date !== "string" ||
+        !expectedIds.has(employeeId) ||
+        !expectedDates.has(date)
+      ) {
+        throw new Error("core_hr:resolved_shift_row_scope_mismatch");
+      }
+
+      const key = JSON.stringify([employeeId, date]);
+
+      if (seen.has(key)) {
+        throw new Error("core_hr:resolved_shift_duplicate_row");
+      }
+
+      seen.add(key);
+    }
+
+    if (seen.size !== expectedIds.size * expectedDates.size) {
+      throw new Error("core_hr:resolved_shift_incomplete_result");
+    }
 
     return {
-      dateFrom: String(payload.date_from || payload.dateFrom || input.dateFrom),
-      dateTo: String(payload.date_to || payload.dateTo || input.dateTo),
-      employeesCount: Number(
-        payload.employees_count || payload.employeesCount || input.employeeIds.length
-      ),
-      daysCount: Number(payload.days_count || payload.daysCount || 0),
+      dateFrom,
+      dateTo,
+      employeesCount,
+      daysCount,
       rows,
     };
   },
@@ -677,39 +687,18 @@ export const CoreHrService = {
       };
     }
 
-    const cacheKey =
-      resolvedShiftRangeCacheKey(
-        employeeIds,
-        dateFrom,
-        dateTo
-      );
+    const expectedUser = auth.currentUser;
+    assertResolvedShiftRequestSession(expectedUser);
 
-    const now = Date.now();
-    pruneResolvedShiftRangeCache(now);
+    const requestEpoch = resolvedShiftRangeCacheEpoch;
 
-    const cached =
-      resolvedShiftRangeCache.get(
-        cacheKey
-      );
+    const assertCurrentRange = () => {
+      assertResolvedShiftRequestSession(expectedUser);
 
-    if (cached && cached.expiresAt > now) {
-      return cached.value;
-    }
-
-    const existingInFlight =
-      resolvedShiftRangeInFlight.get(
-        cacheKey
-      );
-
-    if (existingInFlight) {
-      return existingInFlight.promise;
-    }
-
-    const requestEpoch =
-      resolvedShiftRangeCacheEpoch;
-
-    let inFlightEntry:
-      ResolvedShiftRangeInFlightEntry;
+      if (requestEpoch !== resolvedShiftRangeCacheEpoch) {
+        throw new Error("core_hr:resolved_shift_range_invalidated");
+      }
+    };
 
     const promise = (async () => {
       const rows: CoreResolvedShift[] = [];
@@ -728,6 +717,8 @@ export const CoreHrService = {
         dateOffset < dateKeys.length;
         dateOffset += 62
       ) {
+        assertCurrentRange();
+
         const rangeKeys =
           dateKeys.slice(
             dateOffset,
@@ -755,6 +746,8 @@ export const CoreHrService = {
           employeeOffset +=
             employeeChunkSize
         ) {
+          assertCurrentRange();
+
           batches.push(
             CoreHrService.resolveEmployeeShiftsBatch({
               employeeIds:
@@ -778,6 +771,8 @@ export const CoreHrService = {
             batches
           );
 
+        assertCurrentRange();
+
         rows.push(
           ...resolved.flatMap(
             (batch) =>
@@ -796,59 +791,12 @@ export const CoreHrService = {
         rows,
       };
 
-      // A schedule mutation may complete while this request is in flight.
-      // Never cache that pre-mutation response; transparently resolve again.
-      if (
-        requestEpoch !==
-        resolvedShiftRangeCacheEpoch
-      ) {
-        return CoreHrService
-          .resolveEmployeeShiftsRange({
-            employeeIds,
-            dateFrom,
-            dateTo,
-          });
-      }
+      assertCurrentRange();
 
-      resolvedShiftRangeCache.set(
-        cacheKey,
-        {
-          employeeIds,
-          expiresAt:
-            Date.now() +
-            RESOLVED_SHIFT_RANGE_CACHE_TTL_MS,
-          value: result,
-        }
-      );
-
-      pruneResolvedShiftRangeCache();
       return result;
     })();
 
-    inFlightEntry = {
-      employeeIds,
-      epoch: requestEpoch,
-      promise,
-    };
-
-    resolvedShiftRangeInFlight.set(
-      cacheKey,
-      inFlightEntry
-    );
-
-    try {
-      return await promise;
-    } finally {
-      if (
-        resolvedShiftRangeInFlight.get(
-          cacheKey
-        ) === inFlightEntry
-      ) {
-        resolvedShiftRangeInFlight.delete(
-          cacheKey
-        );
-      }
-    }
+    return await promise;
   },
 
   invalidateResolvedShiftRangeCache(employeeId?: string) {

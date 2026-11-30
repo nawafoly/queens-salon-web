@@ -14,9 +14,9 @@ import {
 } from '../d1.js';
 import { AppError } from '../errors.js';
 import { auditInsertStatement } from './audit.js';
-import { safeRefreshTargetsForBooking } from './employee-targets.js';
-import { reconcileCashbackForBooking } from './cashback.js';
-import { reconcileQueuedBookingAfterCommit } from './booking-reconciliation.js';
+
+
+import { reconcileRequiredBookingEffects } from './booking-reconciliation.js';
 
 async function assertPackageRefundWorkflowAvailable(db, salonId, bookingId) {
   if (!bookingId) return;
@@ -36,27 +36,12 @@ async function assertPackageRefundWorkflowAvailable(db, salonId, bookingId) {
 }
 
 async function reconcileRefundDerivedEffects(db, salonId, bookingId, actorUid) {
-  if (!bookingId) return [];
-  const durable = await reconcileQueuedBookingAfterCommit(db, salonId, bookingId, actorUid);
-  if (durable) return durable;
-  const pending = [];
-  try {
-    await safeRefreshTargetsForBooking(db, salonId, bookingId);
-  } catch (error) {
-    pending.push('employee_targets');
-    console.error('core_refund_target_reconciliation_pending', {
-      salonId, bookingId, message: cleanText(error?.message),
-    });
-  }
-  try {
-    await reconcileCashbackForBooking(db, salonId, bookingId, actorUid || '');
-  } catch (error) {
-    pending.push('cashback');
-    console.error('core_refund_cashback_reconciliation_pending', {
-      salonId, bookingId, message: cleanText(error?.message),
-    });
-  }
-  return pending;
+  return reconcileRequiredBookingEffects(
+    db,
+    salonId,
+    bookingId,
+    actorUid || ''
+  );
 }
 
 // Never derive a new invoice balance from a pre-batch read. Payment and
@@ -453,7 +438,9 @@ export async function createRefund(
     });
   }
 
-  if (executionContext) return row;
+  // The atomic receipt proves the refund was committed.
+  // Post-commit reconciliation must remain visible separately.
+  // Do not suppress pending effects for idempotent execution.
 
   return pending.length
     ? { ...row, reconciliation_pending: pending }

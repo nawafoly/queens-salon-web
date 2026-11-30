@@ -15,8 +15,7 @@ import {
 import { AppError } from '../errors.js';
 import { getInvoice } from './invoices.js';
 import { auditInsertStatement } from './audit.js';
-import { reconcileCashbackForBooking } from './cashback.js';
-import { reconcileQueuedBookingAfterCommit } from './booking-reconciliation.js';
+import { reconcileRequiredBookingEffects } from './booking-reconciliation.js';
 
 // Render invoice audit values from the row inside the same D1 transaction.
 // A pre-batch JS invoice snapshot is not safe if two payments run concurrently.
@@ -293,15 +292,22 @@ export async function createPayment(
     }
     throw error;
   }
-  if (payment.booking_id &&
-      (await reconcileQueuedBookingAfterCommit(db, salonId, payment.booking_id, actor?.uid)) === null) {
-    await reconcileCashbackForBooking(
+  if (payment.booking_id) {
+    const pending = await reconcileRequiredBookingEffects(
       db,
       salonId,
       payment.booking_id,
       actor?.uid || ""
     );
+
+    if (pending.length) {
+      return {
+        ...payment,
+        reconciliation_pending: pending,
+      };
+    }
   }
+
   return payment;
 }
 

@@ -149,22 +149,27 @@ function dayRows(database, date) {
     .map((row) => ({ ...row }));
 }
 
-test("canonical attendance identity resolves Core id and Firebase UID to one employee", async () => {
+test("canonical attendance resolves typed identities without interchanging them", async () => {
   const { coreDb } = createFixture();
+
   const fromCoreId = await resolveCanonicalAttendanceIdentity(coreDb, "main", {
-    employeeUid: CORE_ID,
     employeeDocId: CORE_ID,
   });
+
   const fromFirebaseUid = await resolveCanonicalAttendanceIdentity(coreDb, "main", {
     employeeUid: CANONICAL_UID,
-    employeeDocId: CANONICAL_UID,
   });
 
-  assert.equal(fromCoreId.ok, true);
-  assert.equal(fromCoreId.employeeUid, CANONICAL_UID);
-  assert.equal(fromCoreId.employeeDocId, CORE_ID);
-  assert.equal(fromFirebaseUid.employeeUid, CANONICAL_UID);
-  assert.equal(fromFirebaseUid.employeeDocId, CORE_ID);
+  const fromBoth = await resolveCanonicalAttendanceIdentity(coreDb, "main", {
+    employeeUid: CANONICAL_UID,
+    employeeDocId: CORE_ID,
+  });
+
+  for (const identity of [fromCoreId, fromFirebaseUid, fromBoth]) {
+    assert.equal(identity.ok, true);
+    assert.equal(identity.employeeUid, CANONICAL_UID);
+    assert.equal(identity.employeeDocId, CORE_ID);
+  }
 });
 
 test("admin edits existing check-in and check-out without changing the other side", async () => {
@@ -182,7 +187,7 @@ test("admin edits existing check-in and check-out without changing the other sid
 
   let response = await adjustAttendanceRecords(
     adjustmentRequest({
-      employeeUid: CORE_ID,
+      employeeUid: CANONICAL_UID,
       employeeDocId: CORE_ID,
       date: "2026-08-16",
       checkInTime: "15:18",
@@ -285,7 +290,7 @@ test("manual attendance day creation uses create permission and Riyadh clock con
   const { attendanceSqlite, attendanceDb, coreDb } = createFixture();
   const response = await adjustAttendanceRecords(
     adjustmentRequest({
-      employeeUid: CORE_ID,
+      employeeUid: CANONICAL_UID,
       employeeDocId: CORE_ID,
       date: "2026-08-18",
       checkInTime: "08:00",
@@ -336,7 +341,7 @@ test("selective clear checkout preserves check-in and rebuilds state", async () 
 
   const response = await adjustAttendanceRecords(
     adjustmentRequest({
-      employeeUid: CORE_ID,
+      employeeUid: CANONICAL_UID,
       employeeDocId: CORE_ID,
       date: "2026-08-19",
       clearCheckOut: true,
@@ -438,7 +443,7 @@ test("authorized explicit full-day clear removes the day and derived state", asy
 
   const response = await adjustAttendanceRecords(
     adjustmentRequest({
-      employeeUid: CORE_ID,
+      employeeUid: CANONICAL_UID,
       employeeDocId: CORE_ID,
       date: "2026-08-21",
       action: "clear",
@@ -470,7 +475,7 @@ test("unauthorized create, update, and delete are rejected independently", async
     const { attendanceDb, coreDb } = createFixture();
     const response = await adjustAttendanceRecords(
       adjustmentRequest({
-        employeeUid: CORE_ID,
+        employeeUid: CANONICAL_UID,
         employeeDocId: CORE_ID,
         date: "2026-08-22",
         checkInTime: "08:00",
@@ -493,7 +498,7 @@ test("unauthorized create, update, and delete are rejected independently", async
     });
     const response = await adjustAttendanceRecords(
       adjustmentRequest({
-        employeeUid: CORE_ID,
+        employeeUid: CANONICAL_UID,
         employeeDocId: CORE_ID,
         date: "2026-08-22",
         checkInTime: "08:05",
@@ -516,7 +521,7 @@ test("unauthorized create, update, and delete are rejected independently", async
     });
     const response = await adjustAttendanceRecords(
       adjustmentRequest({
-        employeeUid: CORE_ID,
+        employeeUid: CANONICAL_UID,
         employeeDocId: CORE_ID,
         date: "2026-08-22",
         clearCheckIn: true,
@@ -582,5 +587,60 @@ test("Riyadh datetime conversion is stable at 08:00, 12:30, and 23:30", () => {
   assert.equal(
     parseRiyadhDateTime("2026-08-21", "23:30"),
     "2026-08-21T20:30:00.000Z"
+  );
+});
+
+
+test("Core employee ID cannot impersonate Firebase UID", async () => {
+  const { coreDb } = createFixture();
+
+  const result = await resolveCanonicalAttendanceIdentity(coreDb, "main", {
+    employeeUid: CORE_ID,
+    employeeDocId: CORE_ID,
+  });
+
+  assert.equal(result.ok, false);
+});
+
+
+test("Firebase UID cannot impersonate canonical employee ID", async () => {
+  const { coreDb } = createFixture();
+
+  const result = await resolveCanonicalAttendanceIdentity(coreDb, "main", {
+    employeeUid: CANONICAL_UID,
+    employeeDocId: CANONICAL_UID,
+  });
+
+  assert.equal(result.ok, false);
+});
+
+
+test("invalid attendance identity cannot create an administrative punch", async () => {
+  const { attendanceSqlite, attendanceDb, coreDb } = createFixture();
+
+  const before = attendanceSqlite.prepare(
+    "SELECT COUNT(*) AS count FROM attendance_records"
+  ).get().count;
+
+  const response = await adjustAttendanceRecords(
+    adjustmentRequest({
+      employeeUid: CORE_ID,
+      employeeDocId: CORE_ID,
+      date: "2026-08-22",
+      checkInTime: "08:00",
+    }),
+    attendanceDb,
+    coreDb,
+    "main",
+    requester(["attendance.records.create"])
+  );
+
+  assert.equal(response.status, 400);
+
+  assert.equal(
+    attendanceSqlite.prepare(
+      "SELECT COUNT(*) AS count FROM attendance_records"
+    ).get().count,
+    before
   );
 });

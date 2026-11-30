@@ -1335,14 +1335,108 @@ test("B04 F41 real D1 payment commits exact completion evidence", async t => {
     f.executionContext
   );
 
+  const beforeReplay = await f41Snapshot(f.db);
+
   const gate = await f41Replay(f);
 
   assert.equal(gate.action, "replay");
   assert.equal(gate.status, 200);
 
+  const {
+    reconciliation_pending: pending,
+    ...committedPayment
+  } = result;
+
+  // This reduced-schema fixture intentionally has no durable
+  // booking reconciliation table. Financial commit evidence
+  // must not fabricate projection completion.
   assert.deepEqual(
-    JSON.parse(gate.responseBody),
-    {ok:true,data:result}
+    pending,
+    ["durable_reconciliation_evidence_missing"]
+  );
+
+  const persisted = JSON.parse(gate.responseBody);
+
+  assert.deepEqual(
+    persisted,
+    {ok:true,data:committedPayment}
+  );
+
+  assert.equal(
+    Object.hasOwn(persisted.data, "reconciliation_pending"),
+    false
+  );
+
+  const afterReplay = await f41Snapshot(f.db);
+
+  // Replay may update only request-observability metadata.
+  // All financial rows and durable commit evidence remain immutable.
+  const beforeOperations =
+    beforeReplay.core_idempotency_operations.map(
+      value => JSON.parse(value)
+    );
+
+  const afterOperations =
+    afterReplay.core_idempotency_operations.map(
+      value => JSON.parse(value)
+    );
+
+  assert.equal(beforeOperations.length, 1);
+  assert.equal(afterOperations.length, 1);
+
+  const beforeOperation = beforeOperations[0];
+  const afterOperation = afterOperations[0];
+
+  assert.equal(beforeOperation.state, "completed");
+  assert.equal(afterOperation.state, "completed");
+
+  assert.equal(
+    afterOperation.last_request_id,
+    "f41-retry"
+  );
+
+  assert.ok(
+    Number.isFinite(Date.parse(afterOperation.updated_at))
+  );
+
+  assert.ok(
+    Date.parse(afterOperation.updated_at) >=
+      Date.parse(beforeOperation.updated_at)
+  );
+
+  const normalizeObservability = operation => ({
+    ...operation,
+    last_request_id: beforeOperation.last_request_id,
+    updated_at: beforeOperation.updated_at,
+  });
+
+  assert.deepEqual(
+    normalizeObservability(afterOperation),
+    beforeOperation
+  );
+
+  assert.deepEqual(
+    {
+      ...afterReplay,
+      core_idempotency_operations:
+        beforeReplay.core_idempotency_operations,
+    },
+    beforeReplay
+  );
+
+  assert.equal(
+    afterOperation.response_body,
+    beforeOperation.response_body
+  );
+
+  assert.equal(
+    afterOperation.execution_token,
+    beforeOperation.execution_token
+  );
+
+  assert.equal(
+    afterOperation.completed_at,
+    beforeOperation.completed_at
   );
 
   assert.equal(result.amount_halalas,7500);

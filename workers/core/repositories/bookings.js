@@ -35,9 +35,9 @@ import {
   staffCanPerformService,
 } from './booking-staff-policy.js';
 import { discountUsageStatements, resolveBookingDiscount } from './discount-application.js';
-import { safeRefreshTargetsForBooking } from './employee-targets.js';
-import { reconcileCashbackForBooking } from './cashback.js';
-import { reconcileQueuedBookingAfterCommit } from './booking-reconciliation.js';
+
+
+import { reconcileRequiredBookingEffects } from './booking-reconciliation.js';
 
 const CANCELLED_STATUSES = new Set(["cancelled", "canceled", "rejected"]);
 const LOCK_GRANULARITY_MIN = 5;
@@ -50,31 +50,14 @@ const PRICE_ADJUSTMENT_REASONS = new Set([
 ]);
 
 async function reconcileBookingDerivedEffects(
-  db, salonId, bookingId, actorUid, { cashback = false } = {}
+  db, salonId, bookingId, actorUid
 ) {
-  const durable = await reconcileQueuedBookingAfterCommit(db, salonId, bookingId, actorUid);
-  if (durable) return durable;
-
-  const pending = [];
-  try {
-    await safeRefreshTargetsForBooking(db, salonId, bookingId);
-  } catch (error) {
-    pending.push("employee_targets");
-    console.error("core_booking_target_reconciliation_pending", {
-      salonId, bookingId, message: cleanText(error?.message),
-    });
-  }
-  if (cashback) {
-    try {
-      await reconcileCashbackForBooking(db, salonId, bookingId, actorUid || "");
-    } catch (error) {
-      pending.push("cashback");
-      console.error("core_booking_cashback_reconciliation_pending", {
-        salonId, bookingId, message: cleanText(error?.message),
-      });
-    }
-  }
-  return pending;
+  return reconcileRequiredBookingEffects(
+    db,
+    salonId,
+    bookingId,
+    actorUid || ""
+  );
 }
 
 function bookingDiscountSource(data = {}) {

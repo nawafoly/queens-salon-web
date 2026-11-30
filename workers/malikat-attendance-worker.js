@@ -16,9 +16,6 @@ const FIREBASE_JWKS = createRemoteJWKSet(
   )
 );
 
-const FIRESTORE_PROFILE_BACKOFF_MS = 5 * 60 * 1000;
-let firestoreProfileBackoffUntil = 0;
-
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   "http://localhost",
   "https://localhost",
@@ -186,16 +183,6 @@ export default {
         salonId: getSalonId(env),
         resolveRequesterContext: currentRequest =>
           resolveRequesterContext(currentRequest, env, env.ATTENDANCE_DB),
-        fetchFirestoreDocument: args =>
-          fetchFirestoreDocument({
-            ...args,
-            env,
-          }),
-        queryFirestoreDocuments: args =>
-          queryFirestoreDocuments({
-            ...args,
-            env,
-          }),
       });
 
       return withCors(response, request, env);
@@ -243,7 +230,6 @@ async function resolveRequesterContext(request, env, db) {
 
   const uid = verifiedToken.uid;
   const tokenEmail = verifiedToken.email;
-  const projectId = verifiedToken.projectId;
   const salonId = getSalonId(env);
   const coreDb = env?.CORE_DB || null;
 
@@ -298,7 +284,6 @@ async function resolveRequesterContext(request, env, db) {
   const [
     effectivePermissions,
     employeeLink,
-    attendanceIdentity,
   ] = await Promise.all([
     getEffectivePermissions(
       coreDb,
@@ -310,11 +295,6 @@ async function resolveRequesterContext(request, env, db) {
       coreDb,
       salonId,
       account.id
-    ),
-
-    loadRequesterAttendanceIdentity(
-      db,
-      uid
     ),
   ]);
 
@@ -347,76 +327,10 @@ async function resolveRequesterContext(request, env, db) {
     },
   };
 
-  /*
-   * Firestore يبقى مؤقتًا لبيانات تشغيلية فقط.
-   * ممنوع أن يحدد role/status/permissions.
-   */
-
-  const [userResult, adminResult] =
-    await Promise.all([
-      fetchFirestoreDocument({
-        projectId,
-        idToken,
-        documentPath:
-          `salons/${salonId}/users/${uid}`,
-        env,
-      }),
-
-      fetchFirestoreDocument({
-        projectId,
-        idToken,
-        documentPath:
-          `salons/${salonId}/admin_users/${uid}`,
-        env,
-      }),
-    ]);
-
-  const userData =
-    userResult.ok && userResult.found
-      ? userResult.data?.data || {}
-      : {};
-
-  const adminData =
-    adminResult.ok && adminResult.found
-      ? adminResult.data?.data || {}
-      : {};
-
-  const operationalProfile = {
-    ...userData,
-    ...adminData,
-  };
-
-  [
-    "role",
-    "roleKey",
-    "primaryRole",
-    "primary_role",
-    "active",
-    "isActive",
-    "status",
-    "permissions",
-    "permissionsAllow",
-    "permissionsDeny",
-    "permissionOverrides",
-    "permissionVersion",
-  ].forEach((key) => {
-    delete operationalProfile[key];
-  });
-
-  const linkedEmployeeId = firstText(
-    employeeLink?.employee_id,
-    attendanceIdentity?.employeeDocId
-  );
-
-  const employeeProfileEnabled =
-    operationalProfile.employeeProfileEnabled === false
-      ? false
-      : Boolean(linkedEmployeeId) ||
-        ATTENDANCE_FALLBACK_EMPLOYEE_ROLES.has(role);
+  const linkedEmployeeId = firstText(employeeLink?.employee_id);
+  const employeeProfileEnabled = Boolean(linkedEmployeeId);
 
   const identityData = {
-    ...operationalProfile,
-
     uid,
     firebaseUid: uid,
 
@@ -427,8 +341,6 @@ async function resolveRequesterContext(request, env, db) {
 
     displayName: firstText(
       account.display_name,
-      operationalProfile.displayName,
-      operationalProfile.name,
       account.email
     ),
 
@@ -444,28 +356,10 @@ async function resolveRequesterContext(request, env, db) {
     employeeId: linkedEmployeeId,
   };
 
-  if (
-    !normalizeStringArray(
-      identityData.allowedZoneIds
-    ).length &&
-    attendanceIdentity?.lastZoneId
-  ) {
-    identityData.allowedZoneIds = [
-      attendanceIdentity.lastZoneId,
-    ];
-
-    identityData.attendanceZoneId =
-      firstText(
-        identityData.attendanceZoneId,
-        attendanceIdentity.lastZoneId
-      );
-  }
-
   return {
     ok: true,
 
     idToken,
-    projectId,
     uid,
 
     email:
@@ -486,32 +380,8 @@ async function resolveRequesterContext(request, env, db) {
       expiresAt: null,
     },
 
-    firestoreProfileStatus: {
-      user:
-        userResult.ok
-          ? userResult.found
-            ? "operational_metadata_only"
-            : "missing"
-          : userResult.error,
-
-      admin:
-        adminResult.ok
-          ? adminResult.found
-            ? "operational_metadata_only"
-            : "missing"
-          : adminResult.error,
-    },
   };
 }
-
-const ATTENDANCE_FALLBACK_EMPLOYEE_ROLES = new Set([
-  "owner",
-  "admin",
-  "hr",
-  "reception",
-  "accountant",
-  "staff",
-]);
 
 function createVerifiedTokenRuntime(role) {
   const normalizedRole = normalizeRole(role);
@@ -694,7 +564,7 @@ async function loadPermissionCache(db, uid) {
       expiresAt,
       sources: {
         permissionCache: true,
-        cacheSource: cleanText(row.source) || "firestore",
+        cacheSource: cleanText(row.source) || "core_d1",
       },
     };
   } catch (error) {
@@ -749,7 +619,7 @@ async function savePermissionCache(db, { uid, email, runtime, source }) {
         JSON.stringify(
           normalizeAttendancePermissions(runtime.permissionsAllow)
         ),
-        cleanText(source) || "firestore",
+        cleanText(source) || "core_d1",
         now.toISOString(),
         expiresAt
       )
@@ -780,263 +650,6 @@ function safeJsonArray(value) {
   } catch {
     return [];
   }
-}
-
-async function fetchFirestoreDocument({
-  projectId,
-  idToken,
-  documentPath,
-  env,
-}) {
-  const expectedProjectId = getExpectedProjectId(env);
-
-  if (Date.now() < firestoreProfileBackoffUntil) {
-    return {
-      ok: false,
-      status: 429,
-      error: "firestore_profile_lookup_backoff",
-    };
-  }
-
-  if (cleanText(projectId) !== expectedProjectId) {
-    return {
-      ok: false,
-      status: 401,
-      error: "firebase_project_mismatch",
-    };
-  }
-
-  const normalizedPath = normalizeFirestoreDocumentPath(
-    documentPath,
-    env
-  );
-
-  const encodedPath = normalizedPath
-    .split("/")
-    .filter(Boolean)
-    .map(segment => encodeURIComponent(segment))
-    .join("/");
-
-  const url =
-    `https://firestore.googleapis.com/v1/projects/` +
-    `${encodeURIComponent(expectedProjectId)}/databases/(default)/documents/` +
-    encodedPath;
-
-  const response = await fetch(url, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${idToken}`,
-    },
-  });
-
-  const payload = await safeReadJson(response);
-
-  if (response.status === 404) {
-    return {
-      ok: true,
-      found: false,
-      data: null,
-    };
-  }
-
-  if (!response.ok) {
-    if (response.status === 429 || response.status >= 500) {
-      firestoreProfileBackoffUntil =
-        Date.now() + FIRESTORE_PROFILE_BACKOFF_MS;
-    }
-
-    return {
-      ok: false,
-      status: response.status,
-      error:
-        cleanText(payload?.error?.message) ||
-        `firestore_request_failed_${response.status}`,
-    };
-  }
-
-  return {
-    ok: true,
-    found: true,
-    data: parseFirestoreDocument(payload),
-  };
-}
-
-async function queryFirestoreDocuments({
-  projectId,
-  idToken,
-  collectionPath,
-  filters,
-  limit = 5,
-  env,
-}) {
-  const expectedProjectId = getExpectedProjectId(env);
-
-  if (Date.now() < firestoreProfileBackoffUntil) {
-    return {
-      ok: false,
-      status: 429,
-      error: "firestore_profile_lookup_backoff",
-      documents: [],
-    };
-  }
-
-  if (cleanText(projectId) !== expectedProjectId) {
-    return {
-      ok: false,
-      status: 401,
-      error: "firebase_project_mismatch",
-      documents: [],
-    };
-  }
-
-  const normalizedPath = normalizeFirestoreCollectionPath(
-    collectionPath,
-    env
-  );
-  const segments = normalizedPath.split("/").filter(Boolean);
-  const collectionId = segments.pop() || "";
-  const parentPath = segments
-    .map(segment => encodeURIComponent(segment))
-    .join("/");
-  const queryFilters = Array.isArray(filters) ? filters : [];
-
-  if (!collectionId || !queryFilters.length) {
-    return {
-      ok: false,
-      status: 400,
-      error: "invalid_firestore_query",
-      documents: [],
-    };
-  }
-
-  const where =
-    queryFilters.length === 1
-      ? buildFirestoreFieldFilter(queryFilters[0])
-      : {
-          compositeFilter: {
-            op: "AND",
-            filters: queryFilters.map(buildFirestoreFieldFilter),
-          },
-        };
-
-  const url =
-    `https://firestore.googleapis.com/v1/projects/` +
-    `${encodeURIComponent(expectedProjectId)}/databases/(default)/documents` +
-    `${parentPath ? `/${parentPath}` : ""}:runQuery`;
-
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId }],
-        where,
-        limit: Math.min(20, Math.max(1, Number(limit || 5))),
-      },
-    }),
-  });
-
-  const payload = await safeReadJson(response);
-
-  if (!response.ok) {
-    if (response.status === 429 || response.status >= 500) {
-      firestoreProfileBackoffUntil =
-        Date.now() + FIRESTORE_PROFILE_BACKOFF_MS;
-    }
-
-    return {
-      ok: false,
-      status: response.status,
-      error:
-        cleanText(payload?.error?.message) ||
-        `firestore_query_failed_${response.status}`,
-      documents: [],
-    };
-  }
-
-  const rows = Array.isArray(payload) ? payload : [];
-
-  return {
-    ok: true,
-    status: 200,
-    documents: rows
-      .map(row => row?.document)
-      .filter(Boolean)
-      .map(parseFirestoreDocument),
-  };
-}
-
-function buildFirestoreFieldFilter(filter) {
-  return {
-    fieldFilter: {
-      field: { fieldPath: cleanText(filter?.fieldPath) },
-      op: cleanText(filter?.op || "EQUAL") || "EQUAL",
-      value: toFirestoreQueryValue(filter?.value),
-    },
-  };
-}
-
-function toFirestoreQueryValue(value) {
-  if (typeof value === "boolean") return { booleanValue: value };
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return Number.isInteger(value)
-      ? { integerValue: String(value) }
-      : { doubleValue: value };
-  }
-  return { stringValue: cleanText(value) };
-}
-
-function normalizeFirestoreDocumentPath(documentPath, env) {
-  const cleanPath = cleanText(documentPath)
-    .replace(/^\/+|\/+$/g, "");
-
-  if (cleanPath.startsWith("salons/")) {
-    return cleanPath;
-  }
-
-  const nestedCollections = [
-    "users/",
-    "admin_users/",
-    "employees/",
-    "staff_public/",
-    "work_zones/",
-  ];
-
-  if (
-    nestedCollections.some(prefix => cleanPath.startsWith(prefix))
-  ) {
-    return `salons/${getSalonId(env)}/${cleanPath}`;
-  }
-
-  return cleanPath;
-}
-
-function normalizeFirestoreCollectionPath(collectionPath, env) {
-  const cleanPath = cleanText(collectionPath)
-    .replace(/^\/+|\/+$/g, "");
-
-  if (cleanPath.startsWith("salons/")) {
-    return cleanPath;
-  }
-
-  const nestedCollections = new Set([
-    "users",
-    "admin_users",
-    "employees",
-    "staff_public",
-    "work_zones",
-  ]);
-
-  if (nestedCollections.has(cleanPath)) {
-    return `salons/${getSalonId(env)}/${cleanPath}`;
-  }
-
-  return cleanPath;
 }
 
 const AUTHORITY_ROLE_WEIGHT = {
@@ -1260,55 +873,6 @@ function parseActiveValue(value) {
   return null;
 }
 
-function parseFirestoreDocument(document) {
-  const name = cleanText(document?.name);
-  const segments = name.split("/").filter(Boolean);
-
-  return {
-    documentId: segments.at(-1) || "",
-    name,
-    data: parseFirestoreFields(document?.fields),
-  };
-}
-
-function parseFirestoreFields(fields) {
-  if (!fields || typeof fields !== "object") {
-    return {};
-  }
-
-  const output = {};
-
-  for (const [key, value] of Object.entries(fields)) {
-    output[key] = parseFirestoreValue(value);
-  }
-
-  return output;
-}
-
-function parseFirestoreValue(value) {
-  if (!value || typeof value !== "object") return null;
-  if ("stringValue" in value) return String(value.stringValue || "");
-  if ("booleanValue" in value) return Boolean(value.booleanValue);
-  if ("integerValue" in value) return Number(value.integerValue || 0);
-  if ("doubleValue" in value) return Number(value.doubleValue || 0);
-  if ("timestampValue" in value) return String(value.timestampValue || "");
-  if ("nullValue" in value) return null;
-
-  if ("mapValue" in value) {
-    return parseFirestoreFields(value.mapValue?.fields);
-  }
-
-  if ("arrayValue" in value) {
-    const values = Array.isArray(value.arrayValue?.values)
-      ? value.arrayValue.values
-      : [];
-
-    return values.map(parseFirestoreValue);
-  }
-
-  return null;
-}
-
 function readBearerToken(request) {
   const header = cleanText(
     request.headers.get("Authorization")
@@ -1406,14 +970,6 @@ function withCors(response, request, env) {
     statusText: response.statusText,
     headers,
   });
-}
-
-async function safeReadJson(response) {
-  try {
-    return await response.json();
-  } catch {
-    return null;
-  }
 }
 
 function normalizeStringArray(value) {

@@ -235,16 +235,42 @@ test('self-service check-in and checkout use atomic recovery records, preserve s
   await core.prepare(`UPDATE employee_employment SET allowed_zone_ids_json='["test-zone"]'`).run();
   await attendance.prepare(`INSERT INTO work_zones(id,name,type,center_lat,center_lng,radius_meters,active,created_at,updated_at,created_by_uid,updated_by_uid)
     VALUES('test-zone','Isolated zone','radius',24.7,46.6,1000,1,'2026-01-01','2026-01-01','test-admin','test-admin')`).run();
-  const record = async (type,operationId) => {
+  const record = async (type,operationId,linkedEmployeeId='test-employee') => {
     const req=new Request('https://test.invalid/attendance/record',{method:'POST',body:JSON.stringify({
       type,operationId,employeeId:'test-employee',location:{lat:24.7,lng:46.6,accuracy:10},deviceInfo:{},
     })});
     return handleAttendanceRequest({request:req,url:new URL(req.url),db:attendance,directoryDb:core,salonId:'main',
       resolveRequesterContext:async()=>({ok:true,uid:'test-uid',email:'staff@example.invalid',
-        userData:{employeeId:'test-employee'},runtime:{isActive:true,role:'staff',permissionsAllow:['attendance.own.view']}}),
-      fetchFirestoreDocument:async()=>null,queryFirestoreDocuments:async()=>[],
+        userData:{linkedEmployeeId},runtime:{isActive:true,role:'staff',permissionsAllow:['attendance.own.view']}}),
+      // Canonical attendance requires no Firestore dependency.
     });
   };
+  const denied=await record('check_in','missing-link','');
+  assert.equal(denied.status,403);
+  assert.equal(
+    (await denied.json()).message,
+    'attendance_employee_link_required'
+  );
+  assert.equal(
+    (await attendance.prepare('SELECT COUNT(*) n FROM attendance_records').first()).n,
+    0
+  );
+
+  const mismatched=await record('check_in','wrong-link','another-employee');
+  assert.equal(mismatched.status,403);
+  assert.equal(
+    (await mismatched.json()).message,
+    'attendance_employee_mismatch'
+  );
+  assert.equal(
+    (await attendance.prepare('SELECT COUNT(*) n FROM attendance_records').first()).n,
+    0
+  );
+  assert.equal(
+    (await attendance.prepare('SELECT COUNT(*) n FROM attendance_operations').first()).n,
+    0
+  );
+
   const first=await record('check_in','self-in');
   assert.equal(first.status,200,await first.clone().text());
   assert.equal((await first.json()).result,'allowed');

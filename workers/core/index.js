@@ -30,7 +30,11 @@ import {
   shouldUseIdempotency,
 } from './idempotency.js';
 import { readBookingExecutionReceipt } from './booking-execution.js';
-import { bookingReconciliationNotice } from './repositories/booking-reconciliation.js';
+import {
+  bookingReconciliationNotice,
+  bookingReconciliationCompletionEvidence,
+  readFinancialReconciliationStatus,
+} from './repositories/booking-reconciliation.js';
 import {
   createClient,
   getClient,
@@ -1400,10 +1404,22 @@ async function handleAtomicBooking(request, env, ctx, route, body, action, markR
         data = null;
       }
     }
-    const reconciliation = await bookingReconciliationNotice(db, salonId, scope.bookingId);
+    const pending = await bookingReconciliationNotice(
+      db, salonId, scope.bookingId
+    );
+
+    const reconciliation = pending ||
+      await bookingReconciliationCompletionEvidence(
+        db, salonId, scope.bookingId, receipt.revision
+      );
+
     markReplay();
-    return jsonResponse(request, env, reconciliation ? 202 : 200, {
-      ok: true, data, receipt, ...(reconciliation ? { reconciliation } : {}),
+
+    return jsonResponse(request, env, pending ? 202 : 200, {
+      ok: true,
+      data,
+      receipt,
+      ...(reconciliation ? { reconciliation } : {}),
     });
   }
 
@@ -1417,10 +1433,27 @@ async function handleAtomicBooking(request, env, ctx, route, body, action, markR
     throw error;
   }
   const receipt = await readBookingExecutionReceipt(db, execution);
-  const reconciliation = await bookingReconciliationNotice(db, salonId, scope.bookingId);
-  const pending = reconciliation || data?.reconciliation_pending?.length;
+  const notice = await bookingReconciliationNotice(
+    db, salonId, scope.bookingId
+  );
+
+  const pending = Boolean(
+    notice || data?.reconciliation_pending?.length
+  );
+
+  const reconciliation = notice || (
+    !pending
+      ? await bookingReconciliationCompletionEvidence(
+          db, salonId, scope.bookingId, receipt.revision
+        )
+      : null
+  );
+
   return jsonResponse(request, env, pending ? 202 : 200, {
-    ok: true, data, receipt, ...(reconciliation ? { reconciliation } : {}),
+    ok: true,
+    data,
+    receipt,
+    ...(reconciliation ? { reconciliation } : {}),
   });
 }
 
@@ -4459,10 +4492,13 @@ async function handleAuthorizedAtomicPayment(
     }
 
     markReplay();
-    return jsonResponse(
+    return financialCommitHttpResponse(
       request,
       env,
-      gate.status,
+      db,
+      salonId,
+      operationId,
+      "payment",
       payload
     );
   }
@@ -4509,11 +4545,71 @@ async function handleAuthorizedAtomicPayment(
     executionContext
   );
 
+  return financialCommitHttpResponse(
+    request,
+    env,
+    db,
+    salonId,
+    operationId,
+    "payment",
+    {ok:true,data}
+  );
+}
+
+async function financialCommitHttpResponse(
+  request,
+  env,
+  db,
+  salonId,
+  operationId,
+  kind,
+  payload
+) {
+  const data = payload.data;
+
+  if (!data.booking_id) {
+    return jsonResponse(request, env, 200, payload);
+  }
+
+  const reconciliation = await readFinancialReconciliationStatus(
+    db,
+    salonId,
+    data.booking_id
+  );
+
+  const pending = reconciliation.status !== "completed";
+
+  // Preserve financial commit data, but keep mutable projection
+  // status separate from the persisted atomic response.
+  const {
+    reconciliation_pending: previousPending,
+    ...committedData
+  } = data;
+
   return jsonResponse(
     request,
     env,
-    200,
-    {ok:true,data}
+    pending ? 202 : 200,
+    {
+      ...payload,
+      data: {
+        ...committedData,
+        ...(pending ? {
+          reconciliation_pending: [
+            reconciliation.effect || "booking_reconciliation"
+          ],
+        } : {}),
+      },
+      receipt: {
+        operationId,
+        salonId,
+        bookingId: data.booking_id,
+        entityId: data.id,
+        kind,
+        outcome: "applied",
+      },
+      reconciliation,
+    }
   );
 }
 
@@ -4651,10 +4747,13 @@ async function handleAuthorizedAtomicRefund(
     }
 
     markReplay();
-    return jsonResponse(
+    return financialCommitHttpResponse(
       request,
       env,
-      gate.status,
+      db,
+      salonId,
+      operationId,
+      "refund",
       payload
     );
   }
@@ -4701,10 +4800,13 @@ async function handleAuthorizedAtomicRefund(
     executionContext
   );
 
-  return jsonResponse(
+  return financialCommitHttpResponse(
     request,
     env,
-    200,
+    db,
+    salonId,
+    operationId,
+    "refund",
     {ok:true,data}
   );
 }

@@ -81,6 +81,20 @@ function d1FromSqlite(database) {
 function coreDirectoryDb() {
   const database = new DatabaseSync(":memory:");
   database.exec(`
+    CREATE TABLE app_users (
+      id TEXT PRIMARY KEY,
+      salon_id TEXT NOT NULL,
+      firebase_uid TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      deleted_at TEXT
+    );
+    CREATE TABLE user_employee_links (
+      salon_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      link_status TEXT NOT NULL DEFAULT 'active',
+      PRIMARY KEY (salon_id, user_id, employee_id)
+    );
     CREATE TABLE employee_profiles (
       id TEXT PRIMARY KEY,
       salon_id TEXT NOT NULL,
@@ -225,10 +239,10 @@ test("Core attendance zone takes precedence over legacy Firestore zone", async (
   assert.equal(result.source, "core");
   assert.equal(result.legacyUsed, false);
   assert.deepEqual(result.allowedZoneIds, ["core-zone"]);
-  assert.deepEqual(result.legacyAllowedZoneIds, ["legacy-zone", "legacy-user-zone"]);
+  assert.equal(result.ok, true);
 });
 
-test("missing Core employment can use legacy compatibility zone", async () => {
+test("missing Core employment fails closed without legacy compatibility zones", async () => {
   const { database, db } = coreDirectoryDb();
   database
     .prepare("INSERT INTO employee_profiles (id, salon_id, firebase_uid, updated_at) VALUES ('legacy-emp', 'main', 'legacy-uid', '2026-08-31T12:00:00.000Z')")
@@ -245,9 +259,11 @@ test("missing Core employment can use legacy compatibility zone", async () => {
     legacyEmployeeData: { allowedZoneIds: ["legacy-zone"] },
   });
 
-  assert.equal(result.source, "legacy");
-  assert.equal(result.legacyUsed, true);
-  assert.deepEqual(result.allowedZoneIds, ["legacy-zone"]);
+  assert.equal(result.ok, false);
+  assert.equal(result.source, "core");
+  assert.equal(result.legacyUsed, false);
+  assert.equal(result.message, "attendance_employee_employment_not_found");
+  assert.deepEqual(result.allowedZoneIds, []);
 });
 
 test("Core empty attendance zones do not fall back to legacy mirrors", async () => {
@@ -269,6 +285,7 @@ test("Core empty attendance zones do not fall back to legacy mirrors", async () 
     legacyEmployeeData: { allowedZoneIds: ["legacy-zone"] },
   });
 
+  assert.equal(result.ok, true);
   assert.equal(result.source, "core");
   assert.equal(result.legacyUsed, false);
   assert.deepEqual(result.allowedZoneIds, []);
@@ -504,4 +521,81 @@ test("attendance migration backfills historical devices and employee assignments
       rejected_count: 1,
     },
   ]);
+});
+
+
+test("canonical attendance rejects conflicting profile and account links", async () => {
+  const { database, db } = coreDirectoryDb();
+
+  seedCoreEmployee(database, {
+    id: "employee-a",
+    firebaseUid: "uid-a",
+    zones: ["zone-a"],
+  });
+
+  seedCoreEmployee(database, {
+    id: "employee-b",
+    firebaseUid: "uid-b",
+    zones: ["zone-b"],
+  });
+
+  database.exec(`
+    INSERT INTO app_users
+      (id, salon_id, firebase_uid, status)
+    VALUES ('account-a', 'main', 'uid-a', 'active');
+
+    INSERT INTO user_employee_links
+      (salon_id, user_id, employee_id, link_status)
+    VALUES ('main', 'account-a', 'employee-b', 'active');
+  `);
+
+  const result = await resolveAttendanceZoneAssignment({
+    directoryDb: db,
+    salonId: "main",
+    requester: { uid: "uid-a" },
+    requestedEmployeeId: "employee-a",
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.legacyUsed, false);
+  assert.deepEqual(result.allowedZoneIds, []);
+});
+
+
+test("missing canonical employee cannot obtain legacy attendance zone", async () => {
+  const { db } = coreDirectoryDb();
+
+  const result = await resolveAttendanceZoneAssignment({
+    directoryDb: db,
+    salonId: "main",
+    requester: { uid: "unknown-uid" },
+    requestedEmployeeId: "missing-employee",
+    legacyEmployeeData: { allowedZoneIds: ["legacy-zone"] },
+    legacyUserData: { attendanceZoneId: "legacy-zone" },
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.legacyUsed, false);
+  assert.deepEqual(result.allowedZoneIds, []);
+});
+
+
+test("employee identity cannot be resolved from another tenant", async () => {
+  const { database, db } = coreDirectoryDb();
+
+  seedCoreEmployee(database, {
+    id: "tenant-employee",
+    firebaseUid: "tenant-uid",
+    zones: ["tenant-zone"],
+  });
+
+  const result = await resolveAttendanceZoneAssignment({
+    directoryDb: db,
+    salonId: "other-tenant",
+    requester: { uid: "tenant-uid" },
+    requestedEmployeeId: "tenant-employee",
+  });
+
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.allowedZoneIds, []);
 });
