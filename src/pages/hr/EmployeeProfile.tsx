@@ -1,3 +1,4 @@
+import { captureAuthSession } from "../../services/authSessionGuard";
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import EmployeeAvatar from "../../components/EmployeeAvatar";
@@ -130,18 +131,22 @@ export default function EmployeeProfilePage({ session, onPortalChange }: Props) 
     setSaving(true);
     setMessage("");
     try {
+      const avatarSession = captureAuthSession(session.uid);
       const uploaded = await uploadFileToR2({
         file,
         keyPrefix: "employee-assets/avatars",
         ownerId: session.employeeId || session.uid,
       });
+      avatarSession.assertCurrent();
       const next = { ...profile, avatarUrl: uploaded.storageUrl };
+      avatarSession.assertCurrent();
       const saved = await CoreHrService.saveMyEmployeeProfile({
         name: next.displayName,
         phone: next.phone,
         avatarUrl: next.avatarUrl,
         bio: next.bio || null,
       });
+      avatarSession.assertCurrent();
       setProfile((current) => ({
         ...next,
         department: current.department,

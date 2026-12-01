@@ -61,8 +61,21 @@ export async function getFileMetadata(db, salonId, idValue) {
 
 export async function createFileMetadata(db, salonId, data, actor = {}) {
   const now = nowIso();
-  const id = requiredId(data.id || generatedId('file'));
-  const storageKey = requiredText(data.storageKey || data.storage_key || `${salonId}/${id}/${data.fileName || data.file_name || 'file'}`, 'storageKey', 900);
+  const id = requiredId(generatedId('file'));
+
+  if (
+    data.storageKey !== undefined ||
+    data.storage_key !== undefined ||
+    data.bucketName !== undefined ||
+    data.bucket_name !== undefined
+  ) {
+    throw new AppError(400, 'files_r2:storage_location_server_managed');
+  }
+  const storageKey = requiredText(
+    `managed-files/v1/${encodeURIComponent(salonId)}/${crypto.randomUUID()}`,
+    'storageKey',
+    900
+  );
   const row = {
     id,
     salon_id: salonId,
@@ -73,7 +86,7 @@ export async function createFileMetadata(db, salonId, data, actor = {}) {
     description: optionalText(data.description) || null,
     file_name: requiredText(data.fileName || data.file_name, 'fileName', 300),
     storage_key: storageKey,
-    bucket_name: optionalText(data.bucketName || data.bucket_name) || null,
+    bucket_name: null,
     content_type: optionalText(data.contentType || data.content_type) || null,
     size_bytes: data.sizeBytes === undefined && data.size_bytes === undefined ? null : Number(data.sizeBytes ?? data.size_bytes),
     status: cleanText(data.status || 'active'),
@@ -126,7 +139,29 @@ export async function putFileContent(db, salonId, idValue, request, env, options
   const metadata = await getFileMetadata(db, salonId, idValue);
   const bucket = requireBucket(env);
   const contentType = request.headers.get('Content-Type') || metadata.content_type || 'application/octet-stream';
+  const normalizedType = contentType.split(';')[0].trim().toLowerCase();
+
+  if (
+    [
+      'text/html',
+      'application/xhtml+xml',
+      'image/svg+xml',
+      'application/javascript',
+      'text/javascript',
+      'application/ecmascript',
+      'text/ecmascript',
+      'text/xml',
+      'application/xml',
+    ].includes(normalizedType)
+  ) {
+    throw new AppError(415, 'files_r2:unsafe_content_type');
+  }
+
   const body = await request.arrayBuffer();
+
+  if (body.byteLength === 0) {
+    throw new AppError(400, 'files_r2:empty_file');
+  }
   const maxBytes = Math.max(0, Number(options.maxBytes || 0) || 0);
   if (maxBytes && body.byteLength > maxBytes) {
     throw new AppError(413, 'files_r2:file_too_large', `File exceeds the ${maxBytes} byte limit`);
@@ -144,7 +179,8 @@ export async function getFileContentFromMetadata(metadata, env) {
   if (object.httpMetadata?.contentType) headers.set('Content-Type', object.httpMetadata.contentType);
   if (object.httpMetadata?.contentLanguage) headers.set('Content-Language', object.httpMetadata.contentLanguage);
   headers.set('Content-Disposition', `inline; filename="${metadata.file_name.replace(/"/g, '')}"`);
-  headers.set('Cache-Control', 'private, max-age=60');
+  headers.set('Cache-Control', 'private, no-store');
+  headers.set('X-Content-Type-Options', 'nosniff');
   return new Response(object.body, { headers });
 }
 

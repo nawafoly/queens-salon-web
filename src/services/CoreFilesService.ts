@@ -1,5 +1,5 @@
 // R2 ONLY — binary files must not be stored in D1 or Firestore.
-import { auth } from "./firebase";
+import { captureAuthSession } from "./authSessionGuard";
 import { requireCoreWorkerUrl } from "../config/dataSourceFlags";
 import { coreApiRequest, CoreApiError } from "./coreApiClient";
 import type { CoreFileMetadata } from "../types/hrCoreApi";
@@ -28,18 +28,42 @@ function mapMetadata(row: Record<string, unknown>): CoreFileMetadata {
   };
 }
 
-async function authorizedBinary(path: string, init: RequestInit) {
-  const user = auth.currentUser;
-  if (!user) throw new CoreApiError(401, "core_auth:login_required", "يجب تسجيل الدخول.");
-  const token = await user.getIdToken();
-  const response = await fetch(`${requireCoreWorkerUrl()}${path}`, {
+async function authorizedBinary(
+  path: string,
+  init: RequestInit,
+  session: ReturnType<typeof captureAuthSession>
+) {
+  session.assertCurrent();
+
+  const url = `${requireCoreWorkerUrl()}${path}`;
+  const token = await session.getToken();
+
+  session.assertCurrent();
+
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+
+  const response = await fetch(url, {
     ...init,
-    headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` },
+    headers,
+    cache: "no-store",
+    redirect: "error",
   });
+
+  session.assertCurrent();
+
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
-    throw new CoreApiError(response.status, String(payload.error || "files_r2:request_failed"), String(payload.message || "تعذر تنفيذ طلب الملف."));
+
+    session.assertCurrent();
+
+    throw new CoreApiError(
+      response.status,
+      String(payload?.error || "files_r2:request_failed"),
+      String(payload?.message || "File request failed.")
+    );
   }
+
   return response;
 }
 
@@ -58,12 +82,35 @@ export const CoreFilesService = {
     return mapMetadata(await coreApiRequest<Record<string, unknown>>(`/api/core/files/${encodeURIComponent(fileId)}`, { method: "PATCH", body: input }));
   },
   async upload(fileId: string, file: Blob) {
-    const response = await authorizedBinary(`/api/core/files/${encodeURIComponent(fileId)}/content`, { method: "PUT", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
+    const session = captureAuthSession();
+
+    if (!fileId.trim() || !file || file.size <= 0) {
+      throw new Error("files_r2:invalid_upload");
+    }
+    const response = await authorizedBinary(`/api/core/files/${encodeURIComponent(fileId)}/content`, { method: "PUT", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file }, session);
     const payload = await response.json();
-    return mapMetadata(payload.data ?? payload);
+
+    session.assertCurrent();
+
+    const metadata = payload?.data ?? payload;
+
+    if (
+      !metadata ||
+      typeof metadata !== "object" ||
+      String(metadata.id || "") !== fileId ||
+      !String(metadata.storageKey || metadata.storage_key || "").trim()
+    ) {
+      throw new Error("files_r2:upload_unconfirmed");
+    }
+    return mapMetadata(metadata);
   },
   async download(fileId: string) {
-    const response = await authorizedBinary(`/api/core/files/${encodeURIComponent(fileId)}/content`, { method: "GET" });
-    return response.blob();
+    const session = captureAuthSession();
+    const response = await authorizedBinary(`/api/core/files/${encodeURIComponent(fileId)}/content`, { method: "GET" }, session);
+    const blob = await response.blob();
+
+    session.assertCurrent();
+
+    return blob;
   },
 };

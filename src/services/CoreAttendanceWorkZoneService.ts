@@ -1,6 +1,7 @@
-import { auth } from "./firebase";
+import { auth, getAuthSessionGeneration } from "./firebase";
+import { getAttendanceWorkerBaseUrl } from "./attendanceEndpoint";
 
-const DEFAULT_ATTENDANCE_WORKER_URL = "https://malikat-attendance.maedin.workers.dev";
+
 
 export type CoreAttendanceWorkZone = {
   id: string;
@@ -18,29 +19,71 @@ function cleanText(value: unknown) {
 }
 
 function workerBaseUrl() {
-  return cleanText((import.meta as any).env?.VITE_ATTENDANCE_WORKER_URL || DEFAULT_ATTENDANCE_WORKER_URL).replace(/\/+$/g, "");
+  return getAttendanceWorkerBaseUrl();
 }
 
 async function request<T>(pathname: string, init: RequestInit = {}): Promise<T> {
   const user = auth.currentUser;
-  if (!user) throw new Error("يجب تسجيل الدخول قبل استخدام إعدادات الحضور.");
+  const generation = getAuthSessionGeneration();
+
+  if (!user || user.isAnonymous) {
+    throw new Error("attendance_auth_required");
+  }
+
+  const assertSession = () => {
+    if (
+      auth.currentUser !== user ||
+      getAuthSessionGeneration() !== generation
+    ) {
+      throw new Error("attendance_auth_session_changed");
+    }
+  };
+
+  const url = `${workerBaseUrl()}${pathname}`;
+
+  assertSession();
+
   const token = await user.getIdToken();
-  const response = await fetch(`${workerBaseUrl()}${pathname}`, {
+
+  assertSession();
+
+  const headers = new Headers(init.headers);
+
+  headers.set("Accept", "application/json");
+  headers.set("Authorization", `Bearer ${token}`);
+
+  if (init.body) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const response = await fetch(url, {
     ...init,
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
-      ...(init.headers || {}),
-    },
+    headers,
     cache: "no-store",
+    redirect: "error",
   });
-  const payload = await response.json().catch(() => null) as any;
-  if (!response.ok || payload?.ok === false) {
-    const error = new Error(cleanText(payload?.message || payload?.detail) || `attendance_worker_${response.status}`) as Error & { status?: number };
+
+  assertSession();
+
+  const payload = await response.json().catch(() => null);
+
+  assertSession();
+
+  if (!response.ok || !payload ||
+      typeof payload !== "object" ||
+      Array.isArray(payload) ||
+      payload.ok === false) {
+
+    const error = new Error(
+      cleanText(payload?.message || payload?.detail) ||
+      `attendance_worker_${response.status}`
+    ) as Error & { status?: number };
+
     error.status = response.status;
+
     throw error;
   }
+
   return payload as T;
 }
 
@@ -85,7 +128,16 @@ export async function saveCoreAttendanceWorkZone(zone: CoreAttendanceWorkZone): 
       active: zone.active !== false,
     }),
   });
-  return normalizeZone(payload?.zone || zone);
+    if (
+    !payload?.zone ||
+    typeof payload.zone !== "object" ||
+    Array.isArray(payload.zone) ||
+    cleanText(payload.zone.id) !== id
+  ) {
+    throw new Error("attendance_work_zone_unconfirmed");
+  }
+
+  return normalizeZone(payload.zone);
 }
 
 export async function deleteCoreAttendanceWorkZone(id: string) {

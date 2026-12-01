@@ -1,3 +1,4 @@
+import { getAttendanceWorkerBaseUrl } from "./attendanceEndpoint";
 import { auth, getAuthSessionGeneration } from "./firebase";
 import { attendanceOperationRequest, type AttendanceOperationResult } from "./attendanceOperationClient";
 import {
@@ -12,8 +13,7 @@ import type {
   StaffAttendanceWithId,
 } from "./attendanceTypes";
 
-const DEFAULT_ATTENDANCE_WORKER_URL =
-  "https://malikat-attendance.maedin.workers.dev";
+
 
 const ATTENDANCE_DEVICE_ID_STORAGE_KEY =
   "malikat_attendance_device_id";
@@ -113,14 +113,7 @@ function attendanceDebug(...args: unknown[]) {
 }
 
 function getWorkerBaseUrl() {
-  const configured = cleanText(
-    (import.meta as any).env
-      ?.VITE_ATTENDANCE_WORKER_URL
-  );
-
-  return (
-    configured || DEFAULT_ATTENDANCE_WORKER_URL
-  ).replace(/\/+$/g, "");
+  return getAttendanceWorkerBaseUrl();
 }
 
 function buildWorkerUrl(
@@ -304,7 +297,7 @@ function assertAttendanceRequestSession(
   expectedUser: typeof auth.currentUser,
   expectedGeneration: number
 ) {
-  if (!expectedUser || auth.currentUser !== expectedUser || getAuthSessionGeneration() !== expectedGeneration) {
+  if (!expectedUser || expectedUser.isAnonymous || auth.currentUser !== expectedUser || getAuthSessionGeneration() !== expectedGeneration) {
     throw new Error("attendance_auth_session_changed");
   }
 }
@@ -317,12 +310,13 @@ async function requestAttendanceWorker<T>(
   const currentUser = auth.currentUser;
   const expectedGeneration = getAuthSessionGeneration();
 
-  if (!currentUser) {
+  if (!currentUser || currentUser.isAnonymous) {
     throw new Error(
       "يجب تسجيل الدخول قبل استخدام نظام الحضور."
     );
   }
 
+  const requestUrl = buildWorkerUrl(pathname, params);
   const requestBody = typeof init.body === "string" ? JSON.parse(init.body) : null;
   const mutation = pathname === "/attendance/admin-adjustment" && requestBody
     ? await attendanceOperationRequest(currentUser.uid,requestBody)
@@ -354,7 +348,7 @@ type WorkerPayload = T & {
 
     sent = true;
     const response = await fetch(
-      buildWorkerUrl(pathname, params),
+      requestUrl,
       {
         ...init,
         headers: {
@@ -366,6 +360,7 @@ type WorkerPayload = T & {
           ...(init.headers || {}),
         },
         cache: "no-store",
+        redirect: "error",
       }
     );
 
@@ -505,6 +500,12 @@ export async function submitAttendanceToWorker(input: {
   type: AttendanceWorkerType;
   location?: AttendanceLocation;
 }) {
+  const expectedUser = auth.currentUser;
+  const expectedGeneration = getAuthSessionGeneration();
+
+  assertAttendanceRequestSession(expectedUser, expectedGeneration);
+
+  getAttendanceWorkerBaseUrl();
   const requestId = createRequestId();
 
   const location = normalizeLocation(
@@ -520,6 +521,8 @@ export async function submitAttendanceToWorker(input: {
         freshCacheMaxAgeMs: 8000,
       }))
   );
+
+  assertAttendanceRequestSession(expectedUser, expectedGeneration);
 
   return requestAttendanceWorker<AttendanceWorkerResponse>(
     "/attendance/record",

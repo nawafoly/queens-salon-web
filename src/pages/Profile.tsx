@@ -1,3 +1,4 @@
+import { captureAuthSession } from "../services/authSessionGuard";
 // src/pages/Profile.tsx
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -682,17 +683,21 @@ const Profile: React.FC = () => {
         (effectiveUid.replace(/\D/g, "") || userData.phone || "unknown")
           .replace(/\D/g, "") || "unknown";
 
+      const avatarSession = captureAuthSession(effectiveUid);
       const uploaded = await uploadFileToR2({
         file,
         keyPrefix: "misc",
         ownerId: ownerId,
       });
+      avatarSession.assertCurrent();
       const publicUrl = uploaded.storageUrl;
 
       // 5) Core D1 هو مصدر الحقيقة للصورة؛ R2 يحفظ الملف فقط.
+      avatarSession.assertCurrent();
       const canonical = await ClientPortalService.patchProfile({
         avatarUrl: publicUrl,
       });
+      avatarSession.assertCurrent();
       const canonicalAvatar =
         resolveStableAvatarUrl(canonical.avatarUrl) || publicUrl;
 

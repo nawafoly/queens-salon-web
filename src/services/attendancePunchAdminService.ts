@@ -1,18 +1,15 @@
+import { getAttendanceWorkerBaseUrl } from "./attendanceEndpoint";
 import { auth, getAuthSessionGeneration } from "./firebase";
 import { attendanceOperationRequest, type AttendanceOperationResult } from "./attendanceOperationClient";
 
-const DEFAULT_ATTENDANCE_WORKER_URL =
-  "https://malikat-attendance.maedin.workers.dev";
+
 
 function cleanText(value: unknown) {
   return String(value ?? "").trim();
 }
 
 function getWorkerBaseUrl() {
-  const configured = cleanText(
-    (import.meta as any).env?.VITE_ATTENDANCE_WORKER_URL
-  );
-  return (configured || DEFAULT_ATTENDANCE_WORKER_URL).replace(/\/+$/g, "");
+  return getAttendanceWorkerBaseUrl();
 }
 
 type SelectiveClearResponse = AttendanceOperationResult & {
@@ -27,9 +24,10 @@ type SelectiveClearResponse = AttendanceOperationResult & {
 async function postSelectiveClear(body: Record<string, unknown>) {
   const currentUser = auth.currentUser;
   const expectedGeneration = getAuthSessionGeneration();
-  if (!currentUser) {
+  if (!currentUser || currentUser.isAnonymous) {
     throw new Error("يجب تسجيل الدخول قبل تعديل سجل الحضور.");
   }
+  const requestUrl = getWorkerBaseUrl() + "/attendance/admin-adjustment";
   const mutation = await attendanceOperationRequest(currentUser.uid,body);
 
   const assertCurrentSession = () => {
@@ -42,7 +40,7 @@ async function postSelectiveClear(body: Record<string, unknown>) {
     const idToken = await currentUser.getIdToken(forceRefreshToken);
     assertCurrentSession();
     const response = await fetch(
-      `${getWorkerBaseUrl()}/attendance/admin-adjustment`,
+      requestUrl,
       {
         method: "POST",
         headers: {
@@ -51,6 +49,7 @@ async function postSelectiveClear(body: Record<string, unknown>) {
           "Content-Type": "application/json",
         },
         cache: "no-store",
+        redirect: "error",
         body: JSON.stringify(mutation.body),
       }
     );

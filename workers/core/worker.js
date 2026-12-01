@@ -1,3 +1,4 @@
+import { handleMediaRequest, isMediaRequest } from "./media-http.js";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import coreWorker from "./index.js";
 import { resolvePartnerOperationalDays } from "./repositories/partner-operational-days.js";
@@ -16,6 +17,9 @@ export class PartnerSchedulingEntrypoint extends WorkerEntrypoint {
 
 export default {
   async fetch(request, env, executionCtx) {
+    if (isMediaRequest(request)) {
+      return handleMediaRequest(request, env);
+    }
     if (isDayAuditRequest(request)) {
       return handleDayAuditRequest(request, env);
     }

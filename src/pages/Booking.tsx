@@ -202,7 +202,8 @@ import {
 } from "../helpers/seasonPricing";
 import { CoreSettingsService } from "../services/CoreSettingsService";
 import { ClientPortalService } from "../services/ClientPortalService";
-import { uploadFileToR2 } from "../services/r2Upload";
+import { uploadCoreMedia, getPublicMediaUrl } from "../services/CoreMediaService";
+import { captureAuthSession } from "../services/authSessionGuard";
 
 import { PackageOperationsService } from "../services/PackageOperationsService";
 
@@ -2084,16 +2085,24 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
         throw new Error("غير مصرح لك بتحديث دليل أطوال الشعر.");
       }
 
-      const uploaded = await uploadFileToR2({
+      const mediaSession = captureAuthSession(currentUser.uid);
+      const mediaReceipt = await uploadCoreMedia(
+        "booking-hair-guide",
         file,
-        keyPrefix: `salons/${SALON_ID}/booking`,
-        ownerId: currentUser.uid,
-      });
+        mediaSession
+      );
+      mediaSession.assertCurrent();
+      const uploaded = {
+        storageKey: mediaReceipt.storageKey,
+        storageUrl: getPublicMediaUrl(mediaReceipt.fileName),
+      };
       const url = String(uploaded.storageUrl || "").trim();
       if (!url) throw new Error("لم يرجع رابط الصورة بعد الرفع.");
 
       const currentSetting =
         await CoreSettingsService.get<Record<string, unknown>>("booking");
+      mediaSession.assertCurrent();
+      mediaSession.assertCurrent();
       await CoreSettingsService.save(
         "booking",
         {
@@ -2102,6 +2111,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
         },
         "public"
       );
+      mediaSession.assertCurrent();
 
       setHairGuideUrl(url);
 

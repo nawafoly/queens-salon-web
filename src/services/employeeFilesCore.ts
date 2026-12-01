@@ -1,3 +1,4 @@
+import { captureAuthSession } from "./authSessionGuard";
 import { CoreFilesService } from "./CoreFilesService";
 import type { CoreFileMetadata } from "../types/hrCoreApi";
 
@@ -109,6 +110,8 @@ export async function createCoreEmployeeFile(input: {
     ? requestedStatus
     : "active";
 
+  const session = captureAuthSession();
+
   const metadata = await CoreFilesService.createMetadata({
     employeeId,
     category: direction === "inbound"
@@ -125,19 +128,31 @@ export async function createCoreEmployeeFile(input: {
   });
 
   try {
+    session.assertCurrent();
+
     const uploaded = await CoreFilesService.upload(metadata.id, input.file);
+
+    session.assertCurrent();
     const replacementId = cleanText(input.replacesFileId);
     if (replacementId) {
+      session.assertCurrent();
       await CoreFilesService.updateMetadata(replacementId, {
         status: "replaced",
         replacedByFileId: uploaded.id,
       });
     }
+    session.assertCurrent();
+
     return mapCoreEmployeeFile(uploaded);
   } catch (error) {
     // Keep failed metadata out of the active internal-file view without hiding
     // the failed write from Core auditability.
-    await CoreFilesService.updateMetadata(metadata.id, { status: "archived" }).catch(() => {});
+    if (session.isCurrent()) {
+      await CoreFilesService.updateMetadata(
+        metadata.id,
+        { status: "archived" }
+      ).catch(() => {});
+    }
     throw error;
   }
 }
@@ -155,7 +170,11 @@ export async function updateCoreEmployeeFileStatus(fileId: string, status: "acti
 }
 
 async function consumeFileBlob(fileId: string, fileName: string, download: boolean) {
+  const session = captureAuthSession();
+
   const blob = await CoreFilesService.download(fileId);
+
+  session.assertCurrent();
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;

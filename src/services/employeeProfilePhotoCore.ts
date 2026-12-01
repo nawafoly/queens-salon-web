@@ -1,3 +1,4 @@
+import { captureAuthSession } from "./authSessionGuard";
 import { CoreFilesService } from "./CoreFilesService";
 
 export const EMPLOYEE_PROFILE_AVATAR_CATEGORY = "employee_profile_avatar";
@@ -69,6 +70,8 @@ export async function uploadCoreEmployeeProfilePhoto(input: {
 
   const replacesFileId = cleanText(input.replacesFileId);
 
+  const session = captureAuthSession();
+
   const metadata = await CoreFilesService.createMetadata({
     employeeId,
     category: EMPLOYEE_PROFILE_AVATAR_CATEGORY,
@@ -81,12 +84,18 @@ export async function uploadCoreEmployeeProfilePhoto(input: {
   });
 
   try {
+    session.assertCurrent();
+
     const uploaded = await CoreFilesService.upload(metadata.id, input.file);
+
+    session.assertCurrent();
     return mapPhoto(uploaded);
   } catch (error) {
-    await CoreFilesService.updateMetadata(metadata.id, {
-      status: "archived",
-    }).catch(() => {});
+    if (session.isCurrent()) {
+      await CoreFilesService.updateMetadata(metadata.id, {
+        status: "archived",
+      }).catch(() => {});
+    }
     throw error;
   }
 }

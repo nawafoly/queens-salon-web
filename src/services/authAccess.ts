@@ -1,5 +1,6 @@
 import { CoreAccountService } from "./CoreAccountService";
 import { CoreApiError } from "./coreApiClient";
+import { auth, getAuthSessionGeneration } from "./firebase";
 import type { UiRole } from "./userProfile";
 import { PERMISSION_SCHEMA_VERSION } from "../helpers/permissions";
 
@@ -99,8 +100,18 @@ export async function readVerifiedUserAccess(uid: string): Promise<VerifiedUserA
     };
   }
 
+  const expectedUser = auth.currentUser;
+  const expectedGeneration = getAuthSessionGeneration();
+  const assertSession = () => {
+    if (!expectedUser || expectedUser.isAnonymous || expectedUser.uid !== normalizedUid ||
+        auth.currentUser !== expectedUser || getAuthSessionGeneration() !== expectedGeneration) {
+      throw new CoreApiError(401, "core_auth:session_changed", "Authentication session is no longer current.");
+    }
+  };
+  assertSession();
   try {
     const me = await CoreAccountService.me();
+    assertSession();
     const account = me.user;
     if (cleanText(account.firebaseUid || account.uid) !== normalizedUid) {
       return {
@@ -134,6 +145,8 @@ export async function readVerifiedUserAccess(uid: string): Promise<VerifiedUserA
       profile,
     };
   } catch (error) {
+    assertSession();
+    if (error instanceof CoreApiError && error.code === "core_auth:session_changed") throw error;
     if (error instanceof CoreApiError) {
       return {
         exists: false,
