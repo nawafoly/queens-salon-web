@@ -1,3 +1,4 @@
+import { captureAuthSession } from "./authSessionGuard";
 // CORE D1 ONLY for profile read/write — do not add Firestore fallback.
 // Firebase Auth remains for identity tokens only.
 import type { User } from "firebase/auth";
@@ -204,13 +205,21 @@ function mapFromAuthMe(
  */
 export async function createOrLoadUserProfile(user: User): Promise<UserProfile> {
   const uid = user.uid;
+  const profileSession = captureAuthSession(uid);
+
+  if (profileSession.user !== user) {
+    throw new Error("profile_session_identity_mismatch");
+  }
+
   const authEmail = safeStr(user.email).trim();
   const authDisplayName = safeStr(user.displayName).trim();
 
   let me: CoreAuthMe | null = null;
   try {
     me = await CoreAccountService.me();
+    profileSession.assertCurrent();
   } catch (error) {
+    profileSession.assertCurrent();
     const missing =
       error instanceof CoreApiError &&
       (error.status === 403 ||
@@ -224,17 +233,21 @@ export async function createOrLoadUserProfile(user: User): Promise<UserProfile> 
       );
     }
 
+    profileSession.assertCurrent();
     await ensureClientAccount({
       name: authDisplayName,
       email: authEmail,
     });
+    profileSession.assertCurrent();
     me = await CoreAccountService.me();
+    profileSession.assertCurrent();
   }
 
   const role = normalizeRole(me.user?.primaryRole || me.user?.role || "client");
   let client: ClientMeRow | null = null;
   if (role === "client" || role === "guest" || role === "pending") {
     client = await loadClientMe();
+    profileSession.assertCurrent();
     if (!client && role === "client") {
       await ensureClientAccount({
         name: authDisplayName || safeStr(me.user?.displayName),
@@ -242,9 +255,11 @@ export async function createOrLoadUserProfile(user: User): Promise<UserProfile> 
         phone: safeStr(me.user?.phone),
       });
       client = await loadClientMe();
+    profileSession.assertCurrent();
     }
   }
 
+  profileSession.assertCurrent();
   const profile = mapFromAuthMe(me, client, user);
   writeLocalCache(profile);
   return profile;
@@ -255,6 +270,7 @@ export async function createOrLoadUserProfile(user: User): Promise<UserProfile> 
  * role/active/createdAt cannot be changed here.
  */
 export async function updateUserProfile(uid: string, updates: Partial<UserProfile>) {
+  const profileSession = captureAuthSession(uid);
   const cleaned: Record<string, unknown> = {};
   Object.entries(updates).forEach(([k, v]) => {
     if (v === undefined || v === null) return;
@@ -284,7 +300,9 @@ export async function updateUserProfile(uid: string, updates: Partial<UserProfil
   if (typeof cleaned.avatarUrl === "string") body.avatarUrl = cleaned.avatarUrl;
 
   const before = await loadClientMe();
+  profileSession.assertCurrent();
   await coreApiRequest("/api/core/client/me", { method: "PATCH", body });
+  profileSession.assertCurrent();
 
   try {
     await writeAuditLog({
@@ -304,8 +322,20 @@ export async function updateUserProfile(uid: string, updates: Partial<UserProfil
     // ignore
   }
 
+  profileSession.assertCurrent();
+
   try {
-    const current = JSON.parse(localStorage.getItem("user_profile_v1") || "null");
+    const cached = JSON.parse(
+      localStorage.getItem("user_profile_v1") || "null"
+    );
+
+    const current =
+      cached &&
+      typeof cached === "object" &&
+      !Array.isArray(cached) &&
+      String(cached.uid || "").trim() === uid
+        ? cached
+        : null;
     // Mirror only the fields Core actually accepted. Never let caller-supplied
     // system-owned fields leak into the presentation cache.
     const merged = { ...(current || {}), ...body, uid };

@@ -1,4 +1,5 @@
 import { AppError } from "../errors.js";
+import { ADMIN_ROLES } from "../d1.js";
 import { requirePermission } from "./accounts.js";
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -71,11 +72,9 @@ export function authorizeMediaPurpose(ctx, purpose) {
       };
 
     case "booking-hair-guide":
-      if (!["owner", "admin"].includes(ctx.role)) {
+      if (!ADMIN_ROLES.has(ctx.role)) {
         fail(403, "media_upload:admin_role_required");
       }
-
-      requirePermission(ctx, "settings.booking.manage");
 
       return {
         prefix: `managed-media/v1/${salon}/booking-hair-guide`,

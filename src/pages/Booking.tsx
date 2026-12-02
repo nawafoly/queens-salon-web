@@ -1,3 +1,4 @@
+import { CoreAccountService } from "../services/CoreAccountService";
 import {
   getOrCreateActiveBookingIntent,
   getBookingChildCreationIdentity,
@@ -1447,90 +1448,138 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   useEffect(() => {
     let cancelled = false;
 
+    const auth = getAuth();
+    let previousUser = auth.currentUser;
+    let requestRevision = 0;
+
+    function clearBookingIdentity() {
+      setFormData(prev => ({
+        ...prev,
+        name: "",
+        phone: "",
+        note: "",
+        items: [],
+      }));
+
+      setSessionPackageOptions([]);
+      setAppliedCoupons([]);
+      setCouponCode("");
+    }
+
+    function fillOwnedProfile(
+      session: ReturnType<typeof captureAuthSession>,
+      raw: { name?: unknown; phone?: unknown }
+    ) {
+      if (cancelled || !session.isCurrent()) return;
+
+      const name = String(raw.name || "").trim();
+      const phone = phone10Digits(String(raw.phone || ""));
+
+      setFormData(prev => {
+        if (!session.isCurrent()) return prev;
+
+        return {
+          ...prev,
+          name:
+            (!String(prev.name || "").trim() ||
+              isPlaceholderClientName(String(prev.name || "").trim())) && name
+              ? name
+              : prev.name,
+          phone:
+            !/^05\d{8}$/.test(phone10Digits(String(prev.phone || "").trim())) && phone
+              ? phone
+              : prev.phone,
+        };
+      });
+    }
+
     function fillFromSignedInCache() {
-      const currentUser = getAuth().currentUser;
-      if (!currentUser || (currentUser as any).isAnonymous) return;
-
       try {
-        const cached = JSON.parse(localStorage.getItem("user_profile_v1") || "null");
-        const name = String(cached?.name || localStorage.getItem("userName") || "").trim();
-        const phone = phone10Digits(cached?.phone || localStorage.getItem("userPhone") || "");
+        const session = captureAuthSession();
 
-        if (!cancelled) {
-          setFormData((prev) => ({
-            ...prev,
-            name:
-              (!String(prev.name || "").trim() || isPlaceholderClientName(String(prev.name || "").trim())) && name
-                ? name
-                : prev.name,
-            phone:
-              !/^05\d{8}$/.test(phone10Digits(String(prev.phone || "").trim())) && phone
-                ? phone
-                : prev.phone,
-          }));
+        const cached = JSON.parse(
+          localStorage.getItem("user_profile_v1") || "null"
+        );
+
+        if (
+          !cached ||
+          typeof cached !== "object" ||
+          Array.isArray(cached) ||
+          String(cached.uid || "").trim() !== session.uid
+        ) {
+          return;
         }
+
+        fillOwnedProfile(session, cached);
       } catch {
-        // ignore
+        // Ignore unavailable or invalid cache.
       }
     }
 
-    const auth = getAuth();
     const initialUser = auth.currentUser;
-    if (initialUser && !(initialUser as any).isAnonymous) {
+
+    if (initialUser && !initialUser.isAnonymous) {
       setSignedUid(initialUser.uid);
       fillFromSignedInCache();
     }
-    const unsub = onAuthStateChanged(auth, async (u) => {
-      if (!u || (u as any).isAnonymous) {
+
+    const unsub = onAuthStateChanged(auth, async u => {
+      const revision = ++requestRevision;
+
+      if (cancelled || auth.currentUser !== u) return;
+
+      const identityChanged = previousUser !== u;
+      previousUser = u;
+
+      if (identityChanged) {
+        clearBookingIdentity();
+      }
+
+      if (!u || u.isAnonymous) {
         setSignedUid(null);
+        setSessionPackageOptions([]);
         return;
       }
 
       setSignedUid(u.uid);
 
       try {
+        const session = captureAuthSession(u.uid);
+
+        fillFromSignedInCache();
+
         const snapshot = await ClientPortalService.snapshot();
-        const p = {
-          uid: u.uid,
-          name: snapshot.profile.name,
-          phone: snapshot.profile.phoneNormalized,
-          email: snapshot.profile.email,
-          role: "client",
-        };
 
-        const name = String(p.name || "").trim();
-        const phone = phone10Digits(p.phone || "");
-
-        if (!cancelled) {
-          setFormData((prev) => ({
-            ...prev,
-            name:
-              (!String(prev.name || "").trim() || isPlaceholderClientName(String(prev.name || "").trim())) && name
-                ? name
-                : prev.name,
-            phone:
-              !/^05\d{8}$/.test(phone10Digits(String(prev.phone || "").trim())) && phone
-                ? phone
-                : prev.phone,
-          }));
+        if (
+          cancelled ||
+          revision !== requestRevision ||
+          !session.isCurrent()
+        ) {
+          return;
         }
 
-        // خزّن محلياً
-        localStorage.setItem("user_profile_v1", JSON.stringify(p));
-        if (name) localStorage.setItem("userName", name);
-        if (phone) localStorage.setItem("userPhone", phone);
+        fillOwnedProfile(session, {
+          name: snapshot.profile.name,
+          phone: snapshot.profile.phoneNormalized,
+        });
       } catch {
-        fillFromSignedInCache();
+        if (
+          !cancelled &&
+          revision === requestRevision &&
+          auth.currentUser === u
+        ) {
+          fillFromSignedInCache();
+        }
       }
     });
 
-    // 3) لو عدّل بياناته من Profile
     const onChanged = () => fillFromSignedInCache();
-    window.addEventListener("authChanged", onChanged);
 
+    window.addEventListener("authChanged", onChanged);
 
     return () => {
       cancelled = true;
+      requestRevision++;
       unsub();
       window.removeEventListener("authChanged", onChanged);
     };
@@ -1541,6 +1590,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
       setSessionPackageOptions([]);
       return;
     }
+    setSessionPackageOptions([]);
     void loadSessionPackagesFromCore();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signedUid]);
@@ -2037,43 +2087,78 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   // =========================
   useEffect(() => {
     let cancelled = false;
+    let revision = 0;
 
-    const readLocalRole = () => {
+    const auth = getAuth();
+
+    async function updateOwnerState() {
+      const requestRevision = ++revision;
+
+      setIsOwner(false);
+
+      const user = auth.currentUser;
+
+      if (!user || user.isAnonymous) return;
+
       try {
-        const authUser = JSON.parse(localStorage.getItem("auth_user") || "null");
-        return String(
-          authUser?.role ||
-            localStorage.getItem("userRole") ||
-            ""
-        )
-          .trim()
-          .toLowerCase();
-      } catch {
-        return String(localStorage.getItem("userRole") || "")
-          .trim()
-          .toLowerCase();
-      }
-    };
+        const session = captureAuthSession(user.uid);
 
-    const updateOwnerState = () => {
-      const user = getAuth().currentUser;
-      const role = readLocalRole();
-      if (!cancelled) {
+        const account = await CoreAccountService.me();
+
+        if (
+          cancelled ||
+          requestRevision !== revision ||
+          !session.isCurrent()
+        ) {
+          return;
+        }
+
+        const role = String(
+          account.user?.primaryRole ||
+          account.user?.role ||
+          ""
+        ).trim().toLowerCase();
+
+        const accountUid = String(
+          account.user?.uid || ""
+        ).trim();
+
         setIsOwner(
-          Boolean(user && !(user as any).isAnonymous) &&
-            (role === "owner" || role === "admin")
+          accountUid === session.uid &&
+          account.user?.status === "active" &&
+          (role === "owner" || role === "admin")
         );
+      } catch {
+        if (
+          !cancelled &&
+          requestRevision === revision
+        ) {
+          setIsOwner(false);
+        }
       }
-    };
+    }
 
-    const unsubAuth = onAuthStateChanged(getAuth(), updateOwnerState);
-    window.addEventListener("authChanged", updateOwnerState);
-    updateOwnerState();
+    const unsubAuth = onAuthStateChanged(
+      auth,
+      updateOwnerState
+    );
+
+    window.addEventListener(
+      "authChanged",
+      updateOwnerState
+    );
+
+    void updateOwnerState();
 
     return () => {
       cancelled = true;
+      revision++;
       unsubAuth();
-      window.removeEventListener("authChanged", updateOwnerState);
+
+      window.removeEventListener(
+        "authChanged",
+        updateOwnerState
+      );
     };
   }, []);
 
@@ -2101,7 +2186,6 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
 
       const currentSetting =
         await CoreSettingsService.get<Record<string, unknown>>("booking");
-      mediaSession.assertCurrent();
       mediaSession.assertCurrent();
       await CoreSettingsService.save(
         "booking",
@@ -2134,13 +2218,16 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   }
 
   const loadSessionPackagesFromCore = async () => {
+    let packageSession: ReturnType<typeof captureAuthSession> | null = null;
     try {
       const currentUser = getAuth().currentUser;
       if (!currentUser || (currentUser as any).isAnonymous) {
         setSessionPackageOptions([]);
         return;
       }
+      packageSession = captureAuthSession(currentUser.uid);
       const wallet = await PackageOperationsService.myWallet();
+      packageSession.assertCurrent();
       const now = Date.now();
       const rows: SessionPackageOption[] = (wallet.packages || [])
         .map((x: any) => ({
@@ -2164,8 +2251,10 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
           return x.title && x.allowedServiceIds.length > 0 && source?.status === "active" && x.remainingSessions > 0 && (!Number.isFinite(expiry) || !expiry || expiry >= now);
         });
 
+      packageSession.assertCurrent();
       setSessionPackageOptions(rows);
     } catch (e) {
+      if (packageSession && !packageSession.isCurrent()) return;
       console.error("loadSessionPackagesFromCore error:", e);
       setSessionPackageOptions([]);
     }
@@ -7746,117 +7835,13 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   // Restore draft (optional)
   // =========================
   useEffect(() => {
-    const incoming = new URLSearchParams(location.search || "");
-    const hasIncomingPrefill =
-      !!String(incoming.get("pick") || "").trim() ||
-      String(incoming.get("scope") || "").trim() === "offers_packages" ||
-      String(incoming.get("autoAdd") || "").trim() === "1" ||
-      !!String(incoming.get("coupon") || "").trim();
-    if (hasIncomingPrefill) return;
-
-    const draft = localStorage.getItem("bookingDraft");
-    if (!draft) return;
-
     try {
-      const parsed = JSON.parse(draft);
-
-      const items: CartItem[] = Array.isArray(parsed?.items) ? parsed.items : [];
-      setFormData((prev) => ({
-        ...prev,
-        ...parsed,
-        phone: String(parsed?.phone || "").replace(/\D/g, "").slice(0, 10),
-        items: items.map((it) => {
-          const serviceId = String(it?.serviceId || "").trim();
-          const sv = getServiceById(serviceId);
-
-          const sectionId =
-            String((it as any)?.serviceSectionId || "").trim() ||
-            String(sv?.sectionId || "").trim();
-          const sectionTitle =
-            String((it as any)?.serviceSectionTitle || "").trim() ||
-            String(sv?.sectionTitle || "").trim();
-
-          const toolsEligible = isManiPediSectionByInfo(sectionId, sectionTitle);
-          const toolsSource = toolsEligible
-            ? (String((it as any)?.toolsSource || "").trim() === "salon" ? "salon" : "client")
-            : undefined;
-
-          const fromSessionPackage = isSessionPackageCartItem(it);
-          const fromServicePackage = isServicePackageCartItem(it);
-          const serviceBasePrice = fromSessionPackage
-            ? 0
-            : fromServicePackage
-              ? resolveStoredCartItemServiceBasePrice(it)
-              : Math.max(
-                0,
-                Number((it as any)?.basePrice ?? 0) - Math.max(0, Number((it as any)?.toolsFeeApplied || 0))
-              );
-          const priced = buildItemPriceWithTools(serviceBasePrice, toolsSource, toolsEligible);
-
-          return {
-            ...it,
-            id: String(it?.id || makeLocalId()),
-            durationMin: Number(it?.durationMin || DEFAULT_SERVICE_DURATION_MIN),
-            serviceId,
-            serviceName: String(it?.serviceName || "").trim(),
-            packageId:
-              String((it as any)?.packageId || "").trim() ||
-              (sv?.kind === "package" ? String(sv.packageId || "").trim() : undefined),
-            packageSnapshot:
-              (it as any)?.packageSnapshot ||
-              (sv?.kind === "package" && sv.packageId
-                ? {
-                  packageId: String(sv.packageId || "").trim(),
-                  packageName: sv.name,
-                  finalPriceAtBooking: resolveFlatServicePackageFinalPrice(sv),
-                  baseTotalPriceAtBooking: resolveFlatServicePackageBaseTotalPrice(sv),
-                  totalDurationMinAtBooking: Number(sv.durationMin || DEFAULT_SERVICE_DURATION_MIN),
-                  serviceIds: Array.isArray(sv.packageServiceIds) ? sv.packageServiceIds : [],
-                  services: Array.isArray(sv.packageServices) ? sv.packageServices : [],
-                  kind: "service_package" as const,
-                }
-                : undefined),
-            employeeId: String(it?.employeeId || "").trim(),
-            employeeUid: String(it?.employeeUid || "").trim(),
-            employeeName: String(it?.employeeName || "").trim(),
-            fromSessionPackage: !!(it as any)?.fromSessionPackage,
-            sessionPackageId: String((it as any)?.sessionPackageId || "").trim() || undefined,
-            sessionPackageName: String((it as any)?.sessionPackageName || "").trim() || undefined,
-            consumeOneSession: !!(it as any)?.consumeOneSession,
-            date: String(it?.date || "").trim(),
-            time: String(it?.time || "").trim(),
-            serviceSectionId: sectionId,
-            serviceSectionTitle: sectionTitle || undefined,
-            serviceCategoryId: String((it as any)?.serviceCategoryId || "").trim() || undefined,
-            serviceCategoryName: String((it as any)?.serviceCategoryName || "").trim() || undefined,
-            toolsSource,
-            serviceBasePrice: priced.serviceBasePrice,
-            toolsFeeApplied: priced.toolsFeeApplied,
-            basePrice: priced.basePrice,
-            priceText: fromSessionPackage
-              ? resolveCartItemPriceText({ ...(it as any), ...priced, priceText: priced.priceText })
-              : priced.priceText,
-          };
-        }),
-      }));
-
-      const firstServiceId = String(items[0]?.serviceId || "").trim();
-      if (firstServiceId) {
-        const sv = getServiceById(firstServiceId);
-        if (sv?.sectionId) setSelectedSectionId(sv.sectionId);
-
-        if (catalogMode === "core") {
-          if (sv?.categoryId) setSelectedCategory(String(sv.categoryId));
-          else setSelectedCategory("");
-        } else {
-          if (sv?.category) setSelectedCategory(String(sv.category));
-        }
-      }
+      // Legacy drafts have no verified account ownership.
+      localStorage.removeItem("bookingDraft");
     } catch {
-      // ignore
+      // Storage may be unavailable.
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.search]);
+  }, []);
 
   const isSignedClient = !!signedUid;
   const bookingDateSafe = String(bookingDate || "").trim() || todayISO();

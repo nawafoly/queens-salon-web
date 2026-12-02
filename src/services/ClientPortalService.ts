@@ -1,3 +1,4 @@
+import { captureAuthSession } from "./authSessionGuard";
 import { coreApiRequest } from "./coreApiClient";
 
 export type ClientPortalBookingItem = {
@@ -155,6 +156,26 @@ export type ClientPortalSnapshot = {
 const CLIENT_PORTAL_SNAPSHOT_TTL_MS = 90_000;
 let cachedPortalSnapshot: { value: ClientPortalSnapshot; fetchedAt: number } | null = null;
 let portalSnapshotRequest: Promise<ClientPortalSnapshot> | null = null;
+let portalCacheSession: ReturnType<typeof captureAuthSession> | null = null;
+let portalCacheRevision = 0;
+
+function preparePortalSession() {
+  const session = captureAuthSession();
+
+  if (
+    !portalCacheSession ||
+    !portalCacheSession.isCurrent() ||
+    portalCacheSession.user !== session.user ||
+    portalCacheSession.generation !== session.generation
+  ) {
+    cachedPortalSnapshot = null;
+    portalSnapshotRequest = null;
+    portalCacheRevision++;
+    portalCacheSession = session;
+  }
+
+  return session;
+}
 
 function text(value: unknown): string {
   return String(value ?? "").trim();
@@ -369,22 +390,35 @@ function canUseCachedPortalSnapshot() {
 
 export const ClientPortalService = {
   async snapshot(): Promise<ClientPortalSnapshot> {
+    const session = preparePortalSession();
+    const revision = portalCacheRevision;
     if (canUseCachedPortalSnapshot() && cachedPortalSnapshot) {
       return cachedPortalSnapshot.value;
     }
     if (portalSnapshotRequest) return portalSnapshotRequest;
 
-    portalSnapshotRequest = coreApiRequest<Record<string, unknown>>("/api/core/client/portal")
+    const request = coreApiRequest<Record<string, unknown>>("/api/core/client/portal")
       .then((raw) => mapSnapshot(raw))
       .then((snapshot) => {
-        cachedPortalSnapshot = { value: snapshot, fetchedAt: Date.now() };
+        session.assertCurrent();
+
+        if (revision === portalCacheRevision) {
+          cachedPortalSnapshot = {
+            value: snapshot,
+            fetchedAt: Date.now(),
+          };
+        }
+
         return snapshot;
       })
       .finally(() => {
-        portalSnapshotRequest = null;
+        if (portalSnapshotRequest === request) {
+          portalSnapshotRequest = null;
+        }
       });
 
-    return portalSnapshotRequest;
+    portalSnapshotRequest = request;
+    return request;
   },
 
   async patchProfile(input: {
@@ -395,10 +429,12 @@ export const ClientPortalService = {
     birthdate?: string;
     avatarUrl?: string;
   }): Promise<ClientPortalProfile> {
+    const session = preparePortalSession();
     const raw = await coreApiRequest<Record<string, unknown>>("/api/core/client/me", {
       method: "PATCH",
       body: input,
     });
+    session.assertCurrent();
     const profile = mapProfile(raw);
     if (cachedPortalSnapshot) {
       cachedPortalSnapshot = {
@@ -413,6 +449,7 @@ export const ClientPortalService = {
     preferredStaffId?: string | null;
     marketingConsent?: boolean;
   }): Promise<ClientPortalPreferences> {
+    const session = preparePortalSession();
     const raw = await coreApiRequest<Record<string, unknown>>(
       "/api/core/client/preferences",
       {
@@ -420,6 +457,7 @@ export const ClientPortalService = {
         body: input,
       }
     );
+    session.assertCurrent();
     const preferences = mapPreferences(raw);
     if (cachedPortalSnapshot) {
       cachedPortalSnapshot = {
@@ -432,5 +470,7 @@ export const ClientPortalService = {
 
   invalidateSnapshot() {
     cachedPortalSnapshot = null;
+    portalSnapshotRequest = null;
+    portalCacheRevision++;
   },
 };

@@ -1,3 +1,4 @@
+import { auth, getAuthSessionGeneration } from "./firebase";
 // CORE D1 ONLY — do not add Firestore fallback.
 import { coreApiRequest } from "./coreApiClient";
 
@@ -20,6 +21,47 @@ type CachedSetting = {
 
 const settingCache = new Map<string, CachedSetting>();
 const settingRequests = new Map<string, Promise<CoreSetting<unknown> | null>>();
+
+let cacheUser = auth.currentUser;
+let cacheGeneration = getAuthSessionGeneration();
+let settingsCacheRevision = 0;
+
+function captureSettingsContext() {
+  const user = auth.currentUser;
+  const generation = getAuthSessionGeneration();
+
+  if (
+    cacheUser !== user ||
+    cacheGeneration !== generation
+  ) {
+    settingCache.clear();
+    settingRequests.clear();
+
+    settingsCacheRevision++;
+    cacheUser = user;
+    cacheGeneration = generation;
+  }
+
+  const revision = settingsCacheRevision;
+
+  function assertCurrent() {
+    if (
+      auth.currentUser !== user ||
+      getAuthSessionGeneration() !== generation
+    ) {
+      throw new Error("settings_session_changed");
+    }
+  }
+
+  return {
+    assertCurrent,
+
+    canCache() {
+      assertCurrent();
+      return revision === settingsCacheRevision;
+    },
+  };
+}
 
 function cacheCanServeStale() {
   const pageIsInactive =
@@ -46,9 +88,18 @@ function cacheSetting<T>(key: string, value: CoreSetting<T> | null) {
 
 export const CoreSettingsService = {
   list(prefix?: string) {
-    return coreApiRequest<CoreSetting[]>("/api/core/settings", { query: { prefix } });
+    const context = captureSettingsContext();
+
+    return coreApiRequest<CoreSetting[]>(
+      "/api/core/settings",
+      { query: { prefix } }
+    ).then(value => {
+      context.assertCurrent();
+      return value;
+    });
   },
   get<T>(key: string): Promise<CoreSetting<T> | null> {
+    const context = captureSettingsContext();
     const normalizedKey = String(key || "").trim();
     const cached = readCachedSetting<T>(normalizedKey);
     if (cached !== undefined) return Promise.resolve(cached);
@@ -60,11 +111,18 @@ export const CoreSettingsService = {
       `/api/core/settings/${encodeURIComponent(normalizedKey)}`
     )
       .then((value) => {
-        cacheSetting(normalizedKey, value);
+        context.assertCurrent();
+
+        if (context.canCache()) {
+          cacheSetting(normalizedKey, value);
+        }
+
         return value;
       })
       .finally(() => {
-        settingRequests.delete(normalizedKey);
+        if (settingRequests.get(normalizedKey) === request) {
+          settingRequests.delete(normalizedKey);
+        }
       });
 
     settingRequests.set(
@@ -74,21 +132,34 @@ export const CoreSettingsService = {
     return request;
   },
   save<T>(key: string, value: T, visibility: "public" | "private" = "private") {
+    const context = captureSettingsContext();
     const normalizedKey = String(key || "").trim();
     return coreApiRequest<CoreSetting<T>>(
       `/api/core/settings/${encodeURIComponent(normalizedKey)}`,
       { method: "PATCH", body: { value, visibility } }
     ).then((saved) => {
-      cacheSetting(normalizedKey, saved);
+      context.assertCurrent();
+
+      if (context.canCache()) {
+        settingsCacheRevision++;
+        settingRequests.delete(normalizedKey);
+        cacheSetting(normalizedKey, saved);
+      }
+
       return saved;
     });
   },
   invalidate(key?: string) {
+    captureSettingsContext();
+    settingsCacheRevision++;
+
     const normalizedKey = String(key || "").trim();
     if (normalizedKey) {
       settingCache.delete(normalizedKey);
+      settingRequests.delete(normalizedKey);
       return;
     }
     settingCache.clear();
+    settingRequests.clear();
   },
 };

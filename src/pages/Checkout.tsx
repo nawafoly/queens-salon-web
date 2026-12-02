@@ -193,34 +193,11 @@ export default function Checkout() {
         return;
       }
 
-      const draft = localStorage.getItem("bookingDraft");
-      if (draft) {
-        const parsedDraft = JSON.parse(draft);
-        setBooking({
-          name: parsedDraft?.name,
-          phone: parsedDraft?.phone,
-          service: parsedDraft?.service,
-          serviceName: parsedDraft?.serviceName,
-          employee: parsedDraft?.employee,
-          employeeId: parsedDraft?.employeeId,
-          date: parsedDraft?.date,
-          time: parsedDraft?.time,
-
-          slotId:
-            parsedDraft?.slotId ||
-            parsedDraft?.slotKey ||
-            parsedDraft?.selectedSlotId,
-
-          total: parsedDraft?.total ?? parsedDraft?.finalPrice,
-          finalPrice: parsedDraft?.finalPrice ?? parsedDraft?.total,
-          paymentMethod: parsedDraft?.paymentMethod,
-          couponCode: parsedDraft?.couponCode,
-          offerId: parsedDraft?.offerId,
-          offerTitle: parsedDraft?.offerTitle,
-          discountAmount: parsedDraft?.discountAmount,
-          durationMin: parsedDraft?.durationMin,
-        });
-        return;
+      try {
+        // Retire drafts without verified account ownership.
+        localStorage.removeItem("bookingDraft");
+      } catch {
+        // Browser storage may be unavailable.
       }
 
       setBooking(null);

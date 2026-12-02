@@ -196,6 +196,31 @@ function isValidISODate(value: string) {
   return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
 }
 
+function readOwnedClientProfile(uid: string): Record<string, any> {
+  if (!uid || auth.currentUser?.uid !== uid || auth.currentUser.isAnonymous) {
+    return {};
+  }
+
+  try {
+    const cached = JSON.parse(
+      localStorage.getItem("user_profile_v1") || "null"
+    );
+
+    if (
+      !cached ||
+      typeof cached !== "object" ||
+      Array.isArray(cached) ||
+      String(cached.uid || "").trim() !== uid
+    ) {
+      return {};
+    }
+
+    return cached;
+  } catch {
+    return {};
+  }
+}
+
 function clearClientCacheOnly() {
   localStorage.removeItem("user_profile_v1");
   localStorage.removeItem("userAvatar");
@@ -329,17 +354,17 @@ const Profile: React.FC = () => {
       if (!raw || !alive) return;
 
       const stableAvatar = resolveStableAvatarUrl(raw?.avatarUrl);
-      const fallbackAvatar = resolveStableAvatarUrl(localStorage.getItem("userAvatar"));
+
 
       setUserData((prev) => {
         const next = {
           ...prev,
-          name: String(raw.name || prev.name || ""),
-          phone: normalizeKsaPhone(String(raw.phone || prev.phone || "")),
-          email: String(raw.email || prev.email || ""),
-          city: String(raw.city || prev.city || ""),
-          birthdate: String(raw.birthdate || prev.birthdate || ""),
-          avatar: stableAvatar || fallbackAvatar || prev.avatar || "",
+          name: String(raw.name || ""),
+          phone: normalizeKsaPhone(String(raw.phone || "")),
+          email: String(raw.email || ""),
+          city: String(raw.city || ""),
+          birthdate: String(raw.birthdate || ""),
+          avatar: stableAvatar || "",
         };
 
         return sameProfileViewData(prev, next) ? prev : next;
@@ -355,7 +380,8 @@ const Profile: React.FC = () => {
 
       setFirebaseUser(user || null);
 
-      if (!user) {
+      if (!user || user.isAnonymous) {
+        clearClientCacheOnly();
         setProfileMode("local");
         setFirebaseUid(null);
 
@@ -371,6 +397,15 @@ const Profile: React.FC = () => {
         setAuthChecked(true);
         return;
       }
+
+      setUserData({
+        name: "",
+        phone: "",
+        email: "",
+        city: "",
+        birthdate: "",
+        avatar: "",
+      });
 
       setProfileMode("firebase");
       setFirebaseUid(user.uid);
@@ -430,14 +465,16 @@ const Profile: React.FC = () => {
     }
 
     let alive = true;
+    const portalSession = captureAuthSession(firebaseUid);
     let loading = false;
     const loadPortal = async (silent = false) => {
       if (loading) return;
       loading = true;
       if (!silent) setPortalLoading(true);
       try {
+        portalSession.assertCurrent();
         const snapshot = await ClientPortalService.snapshot();
-        if (!alive) return;
+        if (!alive || !portalSession.isCurrent()) return;
         const rows = snapshot.bookings.map(mapPortalBookingToUi).map((booking) => ({ ...booking, cashbackHalalas: cashbackHalalasForBooking(booking, snapshot.cashback) })).sort((a, b) => {
           const tsA = toTs(a.date, a.time) || a.createdAt || 0;
           const tsB = toTs(b.date, b.time) || b.createdAt || 0;
@@ -487,13 +524,12 @@ const Profile: React.FC = () => {
         );
 
         try {
-          const cached = JSON.parse(
-            localStorage.getItem("user_profile_v1") || "{}"
-          );
+          const cached = readOwnedClientProfile(firebaseUid || "");
           localStorage.setItem(
             "user_profile_v1",
             JSON.stringify({
               ...cached,
+              uid: firebaseUid,
               name: canonicalProfile.name,
               phone: canonicalProfile.phone,
               email: canonicalProfile.email,
@@ -513,13 +549,13 @@ const Profile: React.FC = () => {
           // Local cache is presentation-only; Core D1 remains authoritative.
         }
       } catch (error: any) {
-        if (!alive) return;
+        if (!alive || !portalSession.isCurrent()) return;
         console.error("Client portal load error:", error);
         const message = String(error?.message || "تعذر تحميل بيانات الحساب.");
         setBookingsErr(message);
       } finally {
         loading = false;
-        if (alive && !silent) setPortalLoading(false);
+        if (alive && portalSession.isCurrent() && !silent) setPortalLoading(false);
       }
     };
 
@@ -708,8 +744,7 @@ const Profile: React.FC = () => {
       localStorage.setItem("userAvatar", canonicalAvatar);
 
       try {
-        const cached =
-          JSON.parse(localStorage.getItem("user_profile_v1") || "null") || {};
+        const cached = readOwnedClientProfile(effectiveUid);
         localStorage.setItem(
           "user_profile_v1",
           JSON.stringify({
@@ -836,6 +871,7 @@ const Profile: React.FC = () => {
         throw new Error("يلزم تسجيل الدخول لحفظ بيانات الحساب.");
       }
 
+      const editSession = captureAuthSession(firebaseUid);
       const canonical = await ClientPortalService.patchProfile({
         name: updated.name,
         phone: updated.phone,
@@ -843,23 +879,25 @@ const Profile: React.FC = () => {
         city: updated.city,
         birthdate: updated.birthdate,
       });
+      editSession.assertCurrent();
       const next = {
         name: canonical.name || "عميلة",
         phone: normalizeKsaPhone(canonical.phoneNormalized || ""),
         email: canonical.email || "",
         city: canonical.city || "",
         birthdate: canonical.birthdate || "",
-        avatar: resolveStableAvatarUrl(canonical.avatarUrl) || userData.avatar,
+        avatar: resolveStableAvatarUrl(canonical.avatarUrl) || "",
       };
 
       setUserData((prev) =>
         sameProfileViewData(prev, next) ? prev : next
       );
-      const cached = JSON.parse(localStorage.getItem("user_profile_v1") || "{}");
+      const cached = readOwnedClientProfile(firebaseUid || "");
       localStorage.setItem(
         "user_profile_v1",
         JSON.stringify({
           ...cached,
+          uid: firebaseUid,
           name: next.name,
           phone: next.phone,
           email: next.email,
