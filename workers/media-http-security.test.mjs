@@ -140,7 +140,7 @@ test("client cannot write public booking guide", async () => {
 test("authorized booking guide uses public bucket", async () => {
   const h = harness({
     role: "admin",
-    permissions: [],
+    permissions: ["settings.booking.manage"],
   });
 
   const response = await h.send("booking-hair-guide");

@@ -149,23 +149,23 @@ test("employee avatar derives owner from canonical link", () => {
   );
 });
 
-test("admin uses canonical settings role without synthetic permission", () => {
-  const policy = authorizeMediaPurpose(
-    context({
-      role: "admin",
-      permissions: [],
-    }),
-    "booking-hair-guide"
+test("admin without booking permission cannot upload guide", () => {
+  assert.throws(
+    () => authorizeMediaPurpose(
+      context({
+        role: "admin",
+        permissions: [],
+      }),
+      "booking-hair-guide"
+    )
   );
-
-  assert.equal(policy.visibility, "public");
 });
 
 test("authorized booking administrator can upload guide", () => {
   const policy = authorizeMediaPurpose(
     context({
       role: "admin",
-      permissions: [],
+      permissions: ["settings.booking.manage"],
     }),
     "booking-hair-guide"
   );
