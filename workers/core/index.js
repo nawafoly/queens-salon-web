@@ -2558,6 +2558,10 @@ async function dispatch(ctx, route, method, body, query, env) {
         {
           externalAttendanceDb: env.ATTENDANCE_DB || null,
           manualLeavePolicyAuthorized: leaveManager,
+          autoExecuteApprovedLeave:
+            requestRow.request_type === "leave" &&
+            route.action === "approve" &&
+            (leaveManager || ctx.permissions.includes("employee_requests.execute")),
         }
       );
     }

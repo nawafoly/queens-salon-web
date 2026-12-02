@@ -222,12 +222,6 @@ function assertLeaveRequestDecisionAllowed(
     }
     return;
   }
-  if (runtime === 'entitlement_consumption_block') {
-    throw new AppError(
-      409,
-      'core_leave:entitlement_consumption_runtime_required'
-    );
-  }
   if (runtime === 'statutory_validation_block') {
     throw new AppError(
       409,
@@ -424,7 +418,7 @@ export async function transitionEmployeeRequest(
     );
   }
 
-  return legacyTransitionEmployeeRequest(
+  const transitioned = await legacyTransitionEmployeeRequest(
     db,
     salonId,
     idValue,
@@ -432,5 +426,45 @@ export async function transitionEmployeeRequest(
     input,
     actor,
     options
+  );
+
+  if (
+    requestType !== 'leave' ||
+    actionKey !== 'approve' ||
+    options.ownOnly ||
+    options.autoExecuteApprovedLeave !== true ||
+    transitioned?.status !== 'approved'
+  ) {
+    return transitioned;
+  }
+
+  if (
+    transitioned.execution_status !== 'not_started' ||
+    cleanText(transitioned.source_reference_id)
+  ) {
+    throw new AppError(
+      409,
+      'core_employee_request:leave_auto_execution_state_conflict'
+    );
+  }
+
+  // Re-enter the canonical dispatcher, not the legacy executor.
+  // Approved financial policy and documentation evidence are
+  // resolved again from the authoritative approval event.
+  return transitionEmployeeRequest(
+    db,
+    salonId,
+    idValue,
+    'execute',
+    {
+      version: transitioned.version,
+      idempotencyKey:
+        'leave_auto_execute:' + transitioned.version,
+    },
+    actor,
+    {
+      ...options,
+      autoExecuteApprovedLeave: false,
+    }
   );
 }

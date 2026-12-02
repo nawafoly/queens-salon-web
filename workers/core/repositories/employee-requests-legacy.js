@@ -261,7 +261,7 @@ function validatePayload(type, rawPayload) {
       if (durationKind === 'partial' && durationMinutes(partialStartTime, partialEndTime) > 8 * 60) throw new AppError(400, 'core_employee_request:partial_leave_too_long');
       return {
         ...payload, startDate, endDate,
-        leaveType: cleanText(payload.leaveType) || 'annual',
+        leaveType: cleanText(payload.leaveType),
         durationKind, partialStartTime, partialEndTime,
         reason: requiredReason(payload.reason),
         contactDuringLeave: cleanText(payload.contactDuringLeave),
@@ -1035,9 +1035,11 @@ async function createLeaveEffect(
         status: 'pending',
 
         leaveType:
-          cleanText(
-            payload.leaveType
-          ) || 'annual',
+          cleanText(payload.leaveType),
+
+        entitlementMinutes:
+          payload.entitlementMinutes ??
+          payload.entitlement_minutes,
 
         startDate:
           payload.startDate,
@@ -3076,6 +3078,9 @@ export async function transitionEmployeeRequest(db, salonId, idValue, action, in
   }
 
   if (actionKey === 'execute') {
+    if (options.ownOnly) {
+      throw new AppError(403, 'core_employee_request:employee_action_forbidden');
+    }
     if (row.status === 'approved') {
       const started = await updateStatus(db, salonId, row, 'executing', { ...input, eventType: 'execution_started', idempotencyKey: input.idempotencyKey || `execute:${row.version + 1}` }, actor);
       row = started.updated;
@@ -3130,9 +3135,24 @@ export async function transitionEmployeeRequest(db, salonId, idValue, action, in
       await notifyEmployee(db, salonId, completed.updated, completed.eventId, `اكتمل تنفيذ طلبك ${completed.updated.request_number}`, 'تم تنفيذ الطلب وتسجيل أثره التشغيلي.', actor.uid);
       return {...requestSummary(completed.updated),payrollReconciliation:effect.payrollReconciliation || effect.after?.payrollReconciliation || null};
     } catch (error) {
+      // Notification or response-side failure must never downgrade
+      // an operationally completed request to failed execution.
+      const executionState = await getRow(db, salonId, row.id);
+      if (
+        executionState.status === 'completed' &&
+        executionState.execution_status === 'completed' &&
+        cleanText(executionState.source_reference_id)
+      ) {
+        console.error('employee_request_post_completion_failure', {
+          requestId: row.id,
+          code: cleanText(error?.code) || 'post_completion_failure',
+        });
+        return requestSummary(executionState);
+      }
+
       await dbRun(
         db,
-        `UPDATE employee_requests SET execution_status = 'failed', execution_error = ?, updated_at = ? WHERE salon_id = ? AND id = ?`,
+        `UPDATE employee_requests SET execution_status = 'failed', execution_error = ?, updated_at = ? WHERE salon_id = ? AND id = ? AND status = 'executing' AND execution_status = 'running'`,
         [cleanText(error?.message || error?.code || 'execution_failed'), nowIso(), salonId, row.id]
       );
       const failed = await getRow(db, salonId, row.id);
