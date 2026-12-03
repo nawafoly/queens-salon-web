@@ -68,11 +68,11 @@ function MalikatDocumentLogo({ language = "ar" }: { language?: EmployeePortalLan
   );
 }
 
-function LeaveTypeRow({ options, language = "ar" }: { options: LeaveRequestDocumentOption[]; language?: EmployeePortalLanguage }) {
+function LeaveTypeRow({ options, language = "ar", onSelect }: { options: LeaveRequestDocumentOption[]; language?: EmployeePortalLanguage; onSelect?: (value: string) => void }) {
   return (
     <div className="leave-doc-type-row" role="group" aria-label={choose(language, "نوع الإجازة", "Leave type")}>
       {options.map((item) => (
-        <CheckBox key={item.value} checked={item.checked} label={language === "ar" ? item.label : LEAVE_TYPE_EN[item.value] || item.label} />
+        <CheckBox key={item.value} checked={item.checked} label={language === "ar" ? item.label : LEAVE_TYPE_EN[item.value] || item.label} onClick={onSelect ? () => onSelect(item.value) : undefined} />
       ))}
     </div>
   );
@@ -100,6 +100,19 @@ export function LeaveRequestFormFields({ employeeName, form, update, language = 
   const annualMinimumDate = String(form.leaveType || "").toLowerCase() === "annual" ? minimumAnnualLeaveRequestDate() : undefined;
   const employeeSignature = String(form.employeeSignatureDataUrl || "");
 
+  const updateLeaveType = (value: string) => {
+    if (!LEAVE_TYPE_OPTIONS.some((option) => option.value === value)) return;
+
+    update("leaveType", value);
+
+    if (value === "annual" && startDate && startDate < minimumAnnualLeaveRequestDate()) {
+      update("startDate", "");
+      update("endDate", "");
+    }
+
+    update("employeeSignatureDataUrl", "");
+  };
+
   const updateStartDate = (value: string) => {
     update("startDate", value);
     if (value && endDate && endDate < value) update("endDate", "");
@@ -115,6 +128,7 @@ export function LeaveRequestFormFields({ employeeName, form, update, language = 
 
       <LeaveTypeRow
         language={language}
+        onSelect={updateLeaveType}
         options={LEAVE_TYPE_OPTIONS.map((item) => ({
           ...item,
           checked: String(form.leaveType || "") === item.value,
