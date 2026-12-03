@@ -1,14 +1,11 @@
 import {
   addDoc,
   arrayUnion,
-  getDoc,
   getDocs,
   limit,
   orderBy,
   query,
-  runTransaction,
   serverTimestamp,
-  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -32,9 +29,7 @@ import {
   type EmployeeNotification as EmployeeNotificationCore,
 } from "./employeeNotificationsCore";
 import {
-  createManagedLeaveRequest as createManagedLeaveRequestCore,
   listEmployeeLeaveRequests as listEmployeeLeaveRequestsCore,
-  listLeaveRequestsByEmployee as listLeaveRequestsByEmployeeCore,
   type EmployeeLeaveRequest as EmployeeLeaveRequestCore,
 } from "./employeeLeaveRequestsCore";
 import { listEmployeeDirectory as listCoreEmployeeDirectory } from "./employeeDirectory";
@@ -277,9 +272,6 @@ export function employeeFilesCol() {
   return hrCollection("employeeFiles");
 }
 
-export function employeeLeaveRequestsCol() {
-  return hrCollection("employeeLeaveRequests");
-}
 
 export function employeeAbsencesCol() {
   return hrCollection("employeeAbsences");
@@ -834,141 +826,7 @@ export async function createEmployeeAbsenceRecord(input: {
   });
 }
 
-export async function createLeaveRequest(input: {
-  employeeUid: string;
-  employeeId?: string;
-  employeeName?: string;
-  type?: EmployeeLeaveRequest["type"];
-  fromDate: string;
-  toDate: string;
-  note?: string;
-  days?: number;
-  durationKind?: "full_day" | "partial";
-  partialStartTime?: string;
-  partialEndTime?: string;
-  createdByUid?: string;
-  createdByName?: string;
-}) {
-  const employeeUid = cleanText(input.employeeUid);
-  const employeeId = cleanText(input.employeeId || "");
-  const employeeName = cleanText(input.employeeName || "");
-  const fromDate = cleanText(input.fromDate);
-  const toDate = cleanText(input.toDate);
-  const note = cleanText(input.note || "");
-  const createdByUid = cleanText(input.createdByUid || "");
-  const createdByName = cleanText(input.createdByName || "");
 
-  const durationKind =
-    cleanText(input.durationKind).toLowerCase() === "partial"
-      ? "partial"
-      : "full_day";
-
-  const partialStartTime =
-    durationKind === "partial"
-      ? cleanText(input.partialStartTime || "")
-      : "";
-
-  const partialEndTime =
-    durationKind === "partial"
-      ? cleanText(input.partialEndTime || "")
-      : "";
-
-  const days = Number(input.days);
-  const hasDays =
-    Number.isFinite(days) &&
-    days > 0;
-
-  const payload = {
-    employeeUid,
-
-    ...(employeeId
-      ? { employeeId }
-      : {}),
-
-    ...(employeeName
-      ? { employeeName }
-      : {}),
-
-    type:
-      input.type ||
-      "annual",
-
-    fromDate,
-    toDate,
-
-    ...(hasDays
-      ? { days }
-      : {}),
-
-    durationKind,
-
-    ...(partialStartTime
-      ? { partialStartTime }
-      : {}),
-
-    ...(partialEndTime
-      ? { partialEndTime }
-      : {}),
-
-    ...(note
-      ? { note }
-      : {}),
-
-    status: "pending",
-
-    ...(createdByUid
-      ? { createdByUid }
-      : {}),
-
-    ...(createdByName
-      ? { createdByName }
-      : {}),
-
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
-  return addDoc(
-    employeeLeaveRequestsCol(),
-    payload
-  );
-}
-
-export async function reviewLeaveRequest(args: {
-  requestId: string;
-  status: "approved" | "rejected" | "cancelled";
-  reviewerUid: string;
-  reviewerName?: string;
-}) {
-  const ref = hrDoc("employeeLeaveRequests", cleanText(args.requestId));
-  const snap = await getDoc(ref);
-  const data = snap.exists() ? (snap.data() as any) : null;
-  await updateDoc(ref, {
-    status: args.status,
-    reviewerUid: cleanText(args.reviewerUid),
-    reviewerName: cleanText(args.reviewerName || "") || undefined,
-    reviewedAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  } as any);
-
-  const targetUid = cleanText(data?.employeeUid || "") || undefined;
-  const targetEmployeeId = cleanText(data?.employeeId || "") || undefined;
-  if (targetUid || targetEmployeeId) {
-    await createEmployeeNotification({
-      targetUid,
-      targetEmployeeId,
-      type: "leave",
-      title:
-        args.status === "approved"
-          ? "تمت الموافقة على الإجازة"
-          : args.status === "rejected"
-            ? "تم رفض الإجازة"
-            : "تم تحديث الإجازة",
-      body: `${cleanText(data?.fromDate || "")} → ${cleanText(data?.toDate || "")}`,
-      route: "/employee/leave",
-    }).catch(() => {});
-  }
-}
 
 export async function listEmployeeNotifications(args: {
   targetUid?: string;
@@ -1075,95 +933,9 @@ export async function createWeeklyReport(input: {
   });
 }
 
-export async function createManagedLeaveRequest(input: {
-  employeeUid?: string;
-  employeeId: string;
-  employeeName?: string;
-  type?: EmployeeLeaveRequest["type"];
-  fromDate: string;
-  toDate: string;
-  note?: string;
-  days?: number;
-  durationKind?: "full_day" | "partial";
-  partialStartTime?: string;
-  partialEndTime?: string;
-  manualLeavePolicy?: { deductFromBalance: boolean; affectsPayroll: boolean };
-}) {
-  // Operational leave requests are Core employee_requests via createManagedEmployeeRequest.
-  return createManagedLeaveRequestCore(input);
-}
 
-export async function listLeaveRequestsByEmployee(_employeeUid: string, limitCount = 24) {
-  // Operational leave list is Core employee_requests via listMyEmployeeRequests.
-  return listLeaveRequestsByEmployeeCore(_employeeUid, limitCount);
-}
 
 export async function listEmployeeLeaveRequests(limitCount = 80): Promise<EmployeeLeaveRequest[]> {
   // Operational leave list is Core employee_requests via listCoreEmployeeRequests.
   return listEmployeeLeaveRequestsCore(limitCount);
-}
-
-export async function approveEmployeeLeaveRequest(args: {
-  requestId: string;
-  reviewerUid: string;
-  reviewerName?: string;
-}) {
-  const requestId = cleanText(args.requestId);
-  const reviewerUid = cleanText(args.reviewerUid);
-  if (!requestId || !reviewerUid) return;
-
-  let leaveNotification: {
-    targetUid?: string;
-    targetEmployeeId?: string;
-    title: string;
-    body?: string;
-    route: string;
-  } | null = null;
-
-  // We'll capture minimal request data inside the transaction to optionally
-  // apply a balance adjustment after the request is approved. We avoid
-  // performing ledger operations inside the same transaction because
-  await runTransaction(db, async (tx) => {
-    const reqRef = hrDoc("employeeLeaveRequests", requestId);
-    const reqSnap = await tx.get(reqRef);
-    if (!reqSnap.exists()) return;
-    const data = reqSnap.data() as any;
-
-    tx.update(reqRef, {
-      status: "approved",
-      reviewerUid,
-      reviewerName: cleanText(args.reviewerName || "") || undefined,
-      reviewedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    leaveNotification = {
-      targetUid: cleanText(data?.employeeUid || "") || undefined,
-      targetEmployeeId: cleanText(data?.employeeId || "") || undefined,
-      title: "تمت الموافقة على طلب الإجازة",
-      body: `${cleanText(data?.fromDate || "")} → ${cleanText(data?.toDate || "")}`,
-      route: "/employee/leave",
-    };
-
-  });
-
-  const notificationData = leaveNotification as
-    | {
-        targetUid?: string;
-        targetEmployeeId?: string;
-        title: string;
-        body?: string;
-        route: string;
-      }
-    | null;
-  if (notificationData) {
-    await createEmployeeNotification({
-      targetUid: notificationData.targetUid,
-      targetEmployeeId: notificationData.targetEmployeeId,
-      type: "leave",
-      title: notificationData.title,
-      body: notificationData.body,
-      route: notificationData.route,
-    }).catch(() => {});
-  }
 }

@@ -45,8 +45,6 @@ const checks = [
   {
     file: "src/services/employeeHub.ts",
     required: [
-      /createManagedLeaveRequestCore/,
-      /listLeaveRequestsByEmployeeCore/,
       /listEmployeeLeaveRequestsCore/,
       /CoreHrService\.listAbsences/,
       /CoreHrService\.createAbsence/,
@@ -57,8 +55,6 @@ const checks = [
     file: "src/services/employeeLeaveRequestsCore.ts",
     required: [
       /listCoreEmployeeRequests\(\{ type: "leave"/,
-      /listMyEmployeeRequests\(\{ type: "leave"/,
-      /createManagedEmployeeRequest/,
     ],
     forbidden: [/firebase\/firestore/, /employeeLeaveRequestsCol/, /hrDoc\(/],
   },
@@ -183,8 +179,6 @@ const activeEmployeeHubFunctions = [
   ["createEmployeeAbsenceRecord", /CoreHrService\.createAbsence/, /employeeAbsencesCol|firebase\/firestore|\b(?:addDoc|getDocs|updateDoc)\(/],
 ];
 const activeLeaveRequestCoreFunctions = [
-  ["createManagedLeaveRequest", /createManagedEmployeeRequest/, /employeeLeaveRequestsCol|firebase\/firestore|\b(?:addDoc|getDocs|updateDoc)\(/],
-  ["listLeaveRequestsByEmployee", /listMyEmployeeRequests/, /employeeLeaveRequestsCol|firebase\/firestore|\b(?:addDoc|getDocs|updateDoc)\(/],
   ["listEmployeeLeaveRequests", /listCoreEmployeeRequests/, /employeeLeaveRequestsCol|firebase\/firestore|\b(?:addDoc|getDocs|updateDoc)\(/],
 ];
 
@@ -208,8 +202,28 @@ for (const [name, required, forbidden] of activeLeaveRequestCoreFunctions) {
   if (forbidden.test(block)) failures.push(`src/services/employeeLeaveRequestsCore.ts:${name}: forbidden legacy runtime ${forbidden}`);
 }
 
-if (!/createManagedLeaveRequestCore/.test(employeeHubSource) || !/listLeaveRequestsByEmployeeCore/.test(employeeHubSource)) {
-  failures.push("src/services/employeeHub.ts: must delegate leave request ops to employeeLeaveRequestsCore");
+if (!/listEmployeeLeaveRequestsCore/.test(employeeHubSource)) {
+  failures.push("src/services/employeeHub.ts: administrative leave reads must remain Core-owned");
+}
+
+for (const name of [
+  "createLeaveRequest",
+  "reviewLeaveRequest",
+  "approveEmployeeLeaveRequest",
+  "employeeLeaveRequestsCol",
+  "createManagedLeaveRequest",
+  "createManagedLeaveRequestCore",
+  "listLeaveRequestsByEmployee",
+  "listLeaveRequestsByEmployeeCore",
+]) {
+  const pattern = new RegExp("\\b" + name + "\\b");
+
+  if (
+    pattern.test(employeeHubSource) ||
+    pattern.test(employeeLeaveRequestsCoreSource)
+  ) {
+    failures.push("Retired leave operation restored: " + name);
+  }
 }
 
 if (failures.length) {

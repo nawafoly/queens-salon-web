@@ -1,7 +1,5 @@
 import {
-  createManagedEmployeeRequest,
   listEmployeeRequests as listCoreEmployeeRequests,
-  listMyEmployeeRequests,
   type EmployeeRequest as CoreEmployeeRequest,
 } from "./employeeRequests";
 
@@ -91,50 +89,7 @@ export function mapCoreLeaveRequest(row: CoreEmployeeRequest): EmployeeLeaveRequ
   };
 }
 
-export async function createManagedLeaveRequest(input: {
-  employeeUid?: string;
-  employeeId: string;
-  employeeName?: string;
-  type?: EmployeeLeaveRequest["type"];
-  fromDate: string;
-  toDate: string;
-  note?: string;
-  days?: number;
-  durationKind?: "full_day" | "partial";
-  partialStartTime?: string;
-  partialEndTime?: string;
-  manualLeavePolicy?: { deductFromBalance: boolean; affectsPayroll: boolean };
-}) {
-  const durationKind = cleanText(input.durationKind).toLowerCase() === "partial" ? "partial" : "full_day";
-  const row = await createManagedEmployeeRequest({
-    employeeId: cleanText(input.employeeId),
-    employeeUid: cleanText(input.employeeUid || "") || undefined,
-    employeeName: cleanText(input.employeeName || "") || undefined,
-    requestType: "leave",
-    title: "طلب إجازة",
-    payload: {
-      leaveType: cleanText(input.type || "annual") || "annual",
-      startDate: cleanText(input.fromDate),
-      endDate: cleanText(input.toDate),
-      durationKind,
-      ...(durationKind === "partial"
-        ? {
-            partialStartTime: cleanText(input.partialStartTime || ""),
-            partialEndTime: cleanText(input.partialEndTime || ""),
-          }
-        : {}),
-      reason: cleanText(input.note || "") || "تسجيل إجازة معتمدة من إدارة الموظفات",
-      ...(input.manualLeavePolicy ? { manualLeavePolicy: input.manualLeavePolicy } : {}),
-      ...(Number.isFinite(Number(input.days)) && Number(input.days) > 0 ? { days: Number(input.days) } : {}),
-    },
-  });
-  return mapCoreLeaveRequest(row);
-}
 
-export async function listLeaveRequestsByEmployee(_employeeUid: string, limitCount = 24) {
-  const rows = await listMyEmployeeRequests({ type: "leave", limit: Math.max(1, Number(limitCount || 24)) });
-  return rows.map(mapCoreLeaveRequest);
-}
 
 export async function listEmployeeLeaveRequests(limitCount = 80): Promise<EmployeeLeaveRequest[]> {
   const rows = await listCoreEmployeeRequests({ type: "leave", limit: Math.max(1, Number(limitCount || 80)) });

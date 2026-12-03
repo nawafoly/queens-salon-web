@@ -1,7 +1,7 @@
 /* =========================================================
    Malikat Dashboard V2 — permission requests
    Scope: /dashboard/permissions only.
-   /employee/permission keeps EmployeePermissionRequests.css untouched.
+   Employee permission requests use the canonical employee requests center.
 ========================================================= */
 
 .dashboard-v2.admin-permission-v2-page {

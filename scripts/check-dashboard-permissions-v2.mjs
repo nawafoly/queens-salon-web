@@ -14,6 +14,10 @@ const style = fs.readFileSync(stylePath, "utf8");
 const entry = fs.readFileSync(entryPath, "utf8");
 
 const failures = [];
+
+if (fs.existsSync(path.join(root, "src/styles/EmployeePermissionRequests.css"))) {
+  failures.push("Retired employee permission stylesheet must not be restored.");
+}
 const requireText = (content, needle, message) => {
   if (!content.includes(needle)) failures.push(message);
 };

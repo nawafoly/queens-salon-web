@@ -396,8 +396,6 @@ const requiredChecks = [
     file: "src/services/employeeLeaveRequestsCore.ts",
     required: [
       /listCoreEmployeeRequests\(\{ type: "leave"/,
-      /listMyEmployeeRequests\(\{ type: "leave"/,
-      /createManagedEmployeeRequest/,
     ],
     forbidden: [/firebase\/firestore/, /employeeLeaveRequestsCol/, /hrDoc\(/],
   },

@@ -46,7 +46,8 @@ test("employee request center and retained leave adapters are Core-owned", () =>
   assert.doesNotMatch(page, /\bcreateManagedLeaveRequest\s*\(/);
   assert.match(service, /\/api\/core\/hr\/employee-requests\/mine/);
 
-  assert.match(leaveCore, /createManagedEmployeeRequest/);
-  assert.match(leaveCore, /listMyEmployeeRequests\(\{ type: "leave"/);
+  assert.match(leaveCore, /listCoreEmployeeRequests\(\{ type: "leave"/);
+  assert.doesNotMatch(leaveCore, /\bcreateManagedEmployeeRequest\b/);
+  assert.doesNotMatch(leaveCore, /\blistMyEmployeeRequests\b/);
   assert.equal(/firebase\/firestore/.test(leaveCore), false);
 });
