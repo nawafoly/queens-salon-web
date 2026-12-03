@@ -4,7 +4,11 @@ import {
   getEmployeeRequest,
   type EmployeeRequest,
 } from "./employeeRequests";
-import type { EmployeeLeaveRequest } from "./employeeHub";
+import {
+  readRecordedLeaveType,
+  resolveRecordedLeaveType,
+  type EmployeeLeaveRequest,
+} from "./employeeLeaveRequestsCore";
 
 function cleanText(value: unknown) {
   return String(value || "").trim();
@@ -39,7 +43,8 @@ function updateRequestState(
     employeeUid: cleanText(row.employee_uid || base.employeeUid),
     employeeId: cleanText(row.employee_id || base.employeeId) || undefined,
     employeeName: cleanText(row.employee_name_snapshot || base.employeeName) || undefined,
-    type: (cleanText(payload.leaveType || base.type || "annual") || "annual") as EmployeeLeaveRequest["type"],
+    type: resolveRecordedLeaveType(payload),
+    rawLeaveType: readRecordedLeaveType(payload),
     fromDate: cleanText(payload.startDate || base.fromDate),
     toDate: cleanText(payload.endDate || base.toDate),
     durationKind: cleanText(payload.durationKind).toLowerCase() === "partial" ? "partial" : "full_day",

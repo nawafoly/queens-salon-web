@@ -1,3 +1,4 @@
+import { SA_LEAVE_TYPES } from "../helpers/hr/saLeaveEntitlements.js";
 import {
   listEmployeeRequests as listCoreEmployeeRequests,
   type EmployeeRequest as CoreEmployeeRequest,
@@ -7,19 +8,18 @@ function cleanText(value: unknown) {
   return String(value || "").trim();
 }
 
+export type RecordedLeaveType =
+  | (typeof SA_LEAVE_TYPES)[keyof typeof SA_LEAVE_TYPES]
+  | "rest"
+  | "other";
+
 export type EmployeeLeaveRequest = {
   id: string;
   employeeUid: string;
   employeeId?: string;
   employeeName?: string;
-  type?:
-    | "annual"
-    | "sick"
-    | "emergency"
-    | "unpaid"
-    | "rest"
-    | "weekly_rest_substitute_use"
-    | "other";
+  type?: RecordedLeaveType;
+  rawLeaveType?: string;
   fromDate: string;
   toDate: string;
   days?: number;
@@ -49,6 +49,38 @@ function coreLeaveRequestStatus(status: unknown): EmployeeLeaveRequest["status"]
   return "pending";
 }
 
+const RECORDED_LEAVE_TYPES: ReadonlySet<string> = new Set([
+  ...Object.values(SA_LEAVE_TYPES),
+  "rest",
+  "other",
+]);
+
+export function readRecordedLeaveType(
+  payload: Record<string, unknown>
+): string | undefined {
+  const raw =
+    payload.leaveType ??
+    payload.leave_type ??
+    payload.type;
+
+  if (typeof raw !== "string") return undefined;
+
+  return raw.trim() || undefined;
+}
+
+export function resolveRecordedLeaveType(
+  payload: Record<string, unknown>
+): RecordedLeaveType | undefined {
+  const raw = readRecordedLeaveType(payload);
+
+  if (!raw || !RECORDED_LEAVE_TYPES.has(raw)) {
+    return undefined;
+  }
+
+  return raw as RecordedLeaveType;
+}
+
+
 export function mapCoreLeaveRequest(row: CoreEmployeeRequest): EmployeeLeaveRequest {
   const payload = row.payload && typeof row.payload === "object" ? row.payload : {};
   const fromDate = cleanText(payload.startDate || payload.fromDate);
@@ -67,7 +99,8 @@ export function mapCoreLeaveRequest(row: CoreEmployeeRequest): EmployeeLeaveRequ
     employeeUid: cleanText(row.employee_uid || ""),
     employeeId: cleanText(row.employee_id || "") || undefined,
     employeeName: cleanText(row.employee_name_snapshot || "") || undefined,
-    type: (cleanText(payload.leaveType || payload.type || "annual") || "annual") as EmployeeLeaveRequest["type"],
+    type: resolveRecordedLeaveType(payload),
+    rawLeaveType: readRecordedLeaveType(payload),
     fromDate,
     toDate,
     days,

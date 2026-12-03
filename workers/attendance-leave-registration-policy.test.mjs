@@ -196,7 +196,19 @@ test("weekly-rest substitute is selectable and stays on the canonical entitlemen
     "utf8"
   );
 
-  assert.match(employeeHubSource, /"weekly_rest_substitute_use"/);
+  assert.match(employeeHubSource, /import\s*\{\s*SA_LEAVE_TYPES\s*\}\s*from/);
+  assert.match(employeeHubSource, /\.\.\.Object\.values\(SA_LEAVE_TYPES\)/);
+  assert.match(employeeHubSource, /RECORDED_LEAVE_TYPES\.has\(raw\)/);
+
+  const centralLeaveTypesSource = readFileSync(
+    new URL("../src/helpers/hr/saLeaveEntitlements.js", import.meta.url),
+    "utf8"
+  );
+
+  assert.match(
+    centralLeaveTypesSource,
+    /weeklyRestSubstituteUse:\s*'weekly_rest_substitute_use'/
+  );
   assert.match(
     attendanceCalendarSource,
     /weekly_rest_substitute_use: \{ kind: "leave", deductFromBalance: false, affectsPayroll: false, visibleInAttendance: true \}/
