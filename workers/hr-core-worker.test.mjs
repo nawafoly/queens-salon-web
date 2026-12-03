@@ -4613,18 +4613,165 @@ test('Phase 6 settings and protected R2 file flow work without Firestore', async
   const setting = await getSetting(db, 'main', 'app');
   assert.equal(setting.value.booking.slotStepMin, 5);
 
+  const fileInput = {
+    employeeId: 'emp-1',
+    category: 'contract',
+    fileName: 'contract.txt',
+    contentType: 'text/plain',
+  };
+
+  const beforeRejected = await db.prepare(
+    'SELECT COUNT(*) AS count FROM file_metadata WHERE salon_id = ?'
+  ).bind('main').first();
+
+  for (const field of [
+    'storageKey',
+    'storage_key',
+    'bucketName',
+    'bucket_name',
+  ]) {
+    await assert.rejects(
+      () => createFileMetadata(db, 'main', {
+        ...fileInput,
+        [field]: 'caller-controlled-location',
+      }, actor),
+      error =>
+        error.status === 400 &&
+        error.code === 'files_r2:storage_location_server_managed'
+    );
+  }
+
+  const afterRejected = await db.prepare(
+    'SELECT COUNT(*) AS count FROM file_metadata WHERE salon_id = ?'
+  ).bind('main').first();
+
+  assert.equal(
+    Number(afterRejected.count),
+    Number(beforeRejected.count)
+  );
+
   const metadata = await createFileMetadata(db, 'main', {
-    id: 'file-1', employeeId: 'emp-1', category: 'contract', fileName: 'contract.txt',
-    storageKey: 'main/emp-1/contract.txt', contentType: 'text/plain',
+    ...fileInput,
+    id: 'file-1',
   }, actor);
+
+  assert.notEqual(metadata.id, 'file-1');
+
+  assert.match(
+    metadata.storage_key,
+    /^managed-files\/v1\/main\/[0-9a-f-]{36}$/
+  );
+
+  assert.equal(metadata.bucket_name, null);
+  assert.equal(metadata.employee_id, 'emp-1');
+  assert.equal(metadata.visibility, 'private');
+
+  const persisted = await db.prepare(
+    'SELECT * FROM file_metadata WHERE salon_id = ? AND id = ?'
+  ).bind('main', metadata.id).first();
+
+  assert.equal(
+    persisted.storage_key,
+    metadata.storage_key
+  );
+
+  await assert.rejects(
+    () => getFileContent(
+      db,
+      'another-salon',
+      metadata.id,
+      { FILES_BUCKET: bucket }
+    ),
+    error =>
+      error.status === 404 &&
+      error.code === 'files_r2:not_found'
+  );
+
+  await assert.rejects(
+    () => putFileContent(
+      db,
+      'another-salon',
+      metadata.id,
+      new Request('http://local', {
+        method: 'PUT',
+        body: 'unauthorized-content',
+        headers: { 'Content-Type': 'text/plain' },
+      }),
+      { FILES_BUCKET: bucket }
+    ),
+    error =>
+      error.status === 404 &&
+      error.code === 'files_r2:not_found'
+  );
+
+  assert.equal(
+    await bucket.get(metadata.storage_key),
+    null
+  );
   const uploaded = await putFileContent(db, 'main', metadata.id, new Request('http://local', {
     method: 'PUT', body: 'contract-body', headers: { 'Content-Type': 'text/plain' },
   }), { FILES_BUCKET: bucket });
   assert.equal(uploaded.size_bytes, 13);
+  assert.equal(uploaded.storage_key, metadata.storage_key);
+
+  const storedObject = await bucket.get(metadata.storage_key);
+
+  assert.ok(storedObject);
+  assert.equal(await storedObject.text(), 'contract-body');
+
+  assert.equal(
+    await bucket.get('main/emp-1/contract.txt'),
+    null
+  );
+
   const response = await getFileContent(db, 'main', metadata.id, { FILES_BUCKET: bucket });
+
   assert.equal(await response.text(), 'contract-body');
+
+  assert.equal(
+    response.headers.get('Cache-Control'),
+    'private, no-store'
+  );
+
+  assert.equal(
+    response.headers.get('X-Content-Type-Options'),
+    'nosniff'
+  );
+
+  assert.equal(
+    response.headers.get('Content-Type'),
+    'text/plain'
+  );
   const readMetadata = await patchFileMetadata(db, 'main', metadata.id, { status: 'read' });
   assert.equal(readMetadata.status, 'read');
+
+  assert.equal(
+    readMetadata.storage_key,
+    metadata.storage_key
+  );
+
+  assert.equal(readMetadata.employee_id, 'emp-1');
+
+  const secondMetadata = await createFileMetadata(
+    db, 'main', fileInput, actor
+  );
+
+  assert.notEqual(
+    secondMetadata.id,
+    metadata.id
+  );
+
+  assert.notEqual(
+    secondMetadata.storage_key,
+    metadata.storage_key
+  );
+
+  assert.equal(
+    await bucket.get(secondMetadata.storage_key),
+    null
+  );
+
+  console.log('PASS: R2 storage ownership and isolated upload verified');
 });
 
 test('public employee avatar route exposes only canonical active image metadata', async () => {
