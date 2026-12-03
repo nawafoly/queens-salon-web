@@ -1,3 +1,4 @@
+import { getRecordedLeaveTypeLabel } from "./leaveTypeLabels";
 import { HR_COLLECTIONS } from "../../services/hrCollections";
 import { getSaLeaveTypePolicy } from "./saLeaveEntitlements.js";
 import type {
@@ -140,13 +141,8 @@ export function getEmployeeLeavePolicy(value: unknown) {
   };
 }
 
-export function getLeaveTypeLabel(value: unknown) {
-  const normalized = String(value || "").trim().toLowerCase();
-  return (
-    EMPLOYEE_LEAVE_TYPE_OPTIONS.find(option => option.value === normalized)?.label ||
-    String(value || "").trim() ||
-    "غير محدد"
-  );
+export function getLeaveTypeLabel(value: unknown): string {
+  return getRecordedLeaveTypeLabel(value);
 }
 
 export function getLeaveStatusMeta(value: unknown): EmployeeLeaveStatusMeta {
@@ -332,4 +328,3 @@ export function normalizeEmployeeLeaveRequest(
     updatedAt: raw.updatedAt ?? null,
   };
 }
-

@@ -1,3 +1,4 @@
+import { getRecordedLeaveTypeLabel } from "../../helpers/hr/leaveTypeLabels";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   listEmployeeLeaveRequests,
@@ -93,12 +94,8 @@ function requestMatchesEmployee(request: EmployeeLeaveRequest, employeeId: strin
   return ids.has(cleanText(request.employeeId)) || ids.has(cleanText(request.employeeUid));
 }
 
-function typeLabel(type: EmployeeLeaveRequest["type"]) {
-  if (type === "annual") return "إجازة";
-  if (type === "sick") return "إجازة مرضية";
-  if (type === "emergency") return "استئذان / اضطراري";
-  if (type === "unpaid") return "إجازة بدون راتب";
-  return "طلب إداري";
+function typeLabel(type: unknown) {
+  return getRecordedLeaveTypeLabel(type);
 }
 
 function statusLabel(status: EmployeeLeaveRequest["status"]) {
@@ -310,7 +307,7 @@ export default function EmployeeRequestsSection({
             emptyText="لا توجد طلبات في هذه الحالة."
             rows={filteredRows.map((request, index) => [
               <strong>{requestNumber(request, index)}</strong>,
-              t(typeLabel(request.type)),
+              t(typeLabel(request.type ?? request.rawLeaveType)),
               formatDate(request.createdAt || request.fromDate, language),
               formatRange(request, language),
               request.note || "-",

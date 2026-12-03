@@ -1,3 +1,4 @@
+import { getRecordedLeaveTypeLabel } from "../../helpers/hr/leaveTypeLabels";
 import type { EmployeeRequest, EmployeeRequestEvent } from "../../services/employeeRequests";
 import { EMPLOYEE_REQUEST_STATUS_LABELS } from "../../services/employeeRequests";
 
@@ -62,9 +63,8 @@ export function safeDocumentText(value: unknown, fallback = DASH) {
   return text || fallback;
 }
 
-export function leaveTypeLabel(value: unknown) {
-  const normalized = String(value || "");
-  return LEAVE_TYPE_OPTIONS.find((item) => item.value === normalized)?.label || safeDocumentText(normalized);
+export function leaveTypeLabel(value: unknown): string {
+  return getRecordedLeaveTypeLabel(value);
 }
 
 export function leaveDays(start: unknown, end: unknown) {
@@ -162,7 +162,31 @@ export function buildLeaveRequestDocumentData(request: EmployeeRequest, language
   const decision = decisionInfo(request);
   const employeeName = safeDocumentText(request.employee_name_snapshot || request.employee_id, "الموظفة");
   const statusLabel = EMPLOYEE_REQUEST_STATUS_LABELS[request.status] || request.status;
-  const selectedLeaveType = String(payload.leaveType || "");
+  const recordedType =
+    payload.leaveType ??
+    payload.leave_type ??
+    payload.type;
+
+  const selectedLeaveType =
+    typeof recordedType === "string" ? recordedType.trim() : "";
+
+  const documentLeaveOptions: LeaveRequestDocumentOption[] =
+    LEAVE_TYPE_OPTIONS.map(item => ({
+      ...item,
+      label: getRecordedLeaveTypeLabel(item.value, language),
+      checked: item.value === selectedLeaveType,
+    }));
+
+  if (
+    selectedLeaveType &&
+    !documentLeaveOptions.some(item => item.value === selectedLeaveType)
+  ) {
+    documentLeaveOptions.push({
+      value: selectedLeaveType,
+      label: getRecordedLeaveTypeLabel(selectedLeaveType, language),
+      checked: true,
+    });
+  }
   const submittedAtLabel = formatDocumentDateTime(request.submitted_at, language);
   const managerDecidedAtLabel = decision.decidedAt ? formatDocumentDateTime(decision.decidedAt, language) : DASH;
 
@@ -172,11 +196,8 @@ export function buildLeaveRequestDocumentData(request: EmployeeRequest, language
     addressee: LEAVE_REQUEST_ADDRESSEE,
     employeeName,
     employeeId: safeDocumentText(request.employee_id),
-    leaveTypeLabel: leaveTypeLabel(selectedLeaveType),
-    leaveTypeOptions: LEAVE_TYPE_OPTIONS.map((item) => ({
-      ...item,
-      checked: item.value === selectedLeaveType,
-    })),
+    leaveTypeLabel: getRecordedLeaveTypeLabel(selectedLeaveType, language),
+    leaveTypeOptions: documentLeaveOptions,
     leaveDays: days,
     fields: [
       { label: "من تاريخ", value: formatDocumentDate(startDate, language) },
