@@ -422,9 +422,9 @@ const requiredChecks = [
     required: [/services\/employeeNotificationsCore/],
   },
   {
-    file: "src/pages/hr/EmployeeLeave.tsx",
-    forbidden: [/services\/employeeHub/],
-    required: [/services\/employeeLeaveRequestsCore/, /services\/employeeNotificationsCore/],
+    file: "src/pages/hr/EmployeeRequests.tsx",
+    forbidden: [/services\/employeeHub/, /\bcreateManagedLeaveRequest\s*\(/],
+    required: [/createEmployeeRequest\s*\(/],
   },
   {
     file: "src/pages/hr/EmployeePayroll.tsx",
@@ -556,6 +556,15 @@ const requiredChecks = [
 ];
 
 const failures = [];
+
+for (const file of [
+  "src/pages/hr/EmployeeLeave.tsx",
+  "src/pages/hr/EmployeePermissionRequests.tsx",
+]) {
+  if (existsSync(file)) {
+    failures.push(`${file}: retired employee request page must remain deleted`);
+  }
+}
 if (existsSync("src/pages/BookingInternal.tsx")) {
   failures.push("src/pages/BookingInternal.tsx: historical BookingInternal wrapper must remain deleted");
 }

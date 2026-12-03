@@ -241,7 +241,12 @@ test("Phase 5 package and booking frontend paths are Core-only", () => {
   assert.match(publicBookingPage, /CoreSettingsService/);
   assert.match(publicBookingPage, /ClientPortalService\.snapshot/);
   assert.match(publicBookingPage, /PackageService\.getActive/);
-  assert.match(publicBookingPage, /uploadFileToR2/);
+  assert.match(publicBookingPage, /CoreMediaService/);
+  assert.match(publicBookingPage, /uploadCoreMedia\(\s*"booking-hair-guide",\s*file,\s*mediaSession/);
+  assert.match(publicBookingPage, /getPublicMediaUrl\(mediaReceipt\.fileName\)/);
+  assert.doesNotMatch(publicBookingPage, /\buploadFileToR2\b/);
+  assert.doesNotMatch(publicBookingPage, /\/api\/r2-upload\b/);
+  assert.doesNotMatch(publicBookingPage, /\/api\/r2-presign\b/);
   assert.match(publicBookingPage, /listActiveSections\(SALON_ID, "core"\)/);
 
   for (const forbidden of [

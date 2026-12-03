@@ -4,12 +4,12 @@ import process from "node:process";
 
 const root = process.cwd();
 const pagePath = path.join(root, "src/pages/hr/AdminPermissionRequests.tsx");
-const employeePagePath = path.join(root, "src/pages/hr/EmployeePermissionRequests.tsx");
+const portalPath = path.join(root, "src/pages/EmployeePortal.tsx");
 const stylePath = path.join(root, "src/styles/dashboard-v2/pages/admin-permission-requests.css");
 const entryPath = path.join(root, "src/styles/dashboard-v2/dashboard-v2.css");
 
 const page = fs.readFileSync(pagePath, "utf8");
-const employeePage = fs.readFileSync(employeePagePath, "utf8");
+const portal = fs.readFileSync(portalPath, "utf8");
 const style = fs.readFileSync(stylePath, "utf8");
 const entry = fs.readFileSync(entryPath, "utf8");
 
@@ -61,10 +61,14 @@ for (const guard of [
 }
 
 requireText(
-  employeePage,
-  'import "../../styles/EmployeePermissionRequests.css"',
-  "Employee permission page must retain its legacy stylesheet during the admin migration."
+  portal,
+  'path="permission" element={<Navigate to="/employee/requests?new=permission" replace />}',
+  "Employee permission entry must redirect to the canonical requests center."
 );
+
+if (fs.existsSync(path.join(root, "src/pages/hr/EmployeePermissionRequests.tsx"))) {
+  failures.push("Retired employee permission page must not be restored.");
+}
 requireText(style, ".admin-permission-v2-page", "Permissions V2 stylesheet is missing its page scope.");
 if (/!important\b/.test(style)) failures.push("admin-permission-requests.css contains !important.");
 if (/#[0-9a-fA-F]{3,8}\b/.test(style)) failures.push("admin-permission-requests.css contains a raw hex color.");

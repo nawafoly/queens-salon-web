@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 const checks = [
   {
     file: "src/pages/DashboardEmployees.tsx",
     required: [
-      /createManagedLeaveRequest/,
+      /CoreHrService\.registerAdminDirectLeave\s*\(/,
       /decideCanonicalEmployeeLeaveRequest/,
       /canonicalDisplayLeaveForEmployee/,
       /CoreHrService\.listLeaves\(\{ status: "approved" \}\)/,
@@ -63,9 +63,14 @@ const checks = [
     forbidden: [/firebase\/firestore/, /employeeLeaveRequestsCol/, /hrDoc\(/],
   },
   {
-    file: "src/pages/hr/EmployeeLeave.tsx",
-    required: [/employeeLeaveRequestsCore/, /employeeNotificationsCore/, /createManagedLeaveRequest/],
-    forbidden: [/services\/employeeHub/, /\bcreateLeaveRequest\s*\(/],
+    file: "src/pages/hr/EmployeeRequests.tsx",
+    required: [/createEmployeeRequest\s*\(/],
+    forbidden: [/services\/employeeHub/, /\bcreateManagedLeaveRequest\s*\(/, /\bcreateLeaveRequest\s*\(/],
+  },
+  {
+    file: "src/services/employeeRequests.ts",
+    required: [/\/api\/core\/hr\/employee-requests\/mine/],
+    forbidden: [/firebase\/firestore/],
   },
   {
     file: "src/services/canonicalEmployeeLeaveRequests.ts",
@@ -151,6 +156,15 @@ function exportedAsyncFunctionBlock(source, name) {
 }
 
 const failures = [];
+
+for (const file of [
+  "src/pages/hr/EmployeeLeave.tsx",
+  "src/pages/hr/EmployeePermissionRequests.tsx",
+]) {
+  if (existsSync(file)) {
+    failures.push(`${file}: retired employee request page must remain deleted`);
+  }
+}
 for (const check of checks) {
   const source = readFileSync(check.file, "utf8");
   for (const pattern of check.required) {
@@ -216,5 +230,5 @@ console.log("- dashboard leave status is derived from approved Core employee_lea
 console.log("- approved annual cancellation writes a reversal event and preserves original ledger history");
 console.log("- absence create/list runtime is Core-owned");
 console.log("- booking availability reads leave state and leave note from the same canonical employee_leaves fact");
-console.log("- historical EmployeeLeave/permission pages remain unreachable from the active employee portal");
+console.log("- retired employee request pages are deleted; compatibility routes remain canonical");
 console.log("- partial permission cancellation refreshes payroll state");

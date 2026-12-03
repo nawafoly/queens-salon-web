@@ -4,7 +4,7 @@ import test from "node:test";
 
 const scoped = [
   "src/pages/EmployeePortal.tsx",
-  "src/pages/hr/EmployeeLeave.tsx",
+  "src/pages/hr/EmployeeRequests.tsx",
   "src/pages/hr/EmployeePayroll.tsx",
   "src/pages/hr/EmployeeNotifications.tsx",
   "src/components/EmployeeNotificationBellMenu.tsx",
@@ -37,12 +37,15 @@ test("employee portal notifications use Core workforce + request notification se
   assert.equal(/firebase\/firestore/.test(core), false);
 });
 
-test("employee leave page uses Core leave request + notification modules", () => {
-  const leave = readFileSync("src/pages/hr/EmployeeLeave.tsx", "utf8");
+test("employee request center and retained leave adapters are Core-owned", () => {
+  const page = readFileSync("src/pages/hr/EmployeeRequests.tsx", "utf8");
+  const service = readFileSync("src/services/employeeRequests.ts", "utf8");
   const leaveCore = readFileSync("src/services/employeeLeaveRequestsCore.ts", "utf8");
-  assert.match(leave, /createManagedLeaveRequest/);
-  assert.match(leave, /employeeLeaveRequestsCore/);
-  assert.match(leave, /employeeNotificationsCore/);
+
+  assert.match(page, /\bcreateEmployeeRequest\s*\(/);
+  assert.doesNotMatch(page, /\bcreateManagedLeaveRequest\s*\(/);
+  assert.match(service, /\/api\/core\/hr\/employee-requests\/mine/);
+
   assert.match(leaveCore, /createManagedEmployeeRequest/);
   assert.match(leaveCore, /listMyEmployeeRequests\(\{ type: "leave"/);
   assert.equal(/firebase\/firestore/.test(leaveCore), false);
