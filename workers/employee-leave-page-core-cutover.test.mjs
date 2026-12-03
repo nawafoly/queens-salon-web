@@ -50,7 +50,7 @@ test("employee submission uses the self-service Core endpoint", () => {
   );
 
   const end = service.indexOf(
-    "export async function createManagedEmployeeRequest("
+    "export async function employeeRequestAction("
   );
 
   assert.ok(start >= 0 && end > start);
@@ -59,4 +59,8 @@ test("employee submission uses the self-service Core endpoint", () => {
 
   assert.match(self, /\/api\/core\/hr\/employee-requests\/mine/);
   assert.match(self, /method: "POST"/);
+});
+
+test("retired managed employee request client must not return", () => {
+  assert.doesNotMatch(service, /\bcreateManagedEmployeeRequest\b/);
 });

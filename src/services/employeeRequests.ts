@@ -325,24 +325,6 @@ export async function createEmployeeRequest(input: {
   });
 }
 
-export async function createManagedEmployeeRequest(input: {
-  employeeId: string;
-  employeeUid?: string;
-  employeeName?: string;
-  requestType: EmployeeRequestType;
-  payload: Record<string, unknown>;
-  priority?: "low" | "normal" | "high" | "urgent";
-  title?: string;
-}) {
-  return coreApiRequest<EmployeeRequest>("/api/core/hr/employee-requests", {
-    method: "POST",
-    body: {
-      ...input,
-      idempotencyKey: makeIdempotencyKey(`managed-employee-request:${input.requestType}:${input.employeeId}`),
-    },
-  });
-}
-
 export async function employeeRequestAction(
   id: string,
   action:
