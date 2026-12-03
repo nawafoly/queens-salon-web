@@ -324,7 +324,12 @@ test("public booking loads catalog, packages, settings and files from Core-only 
   assert.match(source, /PackageService\.getActive\(\)/);
   assert.match(source, /CoreSettingsService\.get<any>\("app"\)/);
   assert.match(source, /ClientPortalService\.snapshot\(\)/);
-  assert.match(source, /uploadFileToR2/);
+  assert.match(source, /CoreMediaService/);
+  assert.match(source, /uploadCoreMedia\(\s*"booking-hair-guide",\s*file,\s*mediaSession/);
+  assert.match(source, /getPublicMediaUrl\(mediaReceipt\.fileName\)/);
+  assert.doesNotMatch(source, /\buploadFileToR2\b/);
+  assert.doesNotMatch(source, /\/api\/r2-upload\b/);
+  assert.doesNotMatch(source, /\/api\/r2-presign\b/);
   assert.doesNotMatch(source, /firebase\/firestore|firebase\/storage/);
   assert.doesNotMatch(source, /firestorePackages|createOrLoadUserProfile|getDataSourceFlags/);
 });

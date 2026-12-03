@@ -5,6 +5,9 @@ const forbiddenChecks = [
   {
     file: "src/pages/Booking.tsx",
     forbidden: [
+      /\buploadFileToR2\b/,
+      /\/api\/r2-upload\b/,
+      /\/api\/r2-presign\b/,
       /from\s+["']\.\.\/services\/firestoreBookings["']/,
       /import\s+\*\s+as\s+firestoreBookings/,
       /firebase\/firestore/,
@@ -235,7 +238,9 @@ const requiredChecks = [
       /CoreSettingsService/,
       /ClientPortalService\.snapshot/,
       /PackageService\.getActive/,
-      /uploadFileToR2/,
+      /CoreMediaService/,
+      /uploadCoreMedia\(\s*"booking-hair-guide",\s*file,\s*mediaSession/,
+      /getPublicMediaUrl\(mediaReceipt\.fileName\)/,
       /listActiveSections\(SALON_ID, "core"\)/,
     ],
   },
