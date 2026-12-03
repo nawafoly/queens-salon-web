@@ -28,9 +28,7 @@ import {
   normalizeLeaveEntryType,
 } from "../helpers/hr/leaveBalanceEntry";
 import { writeAuditLog } from "../services/logService";
-import {
-  getEmployeeLeavePolicy,
-} from "../helpers/hr/employeeLeave";
+
 import { AppSettingsService } from "../services/AppSettingsService";
 import { CoreHrService } from "../services/CoreHrService";
 import {

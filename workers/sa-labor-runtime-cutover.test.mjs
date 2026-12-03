@@ -102,18 +102,43 @@ test("canonical leave policy protects sick leave and routes emergency leave to a
     "utf8"
   );
 
-  assert.match(
+  assert.doesNotMatch(
     frontend,
-    /const policy = getSaLeaveTypePolicy\(value\)/
+    /\bgetEmployeeLeavePolicy\b/
   );
-  assert.match(
+
+  assert.doesNotMatch(
     frontend,
-    /deductFromBalance: policy\.deductAnnualBalance === true/
+    /\bgetSaLeaveTypePolicy\b/
   );
+
   assert.match(
-    frontend,
-    /affectsPayroll: policy\.affectsPayroll === true/
+    core,
+    /const policy = getSaLeaveTypePolicy\(raw\)/
   );
+
+  const expectedPolicies = [
+    ["annual", true, false, "annual"],
+    ["emergency", true, false, "annual"],
+    ["sick", false, false, "sick_year"],
+    ["unpaid", false, true, null],
+    ["weekly_rest_substitute_use", false, false, "weekly_rest_due"],
+    ["overtime_comp_time_use", false, false, "overtime_comp"],
+  ];
+
+  for (const [
+    type,
+    deductAnnualBalance,
+    affectsPayroll,
+    entitlementBucket,
+  ] of expectedPolicies) {
+    const policy = getSaLeaveTypePolicy(type);
+
+    assert.equal(policy.leaveType, type);
+    assert.equal(policy.deductAnnualBalance, deductAnnualBalance);
+    assert.equal(policy.affectsPayroll, affectsPayroll);
+    assert.equal(policy.entitlementBucket, entitlementBucket);
+  }
 
   const calendar = readFileSync(
     new URL("../src/helpers/hr/attendanceCalendarData.ts", import.meta.url),

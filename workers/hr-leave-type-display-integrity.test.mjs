@@ -66,14 +66,6 @@ const helper = load(
   "../src/helpers/hr/employeeLeave.ts",
   {
     "./leaveTypeLabels": labels,
-    "./saLeaveEntitlements.js": {
-      getSaLeaveTypePolicy: () => ({}),
-    },
-    "../../services/hrCollections": {
-      HR_COLLECTIONS: {
-        employeeLeaveRequests: ["test", "test", "test"],
-      },
-    },
   }
 );
 
@@ -224,5 +216,12 @@ test("historical snake-case type is readable", () => {
   assert.equal(
     result.leaveTypeOptions.find(item => item.checked).value,
     "weekly_rest_substitute_use"
+  );
+});
+
+test("weekly-rest Arabic display label remains exact", () => {
+  assert.equal(
+    getRecordedLeaveTypeLabel("weekly_rest_substitute_use"),
+    "\u0631\u0627\u062d\u0629 \u0623\u0633\u0628\u0648\u0639\u064a\u0629 \u062a\u0639\u0648\u064a\u0636\u064a\u0629"
   );
 });

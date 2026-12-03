@@ -934,7 +934,7 @@ function HrOverview({
                         <span className={`dsv2-badge ${dashboardBadgeToneClass(getLeaveBadgeTone(item.status))}`}>{status.label}</span>
                       </div>
                       <div className="hr-overview-v2__list-item-meta">
-                        <span>{getLeaveTypeLabel(item.type)}</span>
+                        <span>{getLeaveTypeLabel(item.type ?? item.rawLeaveType)}</span>
                         <span>{formatLeaveDateRange(item.fromDate, item.toDate)}</span>
                       </div>
                       {item.note ? <p>{item.note}</p> : null}

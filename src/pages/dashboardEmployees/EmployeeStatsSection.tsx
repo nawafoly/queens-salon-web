@@ -1,3 +1,4 @@
+import { getRecordedLeaveTypeLabel } from "../../helpers/hr/leaveTypeLabels";
 import DashboardNumberInputV2 from "../../components/dashboard-v2/DashboardNumberInputV2";
 import {
   DashboardDatePickerV2,
@@ -218,15 +219,7 @@ function leaveActionLabel(entry: LeaveEntry) {
 }
 
 function leaveTypeLabel(value: string) {
-  const type = String(value || "").trim().toLowerCase();
-  if (type === "annual") return "سنوية مدفوعة";
-  if (type === "sick") return "مرضية (الأجر حسب الشريحة النظامية)";
-  if (type === "emergency") return "اضطرارية (حسب سياسة المنشأة)";
-  if (type === "unpaid") return "إجازة بدون راتب";
-  if (type === "rest") return "راحة معتمدة";
-  if (type === "weekly_rest_substitute_use") return "راحة أسبوعية تعويضية";
-  if (type === "other") return "إجازة أخرى";
-  return "غير محدد";
+  return getRecordedLeaveTypeLabel(value);
 }
 
 function isLeaveActiveNow(fromDate: string, toDate: string) {

@@ -215,7 +215,7 @@ test("weekly-rest substitute is selectable and stays on the canonical entitlemen
   );
   assert.match(
     employeeStatsSource,
-    /weekly_rest_substitute_use"\) return "راحة أسبوعية تعويضية"/
+    /function leaveTypeLabel\(value: string\)\s*\{\s*return getRecordedLeaveTypeLabel\(value\);/
   );
 });
 
