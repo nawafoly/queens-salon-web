@@ -191,16 +191,75 @@ function timeEntitlementRequestMinutes(data, leaveType) {
   return explicit;
 }
 
+const EXPLICIT_SA_LEAVE_TYPES = new Set(
+  Object.values(SA_LEAVE_TYPES)
+);
+
 export function requireExplicitSaLeaveType(data = {}) {
-  const raw = cleanText(
-    data.leaveType ?? data.leave_type
-  ).toLowerCase();
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    Array.isArray(data)
+  ) {
+    throw new AppError(
+      400,
+      'core_leave:invalid_leave_type'
+    );
+  }
+
+  const values = [
+    data.leaveType,
+    data.leave_type
+  ].filter(value => value !== undefined && value !== null);
+
+  if (values.length === 0) {
+    throw new AppError(
+      400,
+      'core_leave:leave_type_required',
+      'leaveType is required'
+    );
+  }
+
+  if (values.some(value => typeof value !== 'string')) {
+    throw new AppError(
+      400,
+      'core_leave:invalid_leave_type'
+    );
+  }
+
+  const normalizedValues = values.map(
+    value => value.trim().toLowerCase()
+  );
+
+  const raw = normalizedValues[0];
+
+  if (
+    normalizedValues.some(value => value !== raw)
+  ) {
+    throw new AppError(
+      400,
+      'core_leave:conflicting_leave_type'
+    );
+  }
 
   if (!raw) {
     throw new AppError(
       400,
       'core_leave:leave_type_required',
       'leaveType is required'
+    );
+  }
+
+  // Only an explicitly recognized compatibility alias
+  // may enter the existing manual HR review workflow.
+
+  if (
+    raw !== 'other' &&
+    !EXPLICIT_SA_LEAVE_TYPES.has(raw)
+  ) {
+    throw new AppError(
+      400,
+      'core_leave:invalid_leave_type'
     );
   }
 

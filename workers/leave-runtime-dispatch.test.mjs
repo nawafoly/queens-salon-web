@@ -21,7 +21,7 @@ test('leave request requires an explicit type and never defaults to annual', () 
   );
 });
 
-test('emergency is canonical company policy while unknown types route to HR review', () => {
+test('emergency is canonical company policy while explicit validation rejects unknown types', () => {
   assert.equal(
     requireExplicitSaLeaveType({ leaveType: 'emergency' }).leaveType,
     'emergency'
@@ -40,8 +40,25 @@ test('emergency is canonical company policy while unknown types route to HR revi
     ),
     'annual_cancel'
   );
+  assert.throws(
+    () => requireExplicitSaLeaveType({ leaveType: 'made_up_type' }),
+    error =>
+      error instanceof AppError &&
+      error.status === 400 &&
+      error.code === 'core_leave:invalid_leave_type'
+  );
+
   assert.equal(
-    requireExplicitSaLeaveType({ leaveType: 'made_up_type' }).leaveType,
+    requireExplicitSaLeaveType({
+      leaveType: 'other_hr_review'
+    }).leaveType,
+    'other_hr_review'
+  );
+
+  assert.equal(
+    requireExplicitSaLeaveType({
+      leaveType: 'other'
+    }).leaveType,
     'other_hr_review'
   );
 });

@@ -234,6 +234,39 @@ export async function getExceptionalFinancialPaymentPreview() {
   assertGate('exceptional_financial_payment');
 }
 
+
+export function canonicalizeNewLeaveRequestPayload(
+  payload,
+  resolved
+) {
+  const canonical = requireExplicitSaLeaveType(payload);
+
+  if (
+    !resolved ||
+    resolved.leaveType !== canonical.leaveType ||
+    resolved.rawLeaveType !== canonical.rawLeaveType
+  ) {
+    throw new AppError(
+      400,
+      'core_leave:conflicting_leave_type'
+    );
+  }
+
+  const nextPayload = {
+    ...payload,
+    leaveType: canonical.leaveType,
+  };
+
+  // New requests must have exactly one authoritative
+  // leave-type field. Legacy aliases are accepted only
+  // as inputs, not retained as competing stored fields.
+
+  delete nextPayload.leave_type;
+  delete nextPayload.type;
+
+  return nextPayload;
+}
+
 export async function createEmployeeRequest(
   db,
   salonId,
@@ -264,10 +297,8 @@ export async function createEmployeeRequest(
     data.payload ?? data.payload_json ?? data
   );
   const resolved = requireExplicitSaLeaveType(payload);
-  const nextPayload = {
-    ...payload,
-    leaveType: resolved.leaveType,
-  };
+  const nextPayload =
+    canonicalizeNewLeaveRequestPayload(payload, resolved);
 
   if (options.employeeSelfService === true) {
     assertEmployeeAnnualLeaveNotice(resolved.leaveType, nextPayload.startDate);
