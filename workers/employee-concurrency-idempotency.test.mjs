@@ -59,7 +59,7 @@ test("working-hour sync is replay-safe without weakening divergent concurrency",
 });
 
 test("Core client exposes specific employee concurrency messages", () => {
-  const source = read("src/services/coreApiClient.ts");
+  const source = read("src/services/coreErrorMessages.ts");
   assert.match(source, /core_hr:employee_changed/);
   assert.match(source, /core_hr:employee_write_precondition_required/);
 });

@@ -328,8 +328,8 @@ export default function AdminEmployeeRequestsPage({ session, initialType = "" }:
       setRows(requestRows);
       setStats(statRows.counts || {});
       setOverdue(statRows.overdue || 0);
-    } catch (cause) {
-      setError(String((cause as Error)?.message || "تعذر تحميل الطلبات."));
+    } catch {
+      setError("تعذر تحميل الطلبات.");
     } finally {
       setLoading(false);
     }
@@ -342,8 +342,8 @@ export default function AdminEmployeeRequestsPage({ session, initialType = "" }:
     }
     try {
       setSelected(await getEmployeeRequest(selectedId));
-    } catch (cause) {
-      setError(String((cause as Error)?.message || "تعذر تحميل الطلب."));
+    } catch {
+      setError("تعذر تحميل الطلب.");
     }
   }, [selectedId]);
 
@@ -399,8 +399,8 @@ export default function AdminEmployeeRequestsPage({ session, initialType = "" }:
       setAssigneesLoading(true);
       try {
         setAssignees(await listEmployeeRequestAssignees());
-      } catch (cause) {
-        setDialogError(String((cause as Error)?.message || "تعذر تحميل حسابات الإدارة."));
+      } catch {
+        setDialogError("تعذر تحميل حسابات الإدارة.");
       } finally {
         setAssigneesLoading(false);
       }
@@ -569,8 +569,8 @@ export default function AdminEmployeeRequestsPage({ session, initialType = "" }:
       );
       setComment("");
       setSelected(await getEmployeeRequest(selected.id));
-    } catch (cause) {
-      setError(String((cause as Error)?.message || "تعذر إضافة التعليق."));
+    } catch {
+      setError("تعذر إضافة التعليق.");
     } finally {
       setBusy(false);
     }
@@ -590,8 +590,8 @@ export default function AdminEmployeeRequestsPage({ session, initialType = "" }:
       anchor.click();
       anchor.remove();
       URL.revokeObjectURL(url);
-    } catch (cause) {
-      setError(String((cause as Error)?.message || "تعذر تنزيل المرفق."));
+    } catch {
+      setError("تعذر تنزيل المرفق.");
     } finally {
       setBusy(false);
     }

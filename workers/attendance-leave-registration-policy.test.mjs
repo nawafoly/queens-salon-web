@@ -225,6 +225,10 @@ test("Core leave conflicts expose specific causes instead of a generic 409 messa
     new URL("../src/services/coreApiClient.ts", import.meta.url),
     "utf8"
   );
+  const errorRegistrySource = readFileSync(
+    new URL("../src/services/coreErrorMessages.ts", import.meta.url),
+    "utf8"
+  );
 
   for (const code of [
     "core_employee_request:version_conflict",
@@ -235,7 +239,7 @@ test("Core leave conflicts expose specific causes instead of a generic 409 messa
     "core_leave:statutory_validation_required",
     "core_leave:entitlement_consumption_runtime_required",
   ]) {
-    assert.ok(coreApiClientSource.includes(code), "missing conflict mapping: " + code);
+    assert.ok(errorRegistrySource.includes(code), "missing conflict mapping: " + code);
   }
 
   assert.match(

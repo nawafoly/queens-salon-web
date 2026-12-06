@@ -1,4 +1,9 @@
 import { CoreApiError, coreApiRequest } from "./coreApiClient";
+import {
+  coreErrorMessageOrFallback,
+  getCoreErrorMessage,
+  localizedCoreApiMessage,
+} from "./coreErrorMessages";
 
 export type EmployeeRequestType =
   | "attendance_correction"
@@ -100,59 +105,30 @@ export type EmployeeRequestAssignee = {
   role: "owner" | "admin" | "hr" | "accountant";
 };
 
-const EMPLOYEE_REQUEST_ERROR_LABELS: Record<string, string> = {
-  "core_annual_leave:service_start_date_required":
-    "لا يمكن تنفيذ الإجازة السنوية لأن تاريخ بداية العمل غير مسجل في ملف الموظفة. يجب تسجيل تاريخ بداية العمل الفعلي أولاً.",
-  "core_employee_request:attendance_record_not_found":
-    "لم يتم العثور على بصمة حضور أو انصراف مطابقة للموظفة في التاريخ والوقت المحددين. تأكد من التاريخ والوقت الحالي، أو اختر «إضافة بصمة» بدل «تعديل بصمة» إذا لم يوجد سجل سابق.",
-  "core_employee_request:invalid_transition": "لا يمكن تنفيذ هذا الإجراء في الحالة الحالية للطلب.",
-  "core_employee_request:cannot_cancel_executed":
-    "لا يمكن إلغاء الطلب لأن الإدارة بدأت تنفيذه بالفعل. أُغلقت نافذة الإلغاء وتم تحديث حالة الطلب الحالية.",
-  "core_employee_request:version_conflict":
-    "تم تحديث الطلب أثناء فتحه. تم رفض العملية لحماية البيانات من التعارض. حدّث تفاصيل الطلب ثم أعد الإجراء.",
-  "core_employee_request:execute_requires_approval":
-    "لا يمكن بدء تنفيذ الطلب قبل اعتماده. حدّث الطلب وتأكد أن حالته «تمت الموافقة» ثم أعد المحاولة.",
-  "core_employee_request:leave_overlap":
-    "تعذر تنفيذ الإجازة لأن هناك إجازة معتمدة أخرى تتداخل مع نفس الفترة.",
-  "core_employee_request:leave_effect_missing":
-    "تعذر إلغاء الإجازة المنفذة لأن السجل التشغيلي المرتبط بها غير موجود. لم يتم إغلاق الطلب لحماية الرصيد والسجل المالي.",
-  "core_employee_request:insufficient_leave_balance":
-    "تعذر تنفيذ الإجازة السنوية لأن رصيد الإجازات المتاح لا يغطي عدد الأيام المطلوبة.",
-  "core_employee_request:execution_not_ready":
-    "الطلب غير جاهز للإكمال لأن أثر التنفيذ لم يُسجل بعد.",
-  "core_employee_request:permission_overlap":
-    "يوجد استئذان معتمد آخر يتداخل مع نفس الفترة.",
-  "core_employee_request:overtime_overlap":
-    "يوجد أوفرتايم مسجل للموظفة يتداخل مع نفس الفترة.",
-  "core_employee_request:invalid_leave_range":
-    "تاريخ نهاية الإجازة يجب ألا يسبق تاريخ البداية.",
-  "core_employee_request:employee_link_required": "الحساب غير مربوط بملف موظفة.",
-  "core_employee_request:not_found": "الطلب غير موجود أو لا تملك صلاحية عرضه.",
-  "core_employee_request:attendance_target_required":
-    "حدد البصمة المطلوب تعديلها بإدخال الوقت الحالي الصحيح أو استخدم نوع إضافة بصمة.",
-  "core_employee_request:invalid_requested_days": "عدد أيام الإجازة المطلوب تعويضها يجب أن يكون بين نصف يوم و60 يومًا وبزيادات نصف يوم.",
-  "core_employee_request:employee_salary_required": "لا يمكن حساب التعويض لأن الراتب الأساسي غير مسجل في ملف الموظفة داخل Core.",
-  "core_employee_request:insufficient_annual_leave_balance": "رصيد الإجازة السنوية لا يغطي عدد الأيام المطلوب تعويضها. لم يتم تنفيذ أي صرف أو خصم.",
-  "core_employee_request:payroll_entry_required": "لا يوجد مسير راتب مفتوح وقابل للتعديل للشهر المحدد. أنشئ أو افتح المسير أولًا ثم أعد التنفيذ.",
-  "core_employee_request:salary_advance_payroll_locked": "لا يمكن جدولة السلفة على شهر راتبه معتمد أو مدفوع. اختر شهر استقطاع مفتوحًا.",
-  "core_employee_request:execution_reference_missing": "تعذر إكمال التنفيذ لأن المرجع التشغيلي الأساسي لم يُسجل. أعد المحاولة بعد مراجعة السجل.",
-  "core_employee_request:financial_payment_acknowledgement_required": "يجب الموافقة على الإقرار قبل إرسال طلب الصرف المالي.",
-  "core_employee_request:financial_payment_signature_required": "يجب توقيع طلب الصرف المالي بخط اليد قبل الإرسال.",
-  "core_employee_request:salary_certificate_addressee_required": "اكتب الجهة الموجه إليها تعريف الراتب.",
-  "core_employee_request:salary_certificate_reviewer_signature_required": "يجب توقيع تعريف الراتب بخط اليد قبل اعتماده.",
-};
-
 export function employeeRequestErrorMessage(cause: unknown, fallback = "تعذر تنفيذ العملية.") {
-  const code = cause instanceof CoreApiError
-    ? cause.code
-    : String((cause as { code?: unknown })?.code || (cause as Error)?.message || "");
-  return EMPLOYEE_REQUEST_ERROR_LABELS[code] ||
-    (code.startsWith("core_employee_request:") ? fallback : String((cause as Error)?.message || fallback));
+  try {
+    if (cause instanceof CoreApiError) {
+      const code = Object.getOwnPropertyDescriptor(cause, "code")?.value;
+      const status = Object.getOwnPropertyDescriptor(cause, "status")?.value;
+      if (typeof code === "string" && typeof status === "number") {
+        return localizedCoreApiMessage(status, code, "");
+      }
+    }
+
+    if (cause && typeof cause === "object" && !(cause instanceof Error)) {
+      const code = Object.getOwnPropertyDescriptor(cause, "code")?.value;
+      const message = getCoreErrorMessage(code);
+      if (message) return message;
+    }
+  } catch {
+    return fallback;
+  }
+
+  return fallback;
 }
 
 export function employeeRequestExecutionErrorLabel(code: unknown) {
-  const normalized = String(code || "").trim();
-  return EMPLOYEE_REQUEST_ERROR_LABELS[normalized] || normalized || "تعذر تنفيذ الطلب.";
+  return coreErrorMessageOrFallback(code, "تعذر تنفيذ الطلب.");
 }
 
 export type EmployeeRequestStats = {

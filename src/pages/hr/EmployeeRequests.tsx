@@ -1,6 +1,6 @@
 import { DashboardSelectBridgeV2 } from "../../components/dashboard-v2/DashboardNativeControlBridgeV2";
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
@@ -392,8 +392,8 @@ function RequestForm({ type, employeeId, employeeName, language, onCreated, onCl
             fileMetadataId: metadata.id,
             storageKey: metadata.storageKey,
           });
-        } catch (uploadError) {
-          const reason = String((uploadError as Error)?.message || pick(language, "خطأ غير معروف", "Unknown error"));
+        } catch {
+          const reason = pick(language, "خطأ غير معروف", "Unknown error");
           creationWarning =
             pick(language, "تم إنشاء الطلب", "Request created") +
             " " + request.request_number + "، " +
@@ -403,7 +403,7 @@ function RequestForm({ type, employeeId, employeeName, language, onCreated, onCl
       }
       onCreated(request, creationWarning || undefined);
     } catch (cause) {
-      setError(language === "ar" ? employeeRequestErrorMessage(cause, String((cause as Error)?.message || "تعذر إرسال الطلب.")) : "Could not submit the request.");
+      setError(language === "ar" ? employeeRequestErrorMessage(cause, "تعذر إرسال الطلب.") : "Could not submit the request.");
     } finally {
       setBusy(false);
     }
@@ -511,7 +511,7 @@ function RequestDetail({ requestId, language, onBack, onChanged }: { requestId: 
   const load = useCallback(async () => {
     setLoading(true); setError("");
     try { setRequest(await getEmployeeRequest(requestId)); }
-    catch (cause) { setError(language === "ar" ? String((cause as Error)?.message || "تعذر تحميل الطلب.") : "Could not load the request."); }
+    catch { setError(language === "ar" ? "تعذر تحميل الطلب." : "Could not load the request."); }
     finally { setLoading(false); }
   }, [language, requestId]);
   useEffect(() => { void load(); }, [load]);
@@ -523,7 +523,7 @@ function RequestDetail({ requestId, language, onBack, onChanged }: { requestId: 
       await addEmployeeRequestComment(request.id, comment.trim());
       if (request.status === "needs_info") await employeeRequestAction(request.id, "answer-info", { version: request.version, note: comment.trim() });
       setComment(""); await load(); onChanged();
-    } catch (cause) { setError(language === "ar" ? String((cause as Error)?.message || "تعذر إرسال الرد.") : "Could not send the reply."); }
+    } catch { setError(language === "ar" ? "تعذر إرسال الرد." : "Could not send the reply."); }
     finally { setBusy(false); }
   };
 
@@ -537,7 +537,7 @@ function RequestDetail({ requestId, language, onBack, onChanged }: { requestId: 
       anchor.href = url; anchor.download = fileName || "attachment";
       document.body.appendChild(anchor); anchor.click(); anchor.remove();
       URL.revokeObjectURL(url);
-    } catch (cause) { setError(language === "ar" ? String((cause as Error)?.message || "تعذر تنزيل المرفق.") : "Could not download the attachment."); }
+    } catch { setError(language === "ar" ? "تعذر تنزيل المرفق." : "Could not download the attachment."); }
     finally { setBusy(false); }
   };
 
@@ -677,7 +677,7 @@ export default function EmployeeRequestsPage({ session, onPortalChange, onNewReq
   const load = useCallback(async () => {
     setLoading(true); setError("");
     try { setRows(await listMyEmployeeRequests({ type: typeFilter, status: statusFilter, limit: 200 })); }
-    catch (cause) { setError(language === "ar" ? String((cause as Error)?.message || "تعذر تحميل الطلبات.") : "Could not load requests."); }
+    catch { setError(language === "ar" ? "تعذر تحميل الطلبات." : "Could not load requests."); }
     finally { setLoading(false); }
   }, [language, statusFilter, typeFilter]);
   useEffect(() => { if (!requestId) void load(); }, [load, requestId]);
