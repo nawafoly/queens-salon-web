@@ -195,11 +195,13 @@ function assertLeaveRequestDecisionAllowed(
   payload,
   actionKey,
   input = {},
-  options = {}
+  options = {},
+  resolvedLeaveType = null
 ) {
   if (!['approve', 'execute'].includes(actionKey)) return;
 
-  const resolved = requireExplicitSaLeaveType(payload);
+  const resolved =
+    resolvedLeaveType || requireExplicitSaLeaveType(payload);
   const runtime = leaveDecisionRuntime(
     {
       leave_type: resolved.leaveType,
@@ -281,7 +283,7 @@ export async function createEmployeeRequest(
   assertGate(requestType);
 
   if (requestType === 'salary_certificate') {
-    return createSalaryCertificateRequest(db, salonId, data, actor);
+    return createSalaryCertificateRequest(db, salonId, data, actor, options);
   }
 
   if (requestType !== 'leave') {
@@ -289,7 +291,8 @@ export async function createEmployeeRequest(
       db,
       salonId,
       data,
-      actor
+      actor,
+      options
     );
   }
 
@@ -312,7 +315,8 @@ export async function createEmployeeRequest(
       payload: nextPayload,
       payload_json: undefined,
     },
-    actor
+    actor,
+    options
   );
 }
 
@@ -342,6 +346,7 @@ export async function transitionEmployeeRequest(
   const actionKey = cleanText(action).toLowerCase();
   const requestType = cleanText(row.request_type).toLowerCase();
   assertGate(requestType, actionKey);
+  let resolvedLeaveType = null;
 
   if (requestType === 'salary_certificate' && actionKey === 'approve') {
     assertSalaryCertificateApproval(input);
@@ -349,11 +354,16 @@ export async function transitionEmployeeRequest(
 
   if (requestType === 'leave') {
     const requestPayload = parsePayload(row.payload_json);
+    if (['approve', 'execute'].includes(actionKey)) {
+      resolvedLeaveType = requireExplicitSaLeaveType(requestPayload);
+    }
     // Resolve the signed-off financial decision before the compliance gate.
     // Otherwise approved custom leave would be rejected before execution
     // can reach the legacy executor's own approved-policy verification.
-    if (actionKey === 'execute' &&
-        ['other', 'other_hr_review'].includes(cleanText(requestPayload.leaveType).toLowerCase())) {
+    if (
+      actionKey === 'execute' &&
+      resolvedLeaveType?.leaveType === 'other_hr_review'
+    ) {
       const approvalEvent = await dbFirst(
         db,
         `SELECT payload_json FROM employee_request_events
@@ -377,7 +387,8 @@ export async function transitionEmployeeRequest(
       requestPayload,
       actionKey,
       input,
-      options
+      options,
+      resolvedLeaveType
     );
   }
 
@@ -385,8 +396,7 @@ export async function transitionEmployeeRequest(
     requestType === 'leave' &&
     actionKey === 'execute'
   ) {
-    const requestPayload = parsePayload(row.payload_json);
-    if (cleanText(requestPayload.leaveType).toLowerCase() === 'sick') {
+    if (resolvedLeaveType?.leaveType === 'sick') {
       const approvalEvent = await dbFirst(
         db,
         `SELECT payload_json

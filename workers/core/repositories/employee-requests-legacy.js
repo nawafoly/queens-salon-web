@@ -20,7 +20,12 @@ import {
 } from '../d1.js';
 import { AppError } from '../errors.js';
 import { decidePermissionRequest, permissionPayrollSummary } from './permissions.js';
-import { createLeave, decideLeave } from './leaves.js';
+import {
+  createLeave,
+  decideLeave,
+  requireExplicitSaLeaveType,
+} from './leaves.js';
+import { resolveEmployeeRequestIdentity } from './employee-request-ownership.js';
 
 export const EMPLOYEE_REQUEST_TYPES = new Set([
   'attendance_correction',
@@ -295,33 +300,6 @@ function validatePayload(type, rawPayload) {
   }
 }
 
-async function resolveEmployee(db, salonId, actor, data = {}) {
-  const requestedEmployeeId = normalizeId(data.employeeId || data.employee_id || actor.employeeId);
-  const requestedUid = cleanText(data.employeeUid || data.employee_uid || actor.uid);
-  let row = requestedEmployeeId
-    ? await dbFirst(
-        db,
-        'SELECT id, firebase_uid, name, email FROM employee_profiles WHERE salon_id = ? AND id = ? LIMIT 1',
-        [salonId, requestedEmployeeId]
-      )
-    : null;
-  if (!row && (requestedUid || requestedEmployeeId)) {
-    row = await dbFirst(
-      db,
-      'SELECT id, firebase_uid, name, email FROM employee_profiles WHERE salon_id = ? AND firebase_uid IN (?, ?) LIMIT 1',
-      [salonId, requestedUid || '', requestedEmployeeId || '']
-    );
-  }
-  const employeeId = normalizeId(row?.id || requestedEmployeeId);
-  if (!employeeId) throw new AppError(409, 'core_employee_request:employee_link_required');
-  return {
-    employeeId: requiredId(employeeId, 'employeeId'),
-    employeeUid: cleanText(row?.firebase_uid || requestedUid) || null,
-    employeeName: cleanText(row?.name || data.employeeName || actor.name) || null,
-    employeeEmail: cleanText(row?.email || data.employeeEmail || actor.email) || null,
-  };
-}
-
 async function allocateRequestNumber(db, salonId, type) {
   const year = Number(new Intl.DateTimeFormat('en', { timeZone: 'Asia/Riyadh', year: 'numeric' }).format(new Date()));
   const row = await dbFirst(
@@ -575,10 +553,19 @@ export async function getExceptionalFinancialPaymentPreview(
   };
 }
 
-export async function createEmployeeRequest(db, salonId, data, actor = {}) {
+export async function createEmployeeRequest(db, salonId, data, actor = {}, options = {}) {
   const type = cleanText(data.requestType || data.request_type).toLowerCase();
   if (!EMPLOYEE_REQUEST_TYPES.has(type)) throw new AppError(400, 'core_employee_request:invalid_type');
-  const identity = await resolveEmployee(db, salonId, actor, data);
+  const identity = await resolveEmployeeRequestIdentity(
+    db,
+    salonId,
+    actor,
+    data,
+    {
+      employeeSelfService: options.employeeSelfService === true,
+      authorizeCrossEmployee: options.authorizeCrossEmployee,
+    }
+  );
   let payload = validatePayload(type, data.payload || data.payload_json || data);
   if (type === 'exceptional_financial_payment') {
     const employment = await dbFirst(
@@ -878,6 +865,12 @@ async function createLeaveEffect(
   options = {},
   input = {}
 ) {
+  const resolvedLeaveType = requireExplicitSaLeaveType(payload);
+  payload = {
+    ...payload,
+    leaveType: resolvedLeaveType.leaveType,
+  };
+
   let leave = await dbFirst(
     db,
     `SELECT *
@@ -3018,10 +3011,13 @@ export async function transitionEmployeeRequest(db, salonId, idValue, action, in
   }[actionKey];
 
   if (actionStatus) {
+    const approvedLeaveType =
+      actionKey === 'approve' && row.request_type === 'leave'
+        ? requireExplicitSaLeaveType(parseJson(row.payload_json, {})).leaveType
+        : null;
     // Store the final approver's chosen financial policy in the immutable
     // approval event, not only in a transient browser dialog.
-    if (actionKey === 'approve' && row.request_type === 'leave' &&
-        ['other', 'other_hr_review'].includes(cleanText(parseJson(row.payload_json, {}).leaveType).toLowerCase())) {
+    if (approvedLeaveType === 'other_hr_review') {
       const manualPolicy = normalizeManualLeavePolicy(input);
       if (!manualPolicy) throw new AppError(409, 'core_leave:hr_review_resolution_required');
       if (options.manualLeavePolicyAuthorized !== true) throw new AppError(403, 'core_leave:manual_policy_forbidden');
@@ -3081,6 +3077,10 @@ export async function transitionEmployeeRequest(db, salonId, idValue, action, in
     if (options.ownOnly) {
       throw new AppError(403, 'core_employee_request:employee_action_forbidden');
     }
+    const executionLeaveType =
+      row.request_type === 'leave'
+        ? requireExplicitSaLeaveType(parseJson(row.payload_json, {})).leaveType
+        : null;
     if (row.status === 'approved') {
       const started = await updateStatus(db, salonId, row, 'executing', { ...input, eventType: 'execution_started', idempotencyKey: input.idempotencyKey || `execute:${row.version + 1}` }, actor);
       row = started.updated;
@@ -3096,8 +3096,7 @@ export async function transitionEmployeeRequest(db, salonId, idValue, action, in
       throw new AppError(409, 'core_employee_request:execute_requires_approval');
     }
     try {
-      if (row.request_type === 'leave' &&
-          ['other', 'other_hr_review'].includes(cleanText(parseJson(row.payload_json, {}).leaveType).toLowerCase())) {
+      if (executionLeaveType === 'other_hr_review') {
         const approvedEvent = await dbFirst(db,
           `SELECT payload_json FROM employee_request_events
              WHERE salon_id = ? AND request_id = ? AND to_status = 'approved'

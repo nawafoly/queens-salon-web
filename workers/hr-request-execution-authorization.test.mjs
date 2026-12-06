@@ -20,7 +20,7 @@ assert.ok(start >= 0);
 const transition = source.slice(start);
 
 const guard = transition.match(
-  /if \(actionKey === 'execute'\) \{\s*(if \(options\.ownOnly\) \{[\s\S]*?\})\s*if \(row\.status === 'approved'\)/
+  /if \(actionKey === 'execute'\) \{\s*(if \(options\.ownOnly\) \{\s*throw new AppError\(403, 'core_employee_request:employee_action_forbidden'\);\s*\})/
 );
 
 assert.ok(guard, "Execution authorization guard missing");

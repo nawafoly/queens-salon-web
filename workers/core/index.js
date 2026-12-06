@@ -2470,7 +2470,14 @@ async function dispatch(ctx, route, method, body, query, env) {
       }
       if (method === "POST") {
         if (!leaveScoped || !canManageLeaves) requirePermission(ctx, "employee_requests.manage");
-        return createEmployeeRequest(db, ctx.salonId, body, actorInfo);
+        return createEmployeeRequest(db, ctx.salonId, body, actorInfo, {
+          authorizeCrossEmployee: () => {
+            if (!leaveScoped || !canManageLeaves) {
+              requirePermission(ctx, "employee_requests.manage");
+            }
+            return true;
+          },
+        });
       }
       break;
     }

@@ -19,6 +19,17 @@ test("registry translates leave type, annual entitlement, sick and statutory err
   assert.match(getCoreErrorMessage("core_special_leave:maternity_specialized_runtime_required"), /مسار التحقق المخصص/);
 });
 
+test("employee identity ownership errors have localized registry entries", () => {
+  assert.match(
+    getCoreErrorMessage("core_employee_request:employee_identity_mismatch"),
+    /هوية الموظفة الحالية/
+  );
+  assert.match(
+    getCoreErrorMessage("core_employee_request:employee_not_found"),
+    /مساحة المؤسسة الحالية/
+  );
+});
+
 test("every literal sick and special leave server error has a user-facing translation", async () => {
   const [sickSource, specialSource, leaveSource] = await Promise.all([
     readFile(new URL("../workers/core/repositories/sick-leave.js", import.meta.url), "utf8"),

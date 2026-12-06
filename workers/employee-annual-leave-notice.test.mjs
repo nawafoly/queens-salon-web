@@ -40,5 +40,8 @@ test('self-service route explicitly enables the Core guard while admin creation 
   const repo = await readFile(new URL('./core/repositories/employee-requests.js', import.meta.url), 'utf8');
   assert.match(router, /createEmployeeRequest\(db, ctx\.salonId, body, actorInfo, \{ employeeSelfService: true \}\)/);
   assert.match(repo, /if \(options\.employeeSelfService === true\) \{\s*assertEmployeeAnnualLeaveNotice/);
-  assert.match(router, /case "employee-requests":[\s\S]*?return createEmployeeRequest\(db, ctx\.salonId, body, actorInfo\)/);
+  assert.match(
+    router,
+    /case "employee-requests":[\s\S]*?if \(!leaveScoped \|\| !canManageLeaves\) requirePermission\(ctx, "employee_requests\.manage"\);[\s\S]*?authorizeCrossEmployee: \(\) => \{\s*if \(!leaveScoped \|\| !canManageLeaves\) \{\s*requirePermission\(ctx, "employee_requests\.manage"\);\s*\}\s*return true;/
+  );
 });

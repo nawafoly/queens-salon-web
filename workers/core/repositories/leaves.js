@@ -227,22 +227,8 @@ export function requireExplicitSaLeaveType(data = {}) {
     );
   }
 
-  const normalizedValues = values.map(
-    value => value.trim().toLowerCase()
-  );
-
-  const raw = normalizedValues[0];
-
-  if (
-    normalizedValues.some(value => value !== raw)
-  ) {
-    throw new AppError(
-      400,
-      'core_leave:conflicting_leave_type'
-    );
-  }
-
-  if (!raw) {
+  const normalizedValues = values.map(value => value.trim().toLowerCase());
+  if (normalizedValues.some(value => !value)) {
     throw new AppError(
       400,
       'core_leave:leave_type_required',
@@ -250,21 +236,25 @@ export function requireExplicitSaLeaveType(data = {}) {
     );
   }
 
-  // Only an explicitly recognized compatibility alias
-  // may enter the existing manual HR review workflow.
-
-  if (
-    raw !== 'other' &&
-    !EXPLICIT_SA_LEAVE_TYPES.has(raw)
-  ) {
+  const canonicalValues = normalizedValues.map(value => {
+    if (value === 'other') return SA_LEAVE_TYPES.otherHrReview;
+    if (EXPLICIT_SA_LEAVE_TYPES.has(value)) return value;
     throw new AppError(
       400,
       'core_leave:invalid_leave_type'
     );
+  });
+
+  if (canonicalValues.some(value => value !== canonicalValues[0])) {
+    throw new AppError(
+      400,
+      'core_leave:conflicting_leave_type'
+    );
   }
 
-  const leaveType = normalizeSaLeaveType(raw);
-  const policy = getSaLeaveTypePolicy(raw);
+  const raw = normalizedValues[0];
+  const leaveType = canonicalValues[0];
+  const policy = getSaLeaveTypePolicy(leaveType);
 
   return {
     rawLeaveType: raw,

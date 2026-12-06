@@ -57,6 +57,8 @@ export const CORE_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.free
   "core_employee_request:overtime_overlap": "يوجد أوفرتايم مسجل للموظفة يتداخل مع نفس الفترة.",
   "core_employee_request:invalid_leave_range": "تاريخ نهاية الإجازة يجب ألا يسبق تاريخ البداية.",
   "core_employee_request:employee_link_required": "الحساب غير مربوط بملف موظفة.",
+  "core_employee_request:employee_identity_mismatch": "تعذر التحقق من ربط الطلب بهوية الموظفة الحالية. حدّثي بيانات الدخول أو تواصلي مع إدارة الصالون.",
+  "core_employee_request:employee_not_found": "تعذر العثور على ملف الموظفة داخل مساحة المؤسسة الحالية.",
   "core_employee_request:not_found": "الطلب غير موجود أو لا تملك صلاحية عرضه.",
   "core_employee_request:attendance_target_required": "حدد البصمة المطلوب تعديلها بإدخال الوقت الحالي الصحيح أو استخدم نوع إضافة بصمة.",
   "core_employee_request:invalid_requested_days": "عدد أيام الإجازة المطلوب تعويضها يجب أن يكون بين نصف يوم و60 يومًا وبزيادات نصف يوم.",

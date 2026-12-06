@@ -99,8 +99,6 @@ for (const value of [null, [], "annual", 1]) {
 for (const fields of [
   { leaveType: "annual", leave_type: "sick" },
   { leaveType: "sick", leave_type: "annual" },
-  { leaveType: "annual", leave_type: "" },
-  { leaveType: "", leave_type: "annual" },
   { leaveType: "other", leave_type: "annual" },
   { leaveType: "annual", leave_type: "other" },
 ]) {
@@ -109,6 +107,15 @@ for (const fields of [
       fields,
       "core_leave:conflicting_leave_type"
     );
+  });
+}
+
+for (const fields of [
+  { leaveType: "annual", leave_type: "" },
+  { leaveType: "", leave_type: "annual" },
+]) {
+  test("malformed type alias is not treated as a recognized conflict: " + JSON.stringify(fields), () => {
+    expectError(fields, "core_leave:leave_type_required");
   });
 }
 
@@ -135,6 +142,19 @@ test("matching aliases normalize consistently", () => {
     "annual"
   );
 });
+
+for (const input of [
+  { leaveType: "other_hr_review", leave_type: "other" },
+  { leaveType: "other", leave_type: "other_hr_review" },
+  { leaveType: " OTHER_HR_REVIEW ", leave_type: " other " },
+]) {
+  test("equivalent legacy aliases resolve semantically: " + JSON.stringify(input), () => {
+    assert.equal(
+      requireExplicitSaLeaveType(input).leaveType,
+      "other_hr_review"
+    );
+  });
+}
 
 test("null primary field preserves supported secondary field", () => {
   assert.equal(

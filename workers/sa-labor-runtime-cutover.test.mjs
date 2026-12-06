@@ -112,9 +112,11 @@ test("canonical leave policy protects sick leave and routes emergency leave to a
     /\bgetSaLeaveTypePolicy\b/
   );
 
+  assert.match(core, /const canonicalValues = normalizedValues\.map/);
+  assert.match(core, /value === 'other'\) return SA_LEAVE_TYPES\.otherHrReview/);
   assert.match(
     core,
-    /const policy = getSaLeaveTypePolicy\(raw\)/
+    /const leaveType = canonicalValues\[0\];\s*const policy = getSaLeaveTypePolicy\(leaveType\)/
   );
 
   const expectedPolicies = [

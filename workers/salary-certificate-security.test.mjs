@@ -3,26 +3,27 @@ import test from 'node:test';
 import fs from 'node:fs/promises';
 
 const repoSource = await fs.readFile(new URL('./core/repositories/salary-certificate-requests.js', import.meta.url), 'utf8');
+const ownershipSource = await fs.readFile(new URL('./core/repositories/employee-request-ownership.js', import.meta.url), 'utf8');
 const migrationSource = await fs.readFile(new URL('../migrations/core/0067_salary_certificate_request_type.sql', import.meta.url), 'utf8');
 
-test('salary certificate self-service identity stays actor-bound and cross-employee targeting requires management permission', () => {
-  assert.match(repoSource, /const actorEmployeeId = cleanText\(actor\.employeeId\)/);
-  assert.match(repoSource, /const actorUid = cleanText\(actor\.uid\)/);
-  assert.match(repoSource, /const requestedEmployeeId = cleanText\(data\.employeeId \|\| data\.employee_id\)/);
-  assert.match(repoSource, /const requestedEmployeeUid = cleanText\(data\.employeeUid \|\| data\.employee_uid\)/);
-  assert.match(repoSource, /const crossEmployeeTarget = Boolean\(/);
+test('salary certificates use shared actor-bound identity resolution and retain management authorization', () => {
+  assert.match(repoSource, /resolveEmployeeRequestIdentity/);
+  assert.match(repoSource, /employeeSelfService: options\.employeeSelfService === true/);
+  assert.match(repoSource, /authorizeCrossEmployee:/);
   assert.match(repoSource, /actorCanManageEmployeeRequests\(db, salonId, actor\)/);
   assert.match(repoSource, /employee_requests\.manage/);
   assert.match(repoSource, /directEffect === 'deny'/);
-  assert.match(repoSource, /core_employee_request:cross_employee_forbidden/);
+  assert.match(ownershipSource, /EMPLOYEE_ID_FIELDS = \['employeeId', 'employee_id'\]/);
+  assert.match(ownershipSource, /EMPLOYEE_UID_FIELDS = \['employeeUid', 'employee_uid'\]/);
+  assert.match(ownershipSource, /options\.employeeSelfService === true/);
+  assert.match(ownershipSource, /core_employee_request:cross_employee_forbidden/);
+  assert.match(ownershipSource, /core_employee_request:employee_identity_mismatch/);
 });
 
 test('salary certificate management targeting remains tenant-scoped', () => {
-  assert.match(
-    repoSource,
-    /FROM employee_profiles\s+WHERE salon_id = \?\s+AND \(id = \? OR firebase_uid = \? OR firebase_uid = \?\)/
-  );
-  assert.match(repoSource, /core_employee_request:employee_not_found/);
+  assert.match(ownershipSource, /const predicates = \['salon_id = \?'\]/);
+  assert.match(ownershipSource, /FROM employee_profiles/);
+  assert.match(ownershipSource, /core_employee_request:employee_not_found/);
 });
 
 test('salary certificate request type migration preserves the dependent reference-gap view', () => {

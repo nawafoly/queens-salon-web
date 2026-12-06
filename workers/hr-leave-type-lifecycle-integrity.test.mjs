@@ -95,6 +95,17 @@ test("matching aliases collapse to one canonical field", () => {
     leave_type: "annual",
   });
 
+  for (const input of [
+    { leaveType: "other_hr_review", leave_type: "other" },
+    { leaveType: "other", leave_type: "other_hr_review" },
+  ]) {
+    test("equivalent other aliases collapse to one canonical field: " + JSON.stringify(input), () => {
+      assert.deepEqual(canonicalize(input), {
+        leaveType: "other_hr_review",
+      });
+    });
+  }
+
   assert.deepEqual(stored, {
     leaveType: "annual",
   });
