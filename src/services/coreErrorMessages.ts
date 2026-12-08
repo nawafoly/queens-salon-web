@@ -71,6 +71,7 @@ export const CORE_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.free
   "core_employee_request:invalid_overtime_compensation_mode": "طريقة تعويض العمل الإضافي غير صالحة.",
   "core_employee_request:overtime_comp_time_consent_required": "يلزم تسجيل موافقة الموظفة قبل تحويل تعويض العمل الإضافي إلى رصيد وقت تعويضي.",
   "core_employee_request:execution_reference_missing": "تعذر إكمال التنفيذ لأن المرجع التشغيلي الأساسي لم يُسجل. أعد المحاولة بعد مراجعة السجل.",
+  "core_employee_request:execution_recovery_requires_review": "تعذر استعادة التنفيذ تلقائيًا دون تجاوز السياسات أو الأدلة المتاحة. يلزم مراجعة الطلب قبل إعادة المحاولة.",
   "core_employee_request:financial_payment_acknowledgement_required": "يجب الموافقة على الإقرار قبل إرسال طلب الصرف المالي.",
   "core_employee_request:financial_payment_signature_required": "يجب توقيع طلب الصرف المالي بخط اليد قبل الإرسال.",
   "core_employee_request:financial_payment_not_applied": "تعذر تسجيل أثر طلب التعويض المالي. تحققي من حالة الطلب قبل إعادة المحاولة.",

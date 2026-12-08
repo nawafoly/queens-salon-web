@@ -3,6 +3,7 @@
 // cannot enter legally-invalid leave-cash or ambiguous leave-type paths.
 
 import {
+  dbAll,
   cleanText,
   dbFirst,
 } from '../d1.js';
@@ -17,6 +18,7 @@ import { executeStatutoryOvertimeRequest } from './employee-request-overtime.js'
 import { createSalaryCertificateRequest } from './salary-certificate-requests.js';
 import {
   createEmployeeRequest as legacyCreateEmployeeRequest,
+  markInterruptedEmployeeRequestForReview,
   transitionEmployeeRequest as legacyTransitionEmployeeRequest,
 } from './employee-requests-legacy.js';
 
@@ -320,6 +322,243 @@ export async function createEmployeeRequest(
   );
 }
 
+export async function recoverInterruptedEmployeeRequestExecutions(
+  db,
+  salonId,
+  options = {}
+) {
+  // Staleness only selects candidates; each attempt still requires durable execution and business evidence below.
+  const rows = await dbAll(
+    db,
+    `SELECT *
+       FROM employee_requests
+      WHERE salon_id = ?
+        AND status = 'executing'
+        AND execution_status = 'running'
+        AND (
+          execution_started_at IS NULL
+          OR julianday(execution_started_at) IS NULL
+          OR julianday(execution_started_at) <= julianday('now', '-5 minutes')
+        )
+        AND request_type IN (
+          'leave',
+          'salary_advance',
+          'exceptional_financial_payment',
+          'overtime'
+        )
+      ORDER BY execution_started_at, id`,
+    [salonId]
+  );
+  const actor = {
+    uid: 'system:employee-request-recovery',
+    name: 'استعادة النظام',
+    role: 'system',
+  };
+  const result = { recovered: 0, requiresReview: 0, errors: 0 };
+
+  for (const row of rows) {
+    if (row.request_type === 'exceptional_financial_payment') {
+      try {
+        await markInterruptedEmployeeRequestForReview(
+          db,
+          salonId,
+          row,
+          actor
+        );
+        result.requiresReview += 1;
+      } catch (error) {
+        const latest = await dbFirst(
+          db,
+          `SELECT status, execution_status, version
+             FROM employee_requests
+            WHERE salon_id = ? AND id = ? LIMIT 1`,
+          [salonId, row.id]
+        );
+        if (
+          latest?.execution_status === 'failed' ||
+          latest?.status === 'completed' ||
+          (
+            latest?.status === 'executing' &&
+            latest.execution_status === 'running' &&
+            Number(latest.version) !== Number(row.version)
+          )
+        ) {
+          continue;
+        }
+        console.error('employee_request_recovery_review_failed', {
+          requestId: row.id,
+          message: cleanText(error?.message || error?.name || 'recovery_review_failed'),
+        });
+        result.errors += 1;
+      }
+      continue;
+    }
+
+    const executionEvent = await dbFirst(
+      db,
+      `SELECT payload_json
+         FROM employee_request_events
+        WHERE salon_id = ? AND request_id = ?
+          AND event_type IN ('execution_started', 'execution_retried')
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1`,
+      [salonId, row.id]
+    );
+    const eventPayload = parsePayload(executionEvent?.payload_json);
+    const hasPersistedInput =
+      Object.prototype.hasOwnProperty.call(eventPayload, 'executionInput') &&
+      eventPayload.executionInput &&
+      typeof eventPayload.executionInput === 'object' &&
+      !Array.isArray(eventPayload.executionInput);
+    let executionInput = hasPersistedInput
+      ? { ...eventPayload.executionInput }
+      : {};
+
+    let source = null;
+    if (row.request_type === 'leave') {
+      source = await dbFirst(
+        db,
+        `SELECT id, status
+           FROM employee_leaves
+          WHERE salon_id = ? AND request_id = ? AND employee_id = ?
+            AND status IN ('pending', 'approved')
+          LIMIT 1`,
+        [salonId, row.id, row.employee_id]
+      );
+    } else if (row.request_type === 'salary_advance') {
+      source = await dbFirst(
+        db,
+        `SELECT *
+           FROM salary_advances
+          WHERE salon_id = ? AND request_id = ? AND employee_id = ?
+          LIMIT 1`,
+        [salonId, row.id, row.employee_id]
+      );
+    } else if (row.request_type === 'overtime') {
+      source = await dbFirst(
+        db,
+        `SELECT id, payroll_month
+           FROM employee_overtime_records
+          WHERE salon_id = ? AND request_id = ? AND employee_id = ?
+          LIMIT 1`,
+        [salonId, row.id, row.employee_id]
+      );
+    }
+
+    const hasExecutionEvidence =
+      Boolean(executionEvent) &&
+      (
+        Boolean(source) ||
+        row.request_type === 'leave' ||
+        (
+          hasPersistedInput &&
+          (
+            (
+              row.request_type === 'salary_advance' &&
+              Number.isInteger(Number(executionInput.approvedHalalas)) &&
+              Number(executionInput.approvedHalalas) > 0 &&
+              cleanText(executionInput.financialReference) &&
+              cleanText(executionInput.firstDeductionMonth)
+            )
+          )
+        )
+      );
+
+    if (!hasExecutionEvidence) {
+      try {
+        await markInterruptedEmployeeRequestForReview(
+          db,
+          salonId,
+          row,
+          actor
+        );
+        result.requiresReview += 1;
+      } catch (error) {
+        const latest = await dbFirst(
+          db,
+          `SELECT status, execution_status, version
+             FROM employee_requests
+            WHERE salon_id = ? AND id = ? LIMIT 1`,
+          [salonId, row.id]
+        );
+        if (latest?.execution_status === 'failed' || latest?.status === 'completed') {
+          continue;
+        }
+        if (
+          latest?.status === 'executing' &&
+          latest.execution_status === 'running' &&
+          Number(latest.version) !== Number(row.version)
+        ) {
+          continue;
+        }
+        console.error('employee_request_recovery_review_failed', {
+          requestId: row.id,
+          message: cleanText(error?.message || error?.name || 'recovery_review_failed'),
+        });
+        result.errors += 1;
+      }
+      continue;
+    }
+
+    if (row.request_type === 'salary_advance' && source) {
+      executionInput.approvedHalalas = Number(source.approved_halalas);
+      executionInput.firstDeductionMonth = cleanText(source.first_deduction_month);
+      executionInput.financialReference = cleanText(source.financial_reference);
+    }
+
+    try {
+      await transitionEmployeeRequest(
+        db,
+        salonId,
+        row.id,
+        'execute',
+        {
+          ...executionInput,
+          version: row.version,
+          idempotencyKey: `execution_recovery:${row.id}:${row.execution_attempts}`,
+        },
+        actor,
+        {
+          ...options,
+          recoverInterrupted: true,
+          recoveryEvidence: true,
+        }
+      );
+      result.recovered += 1;
+    } catch (error) {
+      const latest = await dbFirst(
+        db,
+        `SELECT status, execution_status, source_reference_id, version
+           FROM employee_requests
+          WHERE salon_id = ? AND id = ? LIMIT 1`,
+        [salonId, row.id]
+      );
+      if (
+        latest?.status === 'completed' &&
+        latest.execution_status === 'completed' &&
+        cleanText(latest.source_reference_id)
+      ) {
+        result.recovered += 1;
+        continue;
+      }
+      if (
+        latest?.status === 'executing' &&
+        latest.execution_status === 'running' &&
+        Number(row.version) !== Number(latest.version)
+      ) {
+        continue;
+      }
+      console.error('employee_request_recovery_failed', {
+        requestId: row.id,
+        message: cleanText(error?.message || error?.name || 'recovery_failed'),
+      });
+      result.errors += 1;
+    }
+  }
+
+  return result;
+}
+
 export async function transitionEmployeeRequest(
   db,
   salonId,
@@ -382,6 +621,9 @@ export async function transitionEmployeeRequest(
         }
       }
       input = { ...input, manualLeavePolicy: approvedPolicy };
+      if (options.recoverInterrupted === true) {
+        options = { ...options, manualLeavePolicyAuthorized: true };
+      }
     }
     assertLeaveRequestDecisionAllowed(
       requestPayload,
@@ -426,6 +668,28 @@ export async function transitionEmployeeRequest(
         'core_employee_request:employee_action_forbidden'
       );
     }
+    if (options.recoverInterrupted === true) {
+      const existingOvertime = await dbFirst(
+        db,
+        `SELECT id
+           FROM employee_overtime_records
+          WHERE salon_id = ? AND request_id = ? AND employee_id = ?
+          LIMIT 1`,
+        [salonId, cleanText(idValue), row.employee_id]
+      );
+      if (!existingOvertime) {
+        throw new AppError(409, 'core_employee_request:execution_recovery_requires_review');
+      }
+      return legacyTransitionEmployeeRequest(
+        db,
+        salonId,
+        idValue,
+        action,
+        input,
+        actor,
+        options
+      );
+    }
     return executeStatutoryOvertimeRequest(
       db,
       salonId,
@@ -446,17 +710,37 @@ export async function transitionEmployeeRequest(
       );
     }
     const salaryAdvancePayload = parsePayload(row.payload_json);
-    input = normalizeSalaryAdvanceExecution(
-      salaryAdvancePayload,
-      input
-    );
-    await assertSalaryAdvanceSchedulePossible(
-      db,
-      salonId,
-      row.employee_id,
-      salaryAdvancePayload,
-      input
-    );
+    const existingAdvance = options.recoverInterrupted === true
+      ? await dbFirst(
+          db,
+          `SELECT approved_halalas, first_deduction_month,
+                  financial_reference
+             FROM salary_advances
+            WHERE salon_id = ? AND request_id = ? AND employee_id = ?
+            LIMIT 1`,
+          [salonId, cleanText(idValue), row.employee_id]
+        )
+      : null;
+    if (existingAdvance) {
+      input = {
+        ...input,
+        approvedHalalas: Number(existingAdvance.approved_halalas),
+        firstDeductionMonth: cleanText(existingAdvance.first_deduction_month),
+        financialReference: cleanText(existingAdvance.financial_reference),
+      };
+    } else {
+      input = normalizeSalaryAdvanceExecution(
+        salaryAdvancePayload,
+        input
+      );
+      await assertSalaryAdvanceSchedulePossible(
+        db,
+        salonId,
+        row.employee_id,
+        salaryAdvancePayload,
+        input
+      );
+    }
   }
 
   const transitioned = await legacyTransitionEmployeeRequest(

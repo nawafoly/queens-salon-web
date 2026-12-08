@@ -442,12 +442,10 @@ export async function createLeave(
     ? ', ?, ?, ?'
     : '';
 
-  const canonicalPolicy = adminDirect
-    ? options.canonicalPolicy
-    : null;
+  const canonicalPolicy = options.canonicalPolicy || null;
 
   if (
-    adminDirect &&
+    registration &&
     (
       !canonicalPolicy ||
       !cleanText(canonicalPolicy.policy_version) ||

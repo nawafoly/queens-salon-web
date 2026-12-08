@@ -86,6 +86,64 @@ function parseJson(value, fallback = {}) {
   }
 }
 
+const EXECUTION_INPUT_FIELDS = [
+  'approvedMinutes',
+  'approvedHalalas',
+  'approvedAmount',
+  'firstDeductionMonth',
+  'financialReference',
+  'payrollMonth',
+  'compensationMode',
+  'employeeConsentAt',
+  'employeeConsentReference',
+  'externalReference',
+  'manualLeavePolicy',
+  'documentationVerified',
+  'finalWorkingDay',
+  'confirmClearance',
+  'confirmTerminate',
+];
+
+function executionInputSnapshot(input = {}) {
+  const snapshot = {};
+  for (const field of EXECUTION_INPUT_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(input, field)) continue;
+    const value = input[field];
+    if (
+      value === null ||
+      typeof value === 'string' ||
+      typeof value === 'number' ||
+      typeof value === 'boolean'
+    ) {
+      snapshot[field] = value;
+    } else if (
+      field === 'manualLeavePolicy' &&
+      value &&
+      typeof value === 'object' &&
+      !Array.isArray(value)
+    ) {
+      snapshot[field] = {
+        deductFromBalance: value.deductFromBalance,
+        affectsPayroll: value.affectsPayroll,
+      };
+    }
+  }
+  return snapshot;
+}
+
+function executionEventPayload(input = {}) {
+  const payload =
+    input.payload &&
+    typeof input.payload === 'object' &&
+    !Array.isArray(input.payload)
+      ? input.payload
+      : {};
+  return {
+    ...payload,
+    executionInput: executionInputSnapshot(input),
+  };
+}
+
 function json(value) {
   return JSON.stringify(value ?? {});
 }
@@ -400,6 +458,89 @@ async function notifyManagement(db, salonId, row, eventId, title, body, actorUid
 
 async function notifyEmployee(db, salonId, row, eventId, title, body, actorUid) {
   await insertNotification(db, salonId, row.employee_uid, { eventId, title, body, requestId: row.id, actorUid });
+}
+
+export async function markInterruptedEmployeeRequestForReview(
+  db,
+  salonId,
+  row,
+  actor = {}
+) {
+  const now = nowIso();
+  const updatedSnapshot = {
+    ...row,
+    execution_status: 'failed',
+    execution_error: 'core_employee_request:execution_recovery_requires_review',
+    updated_at: now,
+    version: Number(row.version) + 1,
+  };
+  const snapshot = actorSnapshot(actor);
+  const eventKey = `execution_recovery_review:${row.id}:${row.version}`;
+  const results = await dbBatch(db, [
+    {
+      sql: `INSERT OR IGNORE INTO employee_request_events
+        (id, salon_id, request_id, request_number, event_type, from_status, to_status,
+         actor_uid, actor_email, actor_name, actor_role, note, payload_json, before_json,
+         after_json, request_idempotency_key, ip, user_agent, created_at)
+       SELECT ?, ?, ?, ?, 'execution_recovery_review', 'executing', 'executing',
+              ?, ?, ?, ?, 'Automatic recovery was not safe; manual review is required.',
+              ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (
+          SELECT 1 FROM employee_requests
+           WHERE salon_id = ? AND id = ? AND version = ?
+             AND status = 'executing' AND execution_status = 'running'
+        )`,
+      params: [
+        generatedId('request_event'),
+        salonId,
+        row.id,
+        row.request_number,
+        snapshot.uid || null,
+        snapshot.email || null,
+        snapshot.name || null,
+        snapshot.role || null,
+        json({ reason: 'execution_recovery_requires_review' }),
+        json(requestSummary(row)),
+        json(requestSummary(updatedSnapshot)),
+        eventKey,
+        snapshot.ip || null,
+        snapshot.userAgent || null,
+        now,
+        salonId,
+        row.id,
+        row.version,
+      ],
+    },
+    {
+      sql: `UPDATE employee_requests
+               SET execution_status = 'failed',
+                   execution_error = 'core_employee_request:execution_recovery_requires_review',
+                   updated_at = ?,
+                   updated_by_uid = ?,
+                   version = version + 1
+             WHERE salon_id = ? AND id = ? AND version = ?
+               AND status = 'executing' AND execution_status = 'running'
+               AND EXISTS (
+                 SELECT 1 FROM employee_request_events
+                  WHERE salon_id = ? AND request_id = ?
+                    AND request_idempotency_key = ?
+               )`,
+      params: [
+        now,
+        snapshot.uid || null,
+        salonId,
+        row.id,
+        row.version,
+        salonId,
+        row.id,
+        eventKey,
+      ],
+    },
+  ]);
+  if (changes(results?.[1]) !== 1) {
+    throw new AppError(409, 'core_employee_request:version_conflict');
+  }
+  return requestSummary(await getRow(db, salonId, row.id));
 }
 
 async function insertConversationMessage(db, salonId, row, bodyValue, visibility, actor = {}, idempotencyKeyValue) {
@@ -722,6 +863,95 @@ async function updateStatus(db, salonId, row, toStatus, input, actor) {
   if (changes(results?.[0]) !== 1) throw new AppError(409, 'core_employee_request:version_conflict');
   const updated = await getRow(db, salonId, row.id);
   return { updated, eventId };
+}
+
+async function retryExecutionAttempt(db, salonId, row, input, actor) {
+  const now = nowIso();
+  const snapshot = actorSnapshot(actor);
+  const requestedEventKey = cleanText(input.idempotencyKey).slice(0, 200);
+  const eventKey = requestedEventKey
+    ? `${requestedEventKey}:execution_retried:${row.version + 1}`
+    : `execution_retried:${row.version + 1}`;
+  const updatedSnapshot = {
+    ...row,
+    execution_status: 'running',
+    execution_error: null,
+    execution_attempts: Number(row.execution_attempts || 0) + 1,
+    execution_started_at: now,
+    updated_at: now,
+    updated_by_uid: cleanText(actor.uid) || null,
+    version: Number(row.version) + 1,
+  };
+  const results = await dbBatch(db, [
+    {
+      sql: `INSERT OR IGNORE INTO employee_request_events
+        (id, salon_id, request_id, request_number, event_type, from_status, to_status,
+         actor_uid, actor_email, actor_name, actor_role, note, payload_json, before_json,
+         after_json, request_idempotency_key, ip, user_agent, created_at)
+       SELECT ?, ?, ?, ?, 'execution_retried', 'executing', 'executing',
+              ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (
+          SELECT 1 FROM employee_requests
+           WHERE salon_id = ? AND id = ? AND version = ?
+             AND status = 'executing' AND execution_status = ?
+        )`,
+      params: [
+        generatedId('request_event'),
+        salonId,
+        row.id,
+        row.request_number,
+        snapshot.uid || null,
+        snapshot.email || null,
+        snapshot.name || null,
+        snapshot.role || null,
+        optionalText(input.note) || 'Execution resumed from durable evidence.',
+        json({ executionInput: executionInputSnapshot(input) }),
+        json(requestSummary(row)),
+        json(requestSummary(updatedSnapshot)),
+        eventKey,
+        snapshot.ip || null,
+        snapshot.userAgent || null,
+        now,
+        salonId,
+        row.id,
+        row.version,
+        row.execution_status,
+      ],
+    },
+    {
+      sql: `UPDATE employee_requests
+               SET execution_status = 'running',
+                   execution_error = NULL,
+                   execution_attempts = execution_attempts + 1,
+                   execution_started_at = ?,
+                   updated_at = ?,
+                   updated_by_uid = ?,
+                   version = version + 1
+             WHERE salon_id = ? AND id = ? AND version = ?
+               AND status = 'executing' AND execution_status = ?
+               AND EXISTS (
+                 SELECT 1 FROM employee_request_events
+                  WHERE salon_id = ? AND request_id = ?
+                    AND request_idempotency_key = ?
+               )`,
+      params: [
+        now,
+        now,
+        cleanText(actor.uid) || null,
+        salonId,
+        row.id,
+        row.version,
+        row.execution_status,
+        salonId,
+        row.id,
+        eventKey,
+      ],
+    },
+  ]);
+  if (changes(results?.[1]) !== 1) {
+    throw new AppError(409, 'core_employee_request:version_conflict');
+  }
+  return getRow(db, salonId, row.id);
 }
 
 async function refreshPermissionPayrollEntries(db, salonId, employeeId, dateKey) {
@@ -1094,43 +1324,19 @@ async function createLeaveEffect(
             payload.hrNote
           ) || null,
       },
-      actor
+      actor,
+      {
+        ...options,
+        registration: {
+          ...(options.registration || {}),
+          source: 'employee_request',
+        },
+        manualPolicy,
+      }
     );
 
     createdHere = true;
   }
-
-  if (
-    manualPolicy &&
-    cleanText(leave.status).toLowerCase() === 'pending'
-  ) {
-    await dbRun(
-      db,
-      `UPDATE employee_leaves
-          SET deduct_from_balance = ?,
-              affects_payroll = ?,
-              statutory_review_required = 0,
-              legal_basis = 'HR_MANUAL_POLICY',
-              updated_at = ?
-        WHERE salon_id = ?
-          AND id = ?
-          AND status = 'pending'`,
-      [
-        policy.deductFromBalance ? 1 : 0,
-        policy.affectsPayroll ? 1 : 0,
-        nowIso(),
-        salonId,
-        leave.id,
-      ]
-    );
-
-    leave = await dbFirst(
-      db,
-      'SELECT * FROM employee_leaves WHERE salon_id = ? AND id = ? LIMIT 1',
-      [salonId, leave.id]
-    );
-  }
-
 
   try {
     if (
@@ -1814,7 +2020,20 @@ async function refreshPayrollFinancials(db, salonId, employeeId, payrollMonth) {
 
 async function executeOvertime(db, salonId, row, payload, actor, input) {
   const existing = await dbFirst(db, `SELECT * FROM employee_overtime_records WHERE salon_id = ? AND request_id = ? LIMIT 1`, [salonId, row.id]);
-  if (existing) return { sourceType: 'overtime', sourceId: existing.id, before: null, after: existing };
+  if (existing) {
+    const payrollEntryId = await refreshPayrollFinancials(
+      db,
+      salonId,
+      row.employee_id,
+      existing.payroll_month
+    );
+    return {
+      sourceType: 'overtime',
+      sourceId: existing.id,
+      before: null,
+      after: { ...existing, payrollEntryId },
+    };
+  }
   const sameDay = await dbAll(db, `SELECT start_time, end_time FROM employee_overtime_records WHERE salon_id = ? AND employee_id = ? AND date_key = ?`, [salonId, row.employee_id, payload.date]);
   if (sameDay.some((item) => intervalsOverlap(payload.startTime, payload.endTime, item.start_time, item.end_time))) {
     throw new AppError(409, 'core_employee_request:overtime_overlap');
@@ -2704,7 +2923,85 @@ async function executeExceptionalFinancialPayment(
 
 async function executeSalaryAdvance(db, salonId, row, payload, actor, input) {
   const existing = await dbFirst(db, `SELECT * FROM salary_advances WHERE salon_id = ? AND request_id = ? LIMIT 1`, [salonId, row.id]);
-  if (existing) return { sourceType: 'salary_advance', sourceId: existing.id, before: null, after: existing };
+  if (existing) {
+    const installments = await dbAll(
+      db,
+      `SELECT installment_number, payroll_month, amount_halalas
+         FROM salary_advance_installments
+        WHERE salon_id = ? AND advance_id = ?
+        ORDER BY installment_number`,
+      [salonId, existing.id]
+    );
+    const installmentCount = Number(existing.installment_count);
+    const approvedHalalas = Number(existing.approved_halalas);
+    const requestedHalalas = Number(existing.requested_halalas);
+    const payrollEntryIds = [];
+    const expectedInstallmentCount =
+      cleanText(existing.repayment_method) === 'installments'
+        ? installmentCount
+        : 1;
+
+    if (
+      !Number.isInteger(installmentCount) ||
+      installmentCount < 1 ||
+      !Number.isInteger(approvedHalalas) ||
+      approvedHalalas < 1 ||
+      approvedHalalas > requestedHalalas ||
+      requestedHalalas !== Number(payload.amountHalalas) ||
+      cleanText(existing.repayment_method) !== cleanText(payload.repaymentMethod) ||
+      installmentCount !== expectedInstallmentCount ||
+      !/^\d{4}-\d{2}$/.test(cleanText(existing.first_deduction_month)) ||
+      !cleanText(existing.financial_reference) ||
+      installments.length !== installmentCount
+    ) {
+      throw new AppError(409, 'core_employee_request:salary_advance_installments_inconsistent');
+    }
+
+    const expectedBase = Math.floor(approvedHalalas / installmentCount);
+    let remainder = approvedHalalas - expectedBase * installmentCount;
+    if (
+      (
+        input.approvedHalalas !== undefined &&
+        Number(input.approvedHalalas) !== approvedHalalas
+      ) ||
+      (
+        cleanText(input.firstDeductionMonth) &&
+        cleanText(input.firstDeductionMonth) !== cleanText(existing.first_deduction_month)
+      ) ||
+      (
+        cleanText(input.financialReference) &&
+        cleanText(input.financialReference) !== cleanText(existing.financial_reference)
+      )
+    ) {
+      throw new AppError(409, 'core_employee_request:salary_advance_installments_inconsistent');
+    }
+
+    for (let index = 0; index < installments.length; index += 1) {
+      const expectedAmount = expectedBase + (remainder > 0 ? 1 : 0);
+      if (remainder > 0) remainder -= 1;
+      if (
+        Number(installments[index].installment_number) !== index + 1 ||
+        cleanText(installments[index].payroll_month) !== addMonths(existing.first_deduction_month, index) ||
+        Number(installments[index].amount_halalas) !== expectedAmount
+      ) {
+        throw new AppError(409, 'core_employee_request:salary_advance_installments_inconsistent');
+      }
+      const entryId = await refreshPayrollFinancials(
+        db,
+        salonId,
+        row.employee_id,
+        installments[index].payroll_month
+      );
+      if (entryId) payrollEntryIds.push(entryId);
+    }
+
+    return {
+      sourceType: 'salary_advance',
+      sourceId: existing.id,
+      before: null,
+      after: { ...existing, payrollEntryIds },
+    };
+  }
   const approvedHalalasRaw = input.approvedHalalas ?? (Math.round(Number(input.approvedAmount || 0) * 100) || payload.amountHalalas);
   const approvedHalalas = positiveInteger(approvedHalalasRaw, 'approved_amount', 10_000_000);
   const firstMonth = cleanText(input.firstDeductionMonth) || new Date().toISOString().slice(0, 7);
@@ -2712,6 +3009,10 @@ async function executeSalaryAdvance(db, salonId, row, payload, actor, input) {
   const deductionMonths = Array.from(
     { length: count },
     (_, index) => addMonths(firstMonth, index)
+  );
+  const financialReference = requiredReason(
+    input.financialReference,
+    'financial_reference'
   );
   for (const payrollMonth of deductionMonths) {
     const lockedPayroll = await dbFirst(
@@ -2740,7 +3041,7 @@ async function executeSalaryAdvance(db, salonId, row, payload, actor, input) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'paid', ?, ?, ?, ?, ?, ?)`,
     params: [id, salonId, row.id, row.employee_id, row.employee_uid, payload.amountHalalas,
       approvedHalalas, payload.repaymentMethod, count, firstMonth, approvedHalalas,
-      requiredReason(input.financialReference, 'financial_reference'), cleanText(actor.uid) || null,
+      financialReference, cleanText(actor.uid) || null,
       row.approved_at || now, now, now, now],
   }];
   const base = Math.floor(approvedHalalas / count);
@@ -2752,17 +3053,49 @@ async function executeSalaryAdvance(db, salonId, row, payload, actor, input) {
       sql: `INSERT OR IGNORE INTO salary_advance_installments
         (id, salon_id, advance_id, installment_number, payroll_month, amount_halalas,
          status, payroll_entry_id, deducted_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'scheduled', NULL, NULL, ?, ?)`,
-      params: [generatedId('advance_installment'), salonId, id, index + 1, deductionMonths[index], amount, now, now],
+       SELECT ?, ?, advance.id, ?, ?, ?, 'scheduled', NULL, NULL, ?, ?
+         FROM salary_advances advance
+        WHERE advance.salon_id = ? AND advance.request_id = ?
+          AND advance.employee_id = ?
+          AND advance.requested_halalas = ?
+          AND advance.approved_halalas = ?
+          AND advance.repayment_method = ?
+          AND advance.installment_count = ?
+          AND advance.first_deduction_month = ?
+          AND advance.financial_reference = ?`,
+      params: [
+        generatedId('advance_installment'),
+        salonId,
+        index + 1,
+        deductionMonths[index],
+        amount,
+        now,
+        now,
+        salonId,
+        row.id,
+        row.employee_id,
+        payload.amountHalalas,
+        approvedHalalas,
+        payload.repaymentMethod,
+        count,
+        firstMonth,
+        financialReference,
+      ],
     });
   }
   await dbBatch(db, statements);
-  const payrollEntryIds = [];
-  for (let index = 0; index < count; index += 1) {
-    const entryId = await refreshPayrollFinancials(db, salonId, row.employee_id, deductionMonths[index]);
-    if (entryId) payrollEntryIds.push(entryId);
+  const storedAdvance = await dbFirst(
+    db,
+    `SELECT id
+       FROM salary_advances
+      WHERE salon_id = ? AND request_id = ? AND employee_id = ?
+      LIMIT 1`,
+    [salonId, row.id, row.employee_id]
+  );
+  if (!storedAdvance) {
+    throw new AppError(409, 'core_employee_request:execution_reference_missing');
   }
-  return { sourceType: 'salary_advance', sourceId: id, before: null, after: { approvedHalalas, installmentCount: count, payrollEntryIds } };
+  return executeSalaryAdvance(db, salonId, row, payload, actor, input);
 }
 
 async function executeResignation(db, salonId, row, payload, actor, input) {
@@ -3097,21 +3430,49 @@ export async function transitionEmployeeRequest(db, salonId, idValue, action, in
     if (options.ownOnly) {
       throw new AppError(403, 'core_employee_request:employee_action_forbidden');
     }
+    if (row.request_type === 'exceptional_financial_payment') {
+      input = {
+        ...input,
+        payrollMonth: cleanText(input.payrollMonth) || riyadhDateKey().slice(0, 7),
+      };
+    }
     const executionLeaveType =
       row.request_type === 'leave'
         ? requireExplicitSaLeaveType(parseJson(row.payload_json, {})).leaveType
         : null;
     if (row.status === 'approved') {
-      const started = await updateStatus(db, salonId, row, 'executing', { ...input, eventType: 'execution_started', idempotencyKey: input.idempotencyKey || `execute:${row.version + 1}` }, actor);
+      const started = await updateStatus(db, salonId, row, 'executing', {
+        ...input,
+        eventType: 'execution_started',
+        payload: executionEventPayload(input),
+        idempotencyKey: input.idempotencyKey || `execute:${row.version + 1}`,
+      }, actor);
       row = started.updated;
     } else if (row.status === 'executing' && row.execution_status === 'failed') {
       const version = Number(input.version ?? row.version);
       if (version !== Number(row.version)) throw new AppError(409, 'core_employee_request:version_conflict');
-      const now = nowIso();
-      const result = await dbRun(db, `UPDATE employee_requests SET execution_status = 'running', execution_error = NULL, execution_attempts = execution_attempts + 1, execution_started_at = ?, updated_at = ?, updated_by_uid = ?, version = version + 1 WHERE salon_id = ? AND id = ? AND version = ?`, [now, now, cleanText(actor.uid) || null, salonId, row.id, row.version]);
-      if (changes(result) !== 1) throw new AppError(409, 'core_employee_request:version_conflict');
-      row = await getRow(db, salonId, row.id);
-      await insertEvent(db, salonId, row, { eventType: 'execution_retried', note: input.note, idempotencyKey: input.idempotencyKey || `execution_retried:${row.version}` }, actor);
+      row = await retryExecutionAttempt(
+        db,
+        salonId,
+        row,
+        input,
+        actor
+      );
+    } else if (
+      row.status === 'executing' &&
+      row.execution_status === 'running' &&
+      options.recoverInterrupted === true &&
+      options.recoveryEvidence === true
+    ) {
+      const version = Number(input.version ?? row.version);
+      if (version !== Number(row.version)) throw new AppError(409, 'core_employee_request:version_conflict');
+      row = await retryExecutionAttempt(
+        db,
+        salonId,
+        row,
+        input,
+        actor
+      );
     } else {
       throw new AppError(409, 'core_employee_request:execute_requires_approval');
     }

@@ -342,13 +342,17 @@ export async function createLeave(
   const resolved = requireExplicitSaLeaveType(data);
 
   const manualPolicy =
-    options.registration?.source === 'admin_direct' &&
+    ['admin_direct', 'employee_request'].includes(
+      options.registration?.source
+    ) &&
     resolved.leaveType === SA_LEAVE_TYPES.otherHrReview
       ? options.manualPolicy
       : null;
 
   if (
-    options.registration?.source === 'admin_direct' &&
+    ['admin_direct', 'employee_request'].includes(
+      options.registration?.source
+    ) &&
     resolved.leaveType === SA_LEAVE_TYPES.otherHrReview &&
     (
       !manualPolicy ||
@@ -368,39 +372,37 @@ export async function createLeave(
   const adminDirect =
     options.registration?.source === 'admin_direct';
 
-  const canonicalPolicy = adminDirect
-    ? {
-        policy_version:
-          resolved.policy.policyVersion || null,
+  const canonicalPolicy = {
+    policy_version:
+      resolved.policy.policyVersion || null,
 
-        balance_bucket:
-          resolved.policy.entitlementBucket || null,
+    balance_bucket:
+      resolved.policy.entitlementBucket || null,
 
-        legal_basis: manualPolicy
-          ? 'HR_MANUAL_POLICY'
-          : legalBasisForLeaveType(resolved.leaveType),
+    legal_basis: manualPolicy
+      ? 'HR_MANUAL_POLICY'
+      : legalBasisForLeaveType(resolved.leaveType),
 
-        documentation_status:
-          resolved.policy.documentationRequired
-            ? 'required'
-            : 'not_required',
+    documentation_status:
+      resolved.policy.documentationRequired
+        ? 'required'
+        : 'not_required',
 
-        statutory_review_required: manualPolicy
-          ? 0
-          : Number(Boolean(resolved.policy.reviewRequired)),
+    statutory_review_required: manualPolicy
+      ? 0
+      : Number(Boolean(resolved.policy.reviewRequired)),
 
-        deduct_from_balance: manualPolicy
-          ? Number(manualPolicy.deductFromBalance)
-          : Number(Boolean(resolved.policy.deductAnnualBalance)),
+    deduct_from_balance: manualPolicy
+      ? Number(manualPolicy.deductFromBalance)
+      : Number(Boolean(resolved.policy.deductAnnualBalance)),
 
-        affects_payroll: manualPolicy
-          ? Number(manualPolicy.affectsPayroll)
-          : Number(Boolean(resolved.policy.affectsPayroll)),
+    affects_payroll: manualPolicy
+      ? Number(manualPolicy.affectsPayroll)
+      : Number(Boolean(resolved.policy.affectsPayroll)),
 
-        entitlement_minutes_requested:
-          entitlementMinutesRequested,
-      }
-    : null;
+    entitlement_minutes_requested:
+      entitlementMinutesRequested,
+  };
 
   const created = await legacyCreateLeave(
     db,
@@ -415,54 +417,6 @@ export async function createLeave(
       ...options,
       canonicalPolicy,
     }
-  );
-
-  if (adminDirect) {
-    return (
-      await leaveById(db, salonId, created.id)
-    ) || created;
-  }
-
-  const documentationStatus = resolved.policy.documentationRequired
-    ? 'required'
-    : 'not_required';
-
-  await dbRun(
-    db,
-    `UPDATE employee_leaves
-        SET policy_version = ?,
-            balance_bucket = ?,
-            legal_basis = ?,
-            documentation_status = ?,
-            statutory_review_required = ?,
-            deduct_from_balance = ?,
-            affects_payroll = ?,
-            entitlement_minutes_requested = ?,
-            updated_at = ?
-      WHERE salon_id = ?
-        AND id = ?
-        AND status = 'pending'`,
-    [
-      resolved.policy.policyVersion || null,
-      resolved.policy.entitlementBucket || null,
-      manualPolicy
-        ? 'HR_MANUAL_POLICY'
-        : legalBasisForLeaveType(resolved.leaveType),
-      documentationStatus,
-      manualPolicy
-        ? 0
-        : (resolved.policy.reviewRequired ? 1 : 0),
-      manualPolicy
-        ? Number(manualPolicy.deductFromBalance)
-        : (resolved.policy.deductAnnualBalance ? 1 : 0),
-      manualPolicy
-        ? Number(manualPolicy.affectsPayroll)
-        : (resolved.policy.affectsPayroll ? 1 : 0),
-      entitlementMinutesRequested,
-      created.updated_at,
-      salonId,
-      created.id,
-    ]
   );
 
   return (

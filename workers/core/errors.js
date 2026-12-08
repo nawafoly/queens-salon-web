@@ -32,6 +32,14 @@ export function normalizeError(error) {
     return new AppError(409, embeddedInvariantCode, embeddedInvariantCode);
   }
 
+  if (/\b(?:employee_leave_overlap|admin_direct_leave_overlap)\b/i.test(message)) {
+    return new AppError(
+      409,
+      "core_employee_request:leave_overlap",
+      "core_employee_request:leave_overlap"
+    );
+  }
+
   // A closed accounting day is a write-boundary conflict, not an outage.
   // SQLite/Cloudflare may wrap RAISE(ABORT) differently across runtimes.
   if (/\bfinancial_invalid_accounting_date\b/i.test(message)) {
