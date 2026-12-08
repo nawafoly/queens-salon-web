@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Miniflare } from "miniflare";
 
@@ -7,6 +8,12 @@ import coreWorker from "./core/index.js";
 import { applyCoreTestMigrations } from "./test-support/miniflare-core-migrations.mjs";
 import { EMPLOYEE_REQUEST_TYPES } from "./core/repositories/employee-requests-legacy.js";
 import { resolveEmployeeRequestIdentity } from "./core/repositories/employee-request-ownership.js";
+import { createEmployeeRequestAtomically } from "./core/repositories/employee-request-replay.js";
+import { requestFingerprint } from "./core/idempotency.js";
+import {
+  buildEmployeeRequestSubmission,
+  resolveEmployeeRequestOperation,
+} from "../src/services/employeeRequestOperation.ts";
 
 async function setup(t) {
   const mf = new Miniflare({
@@ -118,6 +125,35 @@ async function setup(t) {
               'foreign@example.test', 'foreign-uid', 'active', ?, ?)
   `).bind(now, now).run();
   await db.prepare(`
+  INSERT INTO role_permissions (
+    salon_id, role_key, permission_key, created_at
+  )
+  SELECT 'other-salon', 'staff', permission_key, ?
+    FROM permissions
+   WHERE permission_key IN (
+     'employee_requests.own.view',
+     'employee_requests.own.create'
+   )
+  `).bind(now).run();
+  await db.prepare(`
+    INSERT INTO app_users (
+      id, firebase_uid, salon_id, email, display_name,
+      primary_role, status, email_verified, created_at, updated_at
+    ) VALUES (
+      'foreign-uid', 'foreign-uid', 'other-salon',
+      'foreign@example.test', 'Foreign employee',
+      'staff', 'active', 1, ?, ?
+    )
+  `).bind(now, now).run();
+  await db.prepare(`
+    INSERT INTO user_employee_links (
+      id, salon_id, user_id, employee_id, link_status, linked_at, updated_at
+    ) VALUES (
+      'link-foreign-employee', 'other-salon', 'foreign-uid',
+      'foreign-employee', 'active', ?, ?
+    )
+  `).bind(now, now).run();
+  await db.prepare(`
     INSERT INTO approval_authorities (
       salon_id, authority_key, approver_user_id,
       assigned_by_user_id, assigned_at, updated_at
@@ -132,17 +168,25 @@ async function setup(t) {
     PACKAGES_AUTH_TEST_MODE: "true",
   };
 
-  const request = async (method, uid, path, body) => {
+  const request = async (
+    method,
+    uid,
+    path,
+    body,
+    requestEnv = env,
+    additionalHeaders = {}
+  ) => {
     const response = await coreWorker.fetch(
       new Request(`https://core.test${path}`, {
         method,
         headers: {
           Authorization: `Bearer test:${uid}:${uid === "owner-uid" ? "owner" : "staff"}`,
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          ...additionalHeaders,
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }),
-      env,
+      requestEnv,
       {
         waitUntil() {},
         passThroughOnException() {},
@@ -154,7 +198,14 @@ async function setup(t) {
     };
   };
 
-  const post = (uid, path, body) => request("POST", uid, path, body);
+  const post = (uid, path, body, tenantId = "main", additionalHeaders = {}) => request(
+    "POST",
+    uid,
+    path,
+    body,
+    tenantId === "main" ? env : { ...env, SALON_ID: tenantId },
+    additionalHeaders
+  );
   const get = (uid, path) => request("GET", uid, path);
 
   return { db, request, post, get };
@@ -594,6 +645,20 @@ async function businessSnapshot(db) {
   };
 }
 
+async function creationRowsSnapshot(db) {
+  const result = {};
+  for (const table of [
+    "employee_requests",
+    "employee_request_events",
+    "notification_records",
+  ]) {
+    result[table] = (await db.prepare(
+      `SELECT * FROM "${table}" ORDER BY id`
+    ).all()).results;
+  }
+  return result;
+}
+
 async function assertRejectedWithoutDomainMutation(
   db,
   response,
@@ -624,6 +689,7 @@ async function insertHistoricalRequest(db, {
   employeeId = "employee-b",
   status = "under_review",
   payload,
+  idempotencyKey = `historical-${id}`,
 }) {
   const now = new Date().toISOString();
   await db.prepare(`
@@ -642,7 +708,7 @@ async function insertHistoricalRequest(db, {
     employeeId,
     status,
     JSON.stringify(payload),
-    `historical-${id}`,
+    idempotencyKey,
     now,
     now,
     now
@@ -1004,5 +1070,1691 @@ test("historical leave aliases remain readable and unsafe actions fail closed", 
   assert.deepEqual(
     JSON.parse(cancelledHistorical.payload_json),
     { leaveType: "unknown_historical" }
+  );
+});
+
+test("request idempotency replay rejects a different employee before exposing the existing request", async t => {
+  const { db, post } = await setup(t);
+  const idempotencyKey = "cross-employee-replay";
+  const payload = {
+    correctionType: "add_check_in",
+    date: "2035-02-01",
+    requestedTime: "09:00",
+    reason: "Synthetic replay integrity check",
+  };
+  const first = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    {
+      requestType: "attendance_correction",
+      idempotencyKey,
+      payload,
+    }
+  );
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+
+  const before = await businessSnapshot(db);
+  const replay = await post(
+    "employee-b-uid",
+    "/api/core/hr/employee-requests/mine",
+    {
+      requestType: "attendance_correction",
+      idempotencyKey,
+      payload,
+    }
+  );
+  await assertRejectedWithoutDomainMutation(
+    db,
+    replay,
+    409,
+    "core_api:idempotency_key_reused",
+    before
+  );
+  assert.equal(JSON.stringify(replay.body).includes(first.body.data.id), false);
+});
+
+test("request idempotency replay binds type, payload, title, priority, and authenticated actor", async t => {
+  const { db, post } = await setup(t);
+  const idempotencyKey = "request-semantic-replay";
+  const original = {
+    requestType: "attendance_correction",
+    idempotencyKey,
+    title: "Synthetic correction",
+    priority: "high",
+    payload: {
+      correctionType: "add_check_in",
+      date: "2035-02-02",
+      requestedTime: "09:15",
+      reason: "Synthetic replay integrity check",
+    },
+  };
+  const first = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    original
+  );
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+
+  const sameOwnerRetry = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    original
+  );
+  assert.equal(sameOwnerRetry.status, 200, JSON.stringify(sameOwnerRetry.body));
+  assert.equal(sameOwnerRetry.body.data.id, first.body.data.id);
+  assert.equal(sameOwnerRetry.body.data.idempotent, true);
+
+  const rejectedRetries = [
+    [
+      "different type",
+      "employee-a-uid",
+      "/api/core/hr/employee-requests/mine",
+      {
+        ...original,
+        requestType: "overtime",
+        payload: validRequestPayload("overtime", 3),
+      },
+    ],
+    [
+      "different semantic payload",
+      "employee-a-uid",
+      "/api/core/hr/employee-requests/mine",
+      {
+        ...original,
+        payload: {
+          ...original.payload,
+          requestedTime: "09:30",
+        },
+      },
+    ],
+    [
+      "different title",
+      "employee-a-uid",
+      "/api/core/hr/employee-requests/mine",
+      { ...original, title: "Different synthetic title" },
+    ],
+    [
+      "different priority",
+      "employee-a-uid",
+      "/api/core/hr/employee-requests/mine",
+      { ...original, priority: "urgent" },
+    ],
+    [
+      "different submitted note",
+      "employee-a-uid",
+      "/api/core/hr/employee-requests/mine",
+      { ...original, note: "Different synthetic submitted note" },
+    ],
+    [
+      "different authenticated actor",
+      "owner-uid",
+      "/api/core/hr/employee-requests",
+      {
+        ...original,
+        employeeId: "employee-a",
+        employeeUid: "employee-a-uid",
+      },
+    ],
+  ];
+
+  for (const [label, uid, path, body] of rejectedRetries) {
+    const before = await businessSnapshot(db);
+    const response = await post(uid, path, body);
+    await assertRejectedWithoutDomainMutation(
+      db,
+      response,
+      409,
+      "core_api:idempotency_key_reused",
+      before
+    );
+    assert.equal(
+      JSON.stringify(response.body).includes(first.body.data.id),
+      false,
+      label
+    );
+  }
+});
+
+test("salary certificate replay validates owner and semantic payload without disclosing salary snapshots", async t => {
+  const { db, post } = await setup(t);
+  const idempotencyKey = "salary-certificate-replay";
+  const original = {
+    requestType: "salary_certificate",
+    idempotencyKey,
+    payload: {
+      addressee: "Synthetic bank",
+      reason: "Synthetic salary certificate",
+      notes: "Synthetic note",
+    },
+  };
+  const first = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    original
+  );
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+
+  const retry = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    original
+  );
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.equal(retry.body.data.id, first.body.data.id);
+  assert.equal(retry.body.data.idempotent, true);
+
+  for (const [label, uid, body] of [
+    [
+      "different employee",
+      "employee-b-uid",
+      original,
+    ],
+    [
+      "different semantic certificate request",
+      "employee-a-uid",
+      {
+        ...original,
+        payload: { ...original.payload, addressee: "Different synthetic bank" },
+      },
+    ],
+  ]) {
+    const before = await businessSnapshot(db);
+    const response = await post(
+      uid,
+      "/api/core/hr/employee-requests/mine",
+      body
+    );
+    await assertRejectedWithoutDomainMutation(
+      db,
+      response,
+      409,
+      "core_api:idempotency_key_reused",
+      before
+    );
+    assert.equal(
+      JSON.stringify(response.body).includes(first.body.data.id),
+      false,
+      label
+    );
+    assert.equal(
+      JSON.stringify(response.body).includes("250000"),
+      false,
+      label
+    );
+  }
+});
+
+test("historical replay without trustworthy identity evidence fails closed", async t => {
+  const { db, post } = await setup(t);
+  const payload = {
+    correctionType: "add_check_in",
+    date: "2035-02-03",
+    requestedTime: "09:00",
+    reason: "Synthetic historical replay",
+    currentTime: "",
+    recordId: "",
+    notes: "",
+  };
+  await insertHistoricalRequest(db, {
+    id: "historical-replay-missing-identity",
+    employeeId: "employee-a",
+    payload,
+    idempotencyKey: "historical-replay-missing-identity",
+  });
+  await db.prepare(`
+    INSERT INTO employee_request_events (
+      id, salon_id, request_id, request_number, event_type, from_status,
+      to_status, actor_uid, actor_role, payload_json,
+      request_idempotency_key, created_at
+    )
+    SELECT 'historical-replay-event', salon_id, id, request_number,
+           'submitted', NULL, 'submitted', 'employee-a-uid', 'staff',
+           '{"requestType":"attendance_correction"}',
+           'submitted:historical-replay-missing-identity', created_at
+      FROM employee_requests
+     WHERE id = 'historical-replay-missing-identity'
+  `).run();
+  await db.prepare(`
+    UPDATE employee_requests
+       SET employee_uid = NULL, created_by_uid = NULL
+     WHERE id = 'historical-replay-missing-identity'
+  `).run();
+
+  const before = await businessSnapshot(db);
+  const response = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    {
+      requestType: "attendance_correction",
+      idempotencyKey: "historical-replay-missing-identity",
+      payload: {
+        correctionType: "add_check_in",
+        date: "2035-02-03",
+        requestedTime: "09:00",
+        reason: "Synthetic historical replay",
+      },
+    }
+  );
+  await assertRejectedWithoutDomainMutation(
+    db,
+    response,
+    409,
+    "core_api:idempotency_key_reused",
+    before
+  );
+  assert.equal(
+    JSON.stringify(response.body).includes("historical-replay-missing-identity"),
+    false
+  );
+});
+
+test("replay requires exactly one consistent submitted event even when the note is empty", async t => {
+  const { db, post } = await setup(t);
+  const requestBody = idempotencyKey => ({
+    requestType: "attendance_correction",
+    idempotencyKey,
+    payload: {
+      correctionType: "add_check_in",
+      date: "2035-02-06",
+      requestedTime: "09:00",
+      reason: "Synthetic evidence validation",
+    },
+  });
+  const create = async key => {
+    const response = await post(
+      "employee-a-uid",
+      "/api/core/hr/employee-requests/mine",
+      requestBody(key)
+    );
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body.data.id;
+  };
+  const rejectReplay = async key => {
+    const before = await businessSnapshot(db);
+    const response = await post(
+      "employee-a-uid",
+      "/api/core/hr/employee-requests/mine",
+      requestBody(key)
+    );
+    await assertRejectedWithoutDomainMutation(
+      db,
+      response,
+      409,
+      "core_api:idempotency_key_reused",
+      before
+    );
+  };
+
+  const missingEventKey = "replay-missing-submitted-event";
+  const missingEventId = await create(missingEventKey);
+  await db.prepare(`
+    DELETE FROM employee_request_events
+     WHERE salon_id = 'main'
+       AND request_id = ?
+       AND event_type = 'submitted'
+  `).bind(missingEventId).run();
+  await rejectReplay(missingEventKey);
+
+  const duplicateEventKey = "replay-duplicate-submitted-event";
+  const duplicateEventId = await create(duplicateEventKey);
+  await db.prepare(`
+    INSERT INTO employee_request_events (
+      id, salon_id, request_id, request_number, event_type, from_status,
+      to_status, actor_uid, actor_email, actor_name, actor_role, note,
+      payload_json, before_json, after_json, request_idempotency_key,
+      ip, user_agent, created_at
+    )
+    SELECT 'duplicate-submitted-event', salon_id, request_id,
+           request_number, event_type, from_status, to_status, actor_uid,
+           actor_email, actor_name, actor_role, note, payload_json,
+           before_json, after_json, request_idempotency_key || ':duplicate',
+           ip, user_agent, created_at
+      FROM employee_request_events
+     WHERE salon_id = 'main'
+       AND request_id = ?
+       AND event_type = 'submitted'
+  `).bind(duplicateEventId).run();
+  await rejectReplay(duplicateEventKey);
+
+  const inconsistentEventKey = "replay-inconsistent-submitted-event";
+  const inconsistentEventId = await create(inconsistentEventKey);
+  await db.prepare(`
+    UPDATE employee_request_events
+       SET actor_uid = 'different-actor'
+     WHERE salon_id = 'main'
+       AND request_id = ?
+       AND event_type = 'submitted'
+  `).bind(inconsistentEventId).run();
+  await rejectReplay(inconsistentEventKey);
+});
+
+test("request replay rechecks current administrative authorization", async t => {
+  const { db, post } = await setup(t);
+  const now = new Date().toISOString();
+  await db.prepare(`
+    INSERT INTO app_users (
+      id, firebase_uid, salon_id, email, display_name,
+      primary_role, status, email_verified, created_at, updated_at
+    ) VALUES (
+      'admin-uid', 'admin-uid', 'main', 'admin@example.test',
+      'Synthetic Admin', 'admin', 'active', 1, ?, ?
+    )
+  `).bind(now, now).run();
+  const body = {
+    requestType: "attendance_correction",
+    employeeId: "employee-b",
+    employeeUid: "employee-b-uid",
+    idempotencyKey: "admin-replay-after-revocation",
+    payload: {
+      correctionType: "add_check_in",
+      date: "2035-02-07",
+      requestedTime: "09:00",
+      reason: "Synthetic authorization revocation",
+    },
+  };
+  const first = await post(
+    "admin-uid",
+    "/api/core/hr/employee-requests",
+    body
+  );
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+
+  await db.prepare(`
+    INSERT INTO user_permissions (
+      id, salon_id, user_id, permission_key, effect, reason,
+      created_by_user_id, created_at, updated_at
+    ) VALUES (
+      'deny-admin-request-create', 'main', 'admin-uid',
+      'employee_requests.manage', 'deny', 'Synthetic QA revocation',
+      'admin-uid', ?, ?
+    )
+  `).bind(now, now).run();
+
+  const before = await businessSnapshot(db);
+  const retry = await post(
+    "admin-uid",
+    "/api/core/hr/employee-requests",
+    body
+  );
+  await assertRejectedWithoutDomainMutation(
+    db,
+    retry,
+    403,
+    "core_auth:missing_permission",
+    before
+  );
+  assert.equal(JSON.stringify(retry.body).includes(first.body.data.id), false);
+});
+
+test("unauthorized self-service cannot observe HTTP idempotency ledger states", async t => {
+  const { db, post } = await setup(t);
+  const now = new Date().toISOString();
+  const body = {
+    requestType: "attendance_correction",
+    idempotencyKey: "unauthorized-ledger-state-domain-key",
+    payload: {
+      correctionType: "add_check_in",
+      date: "2035-02-16",
+      requestedTime: "09:00",
+      reason: "Synthetic unauthorized HTTP idempotency replay",
+    },
+  };
+  const fingerprint = await requestFingerprint(
+    new Request("https://core.test/api/core/hr/employee-requests/mine", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+    JSON.stringify({
+      salonId: "main",
+      actorUid: "employee-a-uid",
+      userId: "employee-a-uid",
+    })
+  );
+  const states = [
+    { key: "auth-completed", state: "completed", fingerprint, status: 200 },
+    { key: "auth-pending", state: "pending", fingerprint, status: null },
+    {
+      key: "auth-conflicting",
+      state: "completed",
+      fingerprint: "different-request-fingerprint",
+      status: 200,
+    },
+    { key: "auth-reconciliation", state: "completed", fingerprint, status: 200 },
+  ];
+  for (const entry of states) {
+    await db.prepare(`
+      INSERT INTO core_idempotency_operations (
+        salon_id, operation_id, request_fingerprint, state,
+        response_status, response_body, first_request_id, last_request_id,
+        created_at, completed_at, updated_at
+      ) VALUES (
+        'main', ?, ?, ?, ?, ?, 'seeded-request', 'seeded-request',
+        ?, ?, ?
+      )
+    `).bind(
+      entry.key,
+      entry.fingerprint,
+      entry.state,
+      entry.status,
+      entry.state === "completed"
+        ? JSON.stringify({
+            ok: true,
+            data: {
+              id: `private-${entry.key}`,
+              marker: "cached-private-sentinel",
+            },
+          })
+        : null,
+      now,
+      entry.state === "completed" ? now : null,
+      now
+    ).run();
+  }
+  await db.prepare(`
+    INSERT INTO user_permissions (
+      id, salon_id, user_id, permission_key, effect, reason,
+      created_by_user_id, created_at, updated_at
+    ) VALUES (
+      'deny-employee-self-create', 'main', 'employee-a-uid',
+      'employee_requests.own.create', 'deny', 'Synthetic QA denial',
+      'employee-a-uid', ?, ?
+    )
+  `).bind(now, now).run();
+
+  const before = await businessSnapshot(db);
+  const malformedHeader = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    body,
+    "main",
+    { "Idempotency-Key": "invalid idempotency key" }
+  );
+  assert.equal(malformedHeader.status, 403, JSON.stringify(malformedHeader.body));
+  assert.equal(malformedHeader.body.error, "core_auth:missing_permission");
+  assert.deepEqual(await businessSnapshot(db), before);
+
+  for (const entry of states) {
+    const response = await post(
+      "employee-a-uid",
+      "/api/core/hr/employee-requests/mine",
+      body,
+      "main",
+      { "Idempotency-Key": entry.key }
+    );
+    assert.equal(response.status, 403, JSON.stringify(response.body));
+    assert.equal(response.body.error, "core_auth:missing_permission");
+    assert.doesNotMatch(
+      JSON.stringify(response.body),
+      /cached-private-sentinel|private-auth-/
+    );
+    assert.deepEqual(await businessSnapshot(db), before);
+
+    const ledgerRow = await db.prepare(`
+      SELECT state, request_fingerprint, response_status, response_body,
+             last_request_id
+        FROM core_idempotency_operations
+       WHERE salon_id = 'main' AND operation_id = ?
+    `).bind(entry.key).first();
+    assert.equal(ledgerRow.state, entry.state);
+    assert.equal(ledgerRow.request_fingerprint, entry.fingerprint);
+    assert.equal(ledgerRow.response_status, entry.status);
+    assert.equal(ledgerRow.last_request_id, "seeded-request");
+  }
+});
+
+test("authorization rejection does not poison a later grant or valid replay", async t => {
+  const { db, post } = await setup(t);
+  const now = new Date().toISOString();
+  const body = {
+    requestType: "attendance_correction",
+    idempotencyKey: "grant-after-http-rejection",
+    payload: {
+      correctionType: "add_check_in",
+      date: "2035-02-17",
+      requestedTime: "09:00",
+      reason: "Synthetic permission grant after rejection",
+    },
+  };
+  const headers = { "Idempotency-Key": body.idempotencyKey };
+  await db.prepare(`
+    INSERT INTO user_permissions (
+      id, salon_id, user_id, permission_key, effect, reason,
+      created_by_user_id, created_at, updated_at
+    ) VALUES (
+      'deny-employee-self-create', 'main', 'employee-a-uid',
+      'employee_requests.own.create', 'deny', 'Synthetic QA denial',
+      'employee-a-uid', ?, ?
+    )
+  `).bind(now, now).run();
+
+  const rejected = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    body,
+    "main",
+    headers
+  );
+  assert.equal(rejected.status, 403, JSON.stringify(rejected.body));
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM core_idempotency_operations
+       WHERE salon_id = 'main' AND operation_id = ?
+    `).bind(headers["Idempotency-Key"]).first()).count),
+    0
+  );
+
+  await db.prepare(`
+    UPDATE user_permissions
+       SET effect = 'allow', updated_at = ?
+     WHERE salon_id = 'main'
+       AND user_id = 'employee-a-uid'
+       AND permission_key = 'employee_requests.own.create'
+  `).bind(now).run();
+  const created = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    body,
+    "main",
+    headers
+  );
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  assert.equal(created.body.data.idempotent, undefined);
+  const replay = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    body,
+    "main",
+    headers
+  );
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.equal(replay.body.data.id, created.body.data.id);
+  assert.equal(replay.body.data.idempotent, true);
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM employee_requests
+       WHERE salon_id = 'main' AND idempotency_key = ?
+    `).bind(body.idempotencyKey).first()).count),
+    1
+  );
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM core_idempotency_operations
+       WHERE salon_id = 'main' AND operation_id = ?
+    `).bind(headers["Idempotency-Key"]).first()).count),
+    0
+  );
+});
+
+test("permission revocation blocks a previously completed HTTP replay", async t => {
+  const { db, post } = await setup(t);
+  const now = new Date().toISOString();
+  await db.prepare(`
+    INSERT INTO app_users (
+      id, firebase_uid, salon_id, email, display_name,
+      primary_role, status, email_verified, created_at, updated_at
+    ) VALUES (
+      'admin-uid', 'admin-uid', 'main', 'admin@example.test',
+      'Synthetic Admin', 'admin', 'active', 1, ?, ?
+    )
+  `).bind(now, now).run();
+  const body = {
+    requestType: "attendance_correction",
+    employeeId: "employee-b",
+    employeeUid: "employee-b-uid",
+    idempotencyKey: "admin-http-replay-after-revocation",
+    payload: {
+      correctionType: "add_check_in",
+      date: "2035-02-18",
+      requestedTime: "09:00",
+      reason: "Synthetic HTTP authorization revocation",
+    },
+  };
+  const operationId = "admin-http-replay-after-revocation";
+  const headers = { "Idempotency-Key": operationId };
+  const first = await post(
+    "admin-uid",
+    "/api/core/hr/employee-requests",
+    body,
+    "main",
+    headers
+  );
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM core_idempotency_operations
+       WHERE salon_id = 'main' AND operation_id = ?
+    `).bind(operationId).first()).count),
+    0
+  );
+
+  const fingerprint = await requestFingerprint(
+    new Request("https://core.test/api/core/hr/employee-requests", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+    JSON.stringify({
+      salonId: "main",
+      actorUid: "admin-uid",
+      userId: "admin-uid",
+    })
+  );
+  await db.prepare(`
+    INSERT INTO core_idempotency_operations (
+      salon_id, operation_id, request_fingerprint, state,
+      response_status, response_body, first_request_id, last_request_id,
+      created_at, completed_at, updated_at
+    ) VALUES (
+      'main', ?, ?, 'completed', 200, ?, 'original-request',
+      'original-request', ?, ?, ?
+    )
+  `).bind(
+    operationId,
+    fingerprint,
+    JSON.stringify({
+      ok: true,
+      data: { id: first.body.data.id, marker: "cached-private-sentinel" },
+    }),
+    now,
+    now,
+    now
+  ).run();
+  await db.prepare(`
+    INSERT INTO user_permissions (
+      id, salon_id, user_id, permission_key, effect, reason,
+      created_by_user_id, created_at, updated_at
+    ) VALUES (
+      'deny-admin-request-create', 'main', 'admin-uid',
+      'employee_requests.manage', 'deny', 'Synthetic QA revocation',
+      'admin-uid', ?, ?
+    )
+  `).bind(now, now).run();
+
+  const before = await businessSnapshot(db);
+  const retry = await post(
+    "admin-uid",
+    "/api/core/hr/employee-requests",
+    body,
+    "main",
+    headers
+  );
+  assert.equal(retry.status, 403, JSON.stringify(retry.body));
+  assert.equal(retry.body.error, "core_auth:missing_permission");
+  assert.doesNotMatch(
+    JSON.stringify(retry.body),
+    new RegExp(`${first.body.data.id}|cached-private-sentinel`)
+  );
+  assert.deepEqual(await businessSnapshot(db), before);
+  assert.equal(
+    (await db.prepare(`
+      SELECT last_request_id FROM core_idempotency_operations
+       WHERE salon_id = 'main' AND operation_id = ?
+    `).bind(operationId).first()).last_request_id,
+    "original-request"
+  );
+});
+
+test("self-service replay fails closed after the authenticated employee linkage changes", async t => {
+  const { db, post } = await setup(t);
+  const body = {
+    requestType: "attendance_correction",
+    idempotencyKey: "replay-after-employee-link-change",
+    payload: {
+      correctionType: "add_check_in",
+      date: "2035-02-08",
+      requestedTime: "09:00",
+      reason: "Synthetic employee link change",
+    },
+  };
+  const first = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    body,
+    "main",
+    { "Idempotency-Key": body.idempotencyKey }
+  );
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+
+  await db.prepare(`
+    UPDATE user_employee_links
+       SET link_status = 'unlinked'
+     WHERE salon_id = 'main'
+       AND user_id = 'employee-a-uid'
+       AND employee_id = 'employee-a'
+  `).run();
+
+  const before = await businessSnapshot(db);
+  const retry = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    body,
+    "main",
+    { "Idempotency-Key": body.idempotencyKey }
+  );
+  await assertRejectedWithoutDomainMutation(
+    db,
+    retry,
+    409,
+    "core_employee_request:employee_link_required",
+    before
+  );
+  assert.equal(JSON.stringify(retry.body).includes(first.body.data.id), false);
+});
+
+test("request idempotency keys are isolated by the authenticated tenant", async t => {
+  const { db, post } = await setup(t);
+  const idempotencyKey = "tenant-scoped-request-key";
+  const payload = {
+    correctionType: "add_check_in",
+    date: "2035-02-04",
+    requestedTime: "09:00",
+    reason: "Synthetic tenant replay",
+  };
+  const mainRequest = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    {
+      requestType: "attendance_correction",
+      idempotencyKey,
+      payload,
+    }
+  );
+  assert.equal(mainRequest.status, 200, JSON.stringify(mainRequest.body));
+
+  const year = new Date().getUTCFullYear();
+  await db.prepare(`
+    INSERT INTO employee_request_counters (
+      salon_id, request_year, request_type, last_number, updated_at
+    ) VALUES ('other-salon', ?, 'attendance_correction', 100, ?)
+  `).bind(year, new Date().toISOString()).run();
+
+  const foreignRequest = await post(
+    "foreign-uid",
+    "/api/core/hr/employee-requests/mine",
+    {
+      requestType: "attendance_correction",
+      idempotencyKey,
+      payload,
+    },
+    "other-salon"
+  );
+  assert.equal(foreignRequest.status, 200, JSON.stringify(foreignRequest.body));
+  assert.notEqual(foreignRequest.body.data.id, mainRequest.body.data.id);
+  assert.equal(foreignRequest.body.data.salon_id, "other-salon");
+  assert.equal(foreignRequest.body.data.employee_id, "foreign-employee");
+
+  const rows = await db.prepare(`
+    SELECT salon_id, employee_id
+      FROM employee_requests
+     WHERE idempotency_key = ?
+     ORDER BY salon_id
+  `).bind(idempotencyKey).all();
+  assert.deepEqual(rows.results, [
+    { salon_id: "main", employee_id: "employee-a" },
+    { salon_id: "other-salon", employee_id: "foreign-employee" },
+  ]);
+});
+
+test("concurrent identical requests create one request while conflicting payloads fail", async t => {
+  const { db, post } = await setup(t);
+  const identical = {
+    requestType: "attendance_correction",
+    idempotencyKey: "concurrent-identical-request",
+    payload: {
+      correctionType: "add_check_in",
+      date: "2035-02-05",
+      requestedTime: "09:00",
+      reason: "Synthetic concurrent retry",
+    },
+  };
+  const identicalResponses = await Promise.all([
+    post("employee-a-uid", "/api/core/hr/employee-requests/mine", identical),
+    post("employee-a-uid", "/api/core/hr/employee-requests/mine", identical),
+  ]);
+  assert.deepEqual(identicalResponses.map(response => response.status), [200, 200]);
+  assert.equal(identicalResponses[0].body.data.id, identicalResponses[1].body.data.id);
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM employee_requests
+       WHERE salon_id = 'main' AND idempotency_key = ?
+    `).bind(identical.idempotencyKey).first()).count),
+    1
+  );
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM employee_request_events
+       WHERE salon_id = 'main'
+         AND request_id = ?
+         AND event_type = 'submitted'
+    `).bind(identicalResponses[0].body.data.id).first()).count),
+    1
+  );
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM notification_records
+       WHERE salon_id = 'main'
+         AND related_type = 'employee_request'
+         AND related_id = ?
+    `).bind(identicalResponses[0].body.data.id).first()).count),
+    1
+  );
+
+  const beforeConflict = await businessSnapshot(db);
+  const conflicting = {
+    ...identical,
+    idempotencyKey: "concurrent-conflicting-request",
+  };
+  const conflictingResponses = await Promise.all([
+    post("employee-a-uid", "/api/core/hr/employee-requests/mine", conflicting),
+    post("employee-a-uid", "/api/core/hr/employee-requests/mine", {
+      ...conflicting,
+      payload: { ...conflicting.payload, requestedTime: "10:00" },
+    }),
+  ]);
+  assert.deepEqual(
+    conflictingResponses.map(response => response.status).sort(),
+    [200, 409]
+  );
+  const rejection = conflictingResponses.find(response => response.status === 409);
+  assert.equal(rejection.body.error, "core_api:idempotency_key_reused");
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM employee_requests
+       WHERE salon_id = 'main' AND idempotency_key = ?
+    `).bind(conflicting.idempotencyKey).first()).count),
+    1
+  );
+  const afterConflict = await businessSnapshot(db);
+  assert.equal(afterConflict.requests, beforeConflict.requests + 1);
+  assert.equal(afterConflict.requestEvents, beforeConflict.requestEvents + 1);
+  assert.equal(afterConflict.submittedEvents, beforeConflict.submittedEvents + 1);
+  assert.equal(
+    afterConflict.employeeNotifications,
+    beforeConflict.employeeNotifications + 1
+  );
+  assert.equal(afterConflict.annualLedger, beforeConflict.annualLedger);
+  assert.equal(afterConflict.timeLedger, beforeConflict.timeLedger);
+  assert.deepEqual(afterConflict.annualBalances, beforeConflict.annualBalances);
+  assert.deepEqual(afterConflict.timeBalances, beforeConflict.timeBalances);
+  assert.deepEqual(afterConflict.payrollCounts, beforeConflict.payrollCounts);
+});
+
+test("creation batch stays within D1 statement limits across recipient counts", async t => {
+  const { db, post } = await setup(t);
+  const recipientCounts = [0, 1, 2, 5, 10, 100];
+  const now = new Date().toISOString();
+  for (let index = 1; index < 100; index += 1) {
+    const uid = `qa-manager-${String(index).padStart(3, "0")}`;
+    await db.prepare(`
+      INSERT INTO app_users (
+        id, firebase_uid, salon_id, email, display_name, primary_role,
+        status, email_verified, created_at, updated_at
+      ) VALUES (?, ?, 'main', ?, ?, 'staff', 'active', 1, ?, ?)
+    `).bind(uid, uid, `${uid}@example.test`, uid, now, now).run();
+  }
+
+  for (const recipientCount of recipientCounts) {
+    await db.prepare(`
+      UPDATE app_users SET primary_role = 'staff'
+       WHERE salon_id = 'main' AND firebase_uid LIKE 'qa-manager-%'
+    `).run();
+    await db.prepare(`
+      UPDATE app_users SET primary_role = ?
+       WHERE salon_id = 'main' AND firebase_uid = 'owner-uid'
+    `).bind(recipientCount === 0 ? "staff" : "owner").run();
+    if (recipientCount > 1) {
+      const lastRecipient = `qa-manager-${String(recipientCount - 1).padStart(3, "0")}`;
+      await db.prepare(`
+        UPDATE app_users SET primary_role = 'hr'
+         WHERE salon_id = 'main'
+           AND firebase_uid BETWEEN 'qa-manager-001' AND ?
+      `).bind(lastRecipient).run();
+    }
+
+    const response = await post(
+      "employee-a-uid",
+      "/api/core/hr/employee-requests/mine",
+      {
+        requestType: "attendance_correction",
+        idempotencyKey: `recipient-limit-${recipientCount}`,
+        payload: {
+          correctionType: "add_check_in",
+          date: "2035-02-15",
+          requestedTime: "09:00",
+          reason: `Synthetic ${recipientCount} recipient D1 limit test`,
+        },
+      }
+    );
+
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const requestId = response.body.data.id;
+    const persistedNotifications = await db.prepare(`
+      SELECT target_uid
+        FROM notification_records
+       WHERE salon_id = 'main'
+         AND related_type = 'employee_request'
+         AND related_id = ?
+       ORDER BY target_uid
+    `).bind(requestId).all();
+    assert.equal(persistedNotifications.results.length, recipientCount);
+    assert.equal(
+      new Set(persistedNotifications.results.map(row => row.target_uid)).size,
+      recipientCount
+    );
+
+    const requestRow = await db.prepare(`
+      SELECT * FROM employee_requests WHERE id = ?
+    `).bind(requestId).first();
+    const capturedStatements = [];
+    const fakeDb = {
+      prepare(sql) {
+        return {
+          bind(...params) {
+            return { sql, params };
+          },
+        };
+      },
+      batch(statements) {
+        capturedStatements.push(...statements);
+        return statements.map((_, index) => ({
+          results: index === statements.length - 1 ? [{ created: 1 }] : [],
+        }));
+      },
+    };
+    const targetUids = persistedNotifications.results.map(row => row.target_uid);
+    await createEmployeeRequestAtomically(fakeDb, {
+      salonId: "main",
+      row: requestRow,
+      actor: { uid: "employee-a-uid" },
+      eventPayload: { requestType: "attendance_correction" },
+      eventNote: null,
+      idempotencyKey: `limit-metrics-${recipientCount}`,
+      notifications: targetUids.map(targetUid => ({
+        targetUid,
+        title: `Expected ${targetUid}`,
+        body: "Synthetic D1 parameter bound test",
+      })),
+    });
+
+    assert.ok(capturedStatements.length > 0);
+    assert.ok(
+      capturedStatements.every(statement => statement.params.length <= 100),
+      `D1 statement exceeded 100 bound parameters for ${recipientCount} recipients`
+    );
+    assert.ok(
+      capturedStatements.every(
+        statement => new TextEncoder().encode(statement.sql).length <= 100_000
+      ),
+      `D1 statement exceeded 100 KB for ${recipientCount} recipients`
+    );
+    const notificationStatements = capturedStatements.filter(statement =>
+      statement.sql.includes("INSERT INTO notification_records")
+    );
+    const notificationGuards = capturedStatements.filter(statement =>
+      statement.sql.includes("AS notification_valid")
+    );
+    const finalGuards = capturedStatements.filter(statement =>
+      statement.sql.includes("AS created")
+    );
+    assert.equal(notificationStatements.length, recipientCount);
+    assert.equal(notificationGuards.length, recipientCount);
+    assert.equal(finalGuards.length, 1);
+    assert.ok(
+      finalGuards[0].params.length <= 100,
+      `Final invariant guard used ${finalGuards[0].params.length} parameters`
+    );
+    assert.equal(finalGuards[0].params.length, 82);
+    assert.equal(
+      Math.max(...capturedStatements.map(statement => statement.params.length)),
+      82
+    );
+    assert.equal(capturedStatements.length, 4 + recipientCount * 2);
+  }
+});
+
+test("frontend submission adapter reuses one key through the authorized HTTP/D1 flow", async t => {
+  const { db, post } = await setup(t);
+  const uiSource = readFileSync("src/pages/hr/EmployeeRequests.tsx", "utf8");
+  const serviceSource = readFileSync("src/services/employeeRequests.ts", "utf8");
+  assert.match(uiSource, /idempotencyKey:\s*operation\.key/);
+  assert.match(serviceSource, /buildEmployeeRequestSubmission/);
+  assert.match(serviceSource, /operationId:\s*operation\.operationId/);
+
+  const identity = {
+    tenantId: "main",
+    actorUid: "employee-a-uid",
+    employeeId: "employee-a",
+  };
+  for (const [requestType, payload] of [
+    ["attendance_correction", {
+      correctionType: "add_check_in",
+      date: "2035-02-20",
+      requestedTime: "09:00",
+      reason: "Synthetic frontend retry",
+    }],
+    ["salary_certificate", {
+      addressee: "Synthetic bank",
+      reason: "Proof of employment",
+      notes: "",
+    }],
+  ]) {
+    const operation = resolveEmployeeRequestOperation(
+      null,
+      identity,
+      requestType,
+      payload
+    );
+    const input = { requestType, payload };
+    const submission = buildEmployeeRequestSubmission(input, operation.key);
+    assert.equal(submission.operationId, submission.body.idempotencyKey);
+
+    const first = await post(
+      identity.actorUid,
+      "/api/core/hr/employee-requests/mine",
+      submission.body,
+      identity.tenantId,
+      { "Idempotency-Key": submission.operationId }
+    );
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+
+    const retryOperation = resolveEmployeeRequestOperation(
+      operation,
+      identity,
+      requestType,
+      payload
+    );
+    assert.equal(retryOperation.key, operation.key);
+    const retrySubmission = buildEmployeeRequestSubmission(input, retryOperation.key);
+    const retry = await post(
+      identity.actorUid,
+      "/api/core/hr/employee-requests/mine",
+      retrySubmission.body,
+      identity.tenantId,
+      { "Idempotency-Key": retrySubmission.operationId }
+    );
+    assert.equal(retry.status, 200, JSON.stringify(retry.body));
+    assert.equal(retry.body.data.id, first.body.data.id);
+    assert.equal(retry.body.data.idempotent, true);
+
+    const conflictingPayload = {
+      ...payload,
+      reason: "Different semantic operation",
+    };
+    const conflicting = buildEmployeeRequestSubmission(
+      { requestType, payload: conflictingPayload },
+      operation.key
+    );
+    const conflictResponse = await post(
+      identity.actorUid,
+      "/api/core/hr/employee-requests/mine",
+      conflicting.body,
+      identity.tenantId,
+      { "Idempotency-Key": conflicting.operationId }
+    );
+    assert.equal(conflictResponse.status, 409);
+
+    const mismatchedHeader = await post(
+      identity.actorUid,
+      "/api/core/hr/employee-requests/mine",
+      submission.body,
+      identity.tenantId,
+      { "Idempotency-Key": `${operation.key}:other` }
+    );
+    assert.equal(mismatchedHeader.status, 400);
+    assert.equal(mismatchedHeader.body.error, "core_api:invalid_idempotency_key");
+  }
+
+  assert.equal(
+    (await db.prepare(`
+      SELECT COUNT(*) AS count
+        FROM employee_requests
+       WHERE salon_id = 'main'
+         AND employee_id = 'employee-a'
+         AND request_type IN ('attendance_correction', 'salary_certificate')
+    `).first()).count,
+    2
+  );
+});
+
+test("request creation rolls back request and audit when submitted event insertion fails", async t => {
+  const { db, post } = await setup(t);
+  const idempotencyKey = "atomic-event-insert-failure";
+  const body = {
+    requestType: "attendance_correction",
+    idempotencyKey,
+    payload: {
+      correctionType: "add_check_in",
+      date: "2035-02-09",
+      requestedTime: "09:00",
+      reason: "Synthetic atomic event failure",
+    },
+  };
+  const before = await businessSnapshot(db);
+  await db.prepare(`
+    CREATE TRIGGER reject_test_submitted_event
+    BEFORE INSERT ON employee_request_events
+    WHEN NEW.event_type = 'submitted'
+    BEGIN
+      SELECT RAISE(ABORT, 'synthetic_submitted_event_failure');
+    END
+  `).run();
+
+  const failed = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    body
+  );
+  assert.equal(failed.status, 500, JSON.stringify(failed.body));
+  assert.deepEqual(await businessSnapshot(db), before);
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count
+        FROM employee_requests
+       WHERE salon_id = 'main' AND idempotency_key = ?
+    `).bind(idempotencyKey).first()).count),
+    0
+  );
+
+  await db.prepare("DROP TRIGGER reject_test_submitted_event").run();
+  const retry = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    body
+  );
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  const requestId = retry.body.data.id;
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM employee_requests WHERE id = ?
+    `).bind(requestId).first()).count),
+    1
+  );
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM employee_request_events
+       WHERE salon_id = 'main' AND request_id = ? AND event_type = 'submitted'
+    `).bind(requestId).first()).count),
+    1
+  );
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM notification_records
+       WHERE salon_id = 'main' AND related_id = ?
+         AND related_type = 'employee_request'
+    `).bind(requestId).first()).count),
+    1
+  );
+});
+
+test("RAISE(IGNORE) on any required creation insert rolls back the batch", async t => {
+  const { db, post } = await setup(t);
+  const before = await businessSnapshot(db);
+  const stages = [
+    {
+      name: "request",
+      sql: key => `
+        CREATE TRIGGER ignore_test_employee_request
+        BEFORE INSERT ON employee_requests
+        WHEN NEW.idempotency_key = '${key}'
+        BEGIN
+          SELECT RAISE(IGNORE);
+        END
+      `,
+    },
+    {
+      name: "submitted-event",
+      sql: key => `
+        CREATE TRIGGER ignore_test_submitted_event
+        BEFORE INSERT ON employee_request_events
+        WHEN NEW.event_type = 'submitted'
+          AND EXISTS (
+            SELECT 1 FROM employee_requests
+             WHERE id = NEW.request_id AND idempotency_key = '${key}'
+          )
+        BEGIN
+          SELECT RAISE(IGNORE);
+        END
+      `,
+    },
+    {
+      name: "notification",
+      sql: key => `
+        CREATE TRIGGER ignore_test_employee_request_notification
+        BEFORE INSERT ON notification_records
+        WHEN NEW.related_type = 'employee_request'
+          AND EXISTS (
+            SELECT 1 FROM employee_requests
+             WHERE id = NEW.related_id AND idempotency_key = '${key}'
+          )
+        BEGIN
+          SELECT RAISE(IGNORE);
+        END
+      `,
+    },
+  ];
+
+  for (const stage of stages) {
+    const idempotencyKey = `atomic-ignore-${stage.name}`;
+    const triggerName = stage.name === "request"
+      ? "ignore_test_employee_request"
+      : stage.name === "submitted-event"
+        ? "ignore_test_submitted_event"
+        : "ignore_test_employee_request_notification";
+    await db.prepare(stage.sql(idempotencyKey)).run();
+
+    const failed = await post(
+      "employee-a-uid",
+      "/api/core/hr/employee-requests/mine",
+      {
+        requestType: "attendance_correction",
+        idempotencyKey,
+        payload: {
+          correctionType: "add_check_in",
+          date: "2035-02-10",
+          requestedTime: "09:00",
+          reason: `Synthetic ignored ${stage.name} insert`,
+        },
+      }
+    );
+    assert.equal(failed.status, 500, JSON.stringify(failed.body));
+    assert.deepEqual(await businessSnapshot(db), before);
+    assert.equal(
+      Number((await db.prepare(`
+        SELECT COUNT(*) AS count
+          FROM employee_requests
+         WHERE salon_id = 'main' AND idempotency_key = ?
+      `).bind(idempotencyKey).first()).count),
+      0
+    );
+    await db.prepare(`DROP TRIGGER ${triggerName}`).run();
+  }
+});
+
+test("RAISE(ABORT) on request insertion leaves all creation tables unchanged", async t => {
+  const { db, post } = await setup(t);
+  const idempotencyKey = "atomic-abort-request-insert";
+  const before = await businessSnapshot(db);
+  await db.prepare(`
+    CREATE TRIGGER abort_test_employee_request
+    BEFORE INSERT ON employee_requests
+    WHEN NEW.idempotency_key = '${idempotencyKey}'
+    BEGIN
+      SELECT RAISE(ABORT, 'synthetic_request_failure');
+    END
+  `).run();
+
+  const failed = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    {
+      requestType: "attendance_correction",
+      idempotencyKey,
+      payload: {
+        correctionType: "add_check_in",
+        date: "2035-02-11",
+        requestedTime: "09:00",
+        reason: "Synthetic aborted request insert",
+      },
+    }
+  );
+  assert.equal(failed.status, 500, JSON.stringify(failed.body));
+  assert.deepEqual(await businessSnapshot(db), before);
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count
+        FROM employee_requests
+       WHERE salon_id = 'main' AND idempotency_key = ?
+    `).bind(idempotencyKey).first()).count),
+    0
+  );
+});
+
+test("request payload, salary snapshot, and immutable field tampering rolls back", async t => {
+  const { db, post } = await setup(t);
+  const cases = [
+    {
+      name: "payload",
+      requestType: "attendance_correction",
+      payload: {
+        correctionType: "add_check_in",
+        date: "2035-02-12",
+        requestedTime: "09:00",
+        reason: "Synthetic payload integrity",
+      },
+      sql: key => `
+        CREATE TRIGGER tamper_test_request_payload
+        AFTER INSERT ON employee_requests
+        WHEN NEW.idempotency_key = '${key}'
+        BEGIN
+          UPDATE employee_requests SET payload_json = '{}'
+           WHERE id = NEW.id;
+        END
+      `,
+      trigger: "tamper_test_request_payload",
+    },
+    {
+      name: "salary-snapshot",
+      requestType: "salary_certificate",
+      payload: {
+        addressee: "Synthetic bank",
+        reason: "Synthetic salary snapshot integrity",
+        notes: "",
+      },
+      sql: key => `
+        CREATE TRIGGER tamper_test_salary_snapshot
+        AFTER INSERT ON employee_requests
+        WHEN NEW.idempotency_key = '${key}'
+        BEGIN
+          UPDATE employee_requests
+             SET payload_json = json_set(
+               NEW.payload_json, '$.baseSalaryHalalas', 1
+             )
+           WHERE id = NEW.id;
+        END
+      `,
+      trigger: "tamper_test_salary_snapshot",
+    },
+    {
+      name: "immutable-fields",
+      requestType: "attendance_correction",
+      payload: {
+        correctionType: "add_check_in",
+        date: "2035-02-13",
+        requestedTime: "09:00",
+        reason: "Synthetic immutable field integrity",
+      },
+      sql: key => `
+        CREATE TRIGGER tamper_test_request_immutable_fields
+        AFTER INSERT ON employee_requests
+        WHEN NEW.idempotency_key = '${key}'
+        BEGIN
+          UPDATE employee_requests
+             SET employee_uid = 'tampered-employee',
+                 created_by_uid = 'tampered-creator',
+                 title = 'Tampered title',
+                 priority = 'urgent',
+                 status = 'approved',
+                 version = 2
+           WHERE id = NEW.id;
+        END
+      `,
+      trigger: "tamper_test_request_immutable_fields",
+    },
+  ];
+
+  for (const testCase of cases) {
+    const idempotencyKey = `atomic-invariant-${testCase.name}`;
+    const beforeBusiness = await businessSnapshot(db);
+    const beforeRows = await creationRowsSnapshot(db);
+    await db.prepare(testCase.sql(idempotencyKey)).run();
+
+    const failed = await post(
+      "employee-a-uid",
+      "/api/core/hr/employee-requests/mine",
+      {
+        requestType: testCase.requestType,
+        idempotencyKey,
+        payload: testCase.payload,
+      }
+    );
+    assert.equal(failed.status, 500, JSON.stringify(failed.body));
+    assert.deepEqual(await businessSnapshot(db), beforeBusiness);
+    assert.deepEqual(await creationRowsSnapshot(db), beforeRows);
+    await db.prepare(`DROP TRIGGER ${testCase.trigger}`).run();
+  }
+});
+
+test("notification set mutations and extra submitted events roll back creation", async t => {
+  const { db, post } = await setup(t);
+  const cases = [
+    {
+      name: "extra-notification",
+      sql: key => `
+        CREATE TRIGGER add_test_extra_notification
+        AFTER INSERT ON notification_records
+        WHEN NEW.id LIKE 'request_notification_%'
+          AND EXISTS (
+            SELECT 1 FROM employee_requests
+             WHERE id = NEW.related_id AND idempotency_key = '${key}'
+          )
+        BEGIN
+          INSERT INTO notification_records (
+            id, salon_id, target_uid, title, body, notification_type,
+            related_type, related_id, is_read, read_at, created_at, updated_at
+          ) VALUES (
+            'qa_extra_' || NEW.id, NEW.salon_id, 'unexpected-recipient',
+            NEW.title, NEW.body, NEW.notification_type,
+            NEW.related_type, NEW.related_id, 0, NULL,
+            NEW.created_at, NEW.updated_at
+          );
+        END
+      `,
+      trigger: "add_test_extra_notification",
+    },
+    {
+      name: "wrong-recipient",
+      sql: key => `
+        CREATE TRIGGER tamper_test_notification_recipient
+        AFTER INSERT ON notification_records
+        WHEN NEW.id LIKE 'request_notification_%'
+          AND EXISTS (
+            SELECT 1 FROM employee_requests
+             WHERE id = NEW.related_id AND idempotency_key = '${key}'
+          )
+        BEGIN
+          UPDATE notification_records SET target_uid = 'wrong-recipient'
+           WHERE id = NEW.id;
+        END
+      `,
+      trigger: "tamper_test_notification_recipient",
+    },
+    {
+      name: "wrong-tenant",
+      sql: key => `
+        CREATE TRIGGER tamper_test_notification_tenant
+        AFTER INSERT ON notification_records
+        WHEN NEW.id LIKE 'request_notification_%'
+          AND EXISTS (
+            SELECT 1 FROM employee_requests
+             WHERE id = NEW.related_id AND idempotency_key = '${key}'
+          )
+        BEGIN
+          UPDATE notification_records SET salon_id = 'other-salon'
+           WHERE id = NEW.id;
+        END
+      `,
+      trigger: "tamper_test_notification_tenant",
+    },
+    {
+      name: "wrong-content",
+      sql: key => `
+        CREATE TRIGGER tamper_test_notification_content
+        AFTER INSERT ON notification_records
+        WHEN NEW.id LIKE 'request_notification_%'
+          AND EXISTS (
+            SELECT 1 FROM employee_requests
+             WHERE id = NEW.related_id AND idempotency_key = '${key}'
+          )
+        BEGIN
+          UPDATE notification_records SET body = 'Tampered notification'
+           WHERE id = NEW.id;
+        END
+      `,
+      trigger: "tamper_test_notification_content",
+    },
+    {
+      name: "wrong-type",
+      sql: key => `
+        CREATE TRIGGER tamper_test_notification_type
+        AFTER INSERT ON notification_records
+        WHEN NEW.id LIKE 'request_notification_%'
+          AND EXISTS (
+            SELECT 1 FROM employee_requests
+             WHERE id = NEW.related_id AND idempotency_key = '${key}'
+          )
+        BEGIN
+          UPDATE notification_records
+             SET notification_type = 'unexpected'
+           WHERE id = NEW.id;
+        END
+      `,
+      trigger: "tamper_test_notification_type",
+    },
+    {
+      name: "extra-submitted-event",
+      sql: key => `
+        CREATE TRIGGER add_test_extra_submitted_event
+        AFTER INSERT ON employee_request_events
+        WHEN NEW.event_type = 'submitted'
+          AND NEW.id NOT LIKE '%_extra'
+          AND EXISTS (
+            SELECT 1 FROM employee_requests
+             WHERE id = NEW.request_id AND idempotency_key = '${key}'
+          )
+        BEGIN
+          INSERT INTO employee_request_events (
+            id, salon_id, request_id, request_number, event_type,
+            from_status, to_status, actor_uid, actor_email, actor_name,
+            actor_role, note, payload_json, before_json, after_json,
+            request_idempotency_key, ip, user_agent, created_at
+          ) VALUES (
+            NEW.id || '_extra', NEW.salon_id, NEW.request_id,
+            NEW.request_number, NEW.event_type, NEW.from_status,
+            NEW.to_status, NEW.actor_uid, NEW.actor_email, NEW.actor_name,
+            NEW.actor_role, NEW.note, NEW.payload_json, NEW.before_json,
+            NEW.after_json, NEW.request_idempotency_key, NEW.ip,
+            NEW.user_agent, NEW.created_at
+          );
+        END
+      `,
+      trigger: "add_test_extra_submitted_event",
+    },
+  ];
+
+  for (const testCase of cases) {
+    const idempotencyKey = `atomic-invariant-${testCase.name}`;
+    const beforeBusiness = await businessSnapshot(db);
+    const beforeRows = await creationRowsSnapshot(db);
+    await db.prepare(testCase.sql(idempotencyKey)).run();
+
+    const failed = await post(
+      "employee-a-uid",
+      "/api/core/hr/employee-requests/mine",
+      {
+        requestType: "attendance_correction",
+        idempotencyKey,
+        payload: {
+          correctionType: "add_check_in",
+          date: "2035-02-14",
+          requestedTime: "09:00",
+          reason: `Synthetic ${testCase.name}`,
+        },
+      }
+    );
+    assert.equal(failed.status, 500, JSON.stringify(failed.body));
+    assert.deepEqual(await businessSnapshot(db), beforeBusiness);
+    assert.deepEqual(await creationRowsSnapshot(db), beforeRows);
+    await db.prepare(`DROP TRIGGER ${testCase.trigger}`).run();
+  }
+});
+
+test("salary certificate request, submitted event, and notifications roll back atomically on notification failure", async t => {
+  const { db, post } = await setup(t);
+  const idempotencyKey = "atomic-salary-notification-failure";
+  const body = {
+    requestType: "salary_certificate",
+    idempotencyKey,
+    payload: {
+      addressee: "Synthetic bank",
+      reason: "Synthetic atomic notification failure",
+      notes: "",
+    },
+  };
+  const before = await businessSnapshot(db);
+  await db.prepare(`
+    CREATE TRIGGER reject_test_employee_request_notification
+    BEFORE INSERT ON notification_records
+    WHEN NEW.related_type = 'employee_request'
+    BEGIN
+      SELECT RAISE(ABORT, 'synthetic_notification_failure');
+    END
+  `).run();
+
+  const failed = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    body
+  );
+  assert.equal(failed.status, 500, JSON.stringify(failed.body));
+  assert.deepEqual(await businessSnapshot(db), before);
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count
+        FROM employee_requests
+       WHERE salon_id = 'main' AND idempotency_key = ?
+    `).bind(idempotencyKey).first()).count),
+    0
+  );
+
+  await db.prepare("DROP TRIGGER reject_test_employee_request_notification").run();
+  const retry = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    body
+  );
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  const requestId = retry.body.data.id;
+  const request = await db.prepare(`
+    SELECT request_type, employee_id, salon_id, payload_json
+      FROM employee_requests WHERE id = ?
+  `).bind(requestId).first();
+  assert.equal(request.request_type, "salary_certificate");
+  assert.equal(request.employee_id, "employee-a");
+  assert.equal(request.salon_id, "main");
+  assert.equal(JSON.parse(request.payload_json).baseSalaryHalalas, 250000);
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM employee_request_events
+       WHERE salon_id = 'main' AND request_id = ? AND event_type = 'submitted'
+    `).bind(requestId).first()).count),
+    1
+  );
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM notification_records
+       WHERE salon_id = 'main' AND related_id = ?
+         AND related_type = 'employee_request'
+    `).bind(requestId).first()).count),
+    1
+  );
+
+  const authorizedReplay = await post(
+    "employee-a-uid",
+    "/api/core/hr/employee-requests/mine",
+    body
+  );
+  assert.equal(authorizedReplay.status, 200, JSON.stringify(authorizedReplay.body));
+  assert.equal(authorizedReplay.body.data.id, requestId);
+  assert.equal(authorizedReplay.body.data.idempotent, true);
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM employee_requests
+       WHERE salon_id = 'main' AND idempotency_key = ?
+    `).bind(idempotencyKey).first()).count),
+    1
+  );
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM employee_request_events
+       WHERE salon_id = 'main' AND request_id = ? AND event_type = 'submitted'
+    `).bind(requestId).first()).count),
+    1
+  );
+  assert.equal(
+    Number((await db.prepare(`
+      SELECT COUNT(*) AS count FROM notification_records
+       WHERE salon_id = 'main' AND related_id = ?
+         AND related_type = 'employee_request'
+    `).bind(requestId).first()).count),
+    1
   );
 });

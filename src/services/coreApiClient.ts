@@ -2,6 +2,7 @@ import { auth, getAuthSessionGeneration } from "./firebase";
 import { pendingResponseReconciliations, confirmedResponseReconciliations } from "../helpers/hr/reconciliationStatus.js";
 import { requireCoreWorkerUrl } from "../config/dataSourceFlags";
 import { localizedCoreApiMessage } from "./coreErrorMessages";
+import { resolveEmployeeRequestClientOperationId } from "./employeeRequestOperation";
 
 export class CoreApiError extends Error {
   readonly status: number;
@@ -134,6 +135,22 @@ function createCoreRequestId(): string {
 
 function createCoreOperationId(): string {
   return crypto.randomUUID();
+}
+
+function employeeRequestOperationId(options: CoreApiRequestOptions) {
+  try {
+    return resolveEmployeeRequestClientOperationId(
+      options.operationId,
+      options.body,
+      createCoreOperationId
+    );
+  } catch {
+    throw new CoreApiError(
+      400,
+      "core_api:invalid_idempotency_key",
+      localizedCoreApiMessage(400, "core_api:invalid_idempotency_key", "")
+    );
+  }
 }
 
 async function requestOnce<T>(
@@ -352,13 +369,17 @@ export async function coreApiRequest<T>(
   options: CoreApiRequestOptions = {}
 ): Promise<T> {
   const logicalMethod = options.method ?? "GET";
+  const requestPath = new URL(path, "https://core.invalid").pathname;
+  const employeeRequestCreate =
+    logicalMethod === "POST" &&
+    (requestPath === "/api/core/hr/employee-requests/mine" ||
+      requestPath === "/api/core/hr/employee-requests");
   const operationId =
     logicalMethod === "GET"
       ? ""
-      : (
-          options.operationId ||
-          createCoreOperationId()
-        );
+      : employeeRequestCreate
+        ? employeeRequestOperationId(options)
+        : options.operationId || createCoreOperationId();
 
   if (logicalMethod !== "GET") {
     return executeCoreRequest<T>(path, options, operationId);

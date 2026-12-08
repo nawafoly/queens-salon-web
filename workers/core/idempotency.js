@@ -27,6 +27,15 @@ export function normalizeOperationId(value) {
   return operationId;
 }
 
+export function usesEmployeeRequestDomainIdempotency(request) {
+  const method = String(request.method || "GET").toUpperCase();
+  const pathname = new URL(request.url).pathname;
+  return (
+    method === "POST" &&
+    /^\/api\/core\/hr\/employee-requests(?:\/mine)?\/?$/.test(pathname)
+  );
+}
+
 export function shouldUseIdempotency(request, operationId) {
   const method = String(request.method || "GET").toUpperCase();
 
@@ -34,6 +43,13 @@ export function shouldUseIdempotency(request, operationId) {
   if (["GET", "HEAD", "OPTIONS"].includes(method)) return false;
 
   const pathname = new URL(request.url).pathname;
+
+  // Employee-request creation performs live route authorization and domain
+  // replay checks in the request repositories. Do not let the generic HTTP
+  // ledger short-circuit those checks or retain authorization failures.
+  if (usesEmployeeRequestDomainIdempotency(request)) {
+    return false;
+  }
 
   // Weekly rest rescheduling owns its durable operation identity.
   // Always execute current authorization and domain replay checks.

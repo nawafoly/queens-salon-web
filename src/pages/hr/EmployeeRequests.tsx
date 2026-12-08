@@ -1,6 +1,6 @@
 import { DashboardSelectBridgeV2 } from "../../components/dashboard-v2/DashboardNativeControlBridgeV2";
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
@@ -41,6 +41,10 @@ import {
   type EmployeeRequestStatus,
   type EmployeeRequestType,
 } from "../../services/employeeRequests";
+import {
+  resolveEmployeeRequestOperation,
+  type EmployeeRequestOperation,
+} from "../../services/employeeRequestOperation";
 import { CoreFilesService } from "../../services/CoreFilesService";
 import { minimumAnnualLeaveRequestDate } from "../../helpers/hr/employeeAnnualLeaveNotice";
 import { useEmployeePortalLanguage, type EmployeePortalLanguage } from "../../features/employee-portal/EmployeePortalLanguage";
@@ -270,15 +274,18 @@ function SelectField({ label, name, value, onChange, options }: {
   );
 }
 
-function RequestForm({ type, employeeId, employeeName, language, onCreated, onClose }: {
+function RequestForm({ type, employeeId, employeeName, actorUid, tenantId, language, onCreated, onClose }: {
   type: EmployeeRequestType;
   employeeId: string;
   employeeName: string;
+  actorUid: string;
+  tenantId: string;
   language: EmployeePortalLanguage;
   onCreated: (request: EmployeeRequest, warning?: string) => void;
   onClose: () => void;
 }) {
   const [form, setForm] = useState<FormState>(() => initialForm(type));
+  const operationRef = useRef<Map<string, EmployeeRequestOperation>>(new Map());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [attachment, setAttachment] = useState<File | null>(null);
@@ -367,7 +374,21 @@ function RequestForm({ type, employeeId, employeeName, language, onCreated, onCl
         if (financialSignatureMissing) throw new Error(pick(language, "يجب توقيع طلب الصرف المالي بخط اليد قبل الإرسال.", "A handwritten signature is required before submitting the payment request."));
       }
       if (attachment && attachment.size > 10 * 1024 * 1024) throw new Error(pick(language, "حجم المرفق يتجاوز 10 ميجابايت.", "The attachment exceeds 10 MB."));
-      const request = await createEmployeeRequest({ requestType: type, payload: form });
+      const operation = resolveEmployeeRequestOperation(
+        [...operationRef.current.values()],
+        { tenantId, actorUid, employeeId },
+        type,
+        form
+      );
+      operationRef.current.set(
+        JSON.stringify([operation.scope, operation.fingerprint]),
+        operation
+      );
+      const request = await createEmployeeRequest({
+        requestType: type,
+        payload: form,
+        idempotencyKey: operation.key,
+      });
       let creationWarning = "";
       if (attachment) {
         try {
@@ -693,7 +714,7 @@ export default function EmployeeRequestsPage({ session, onPortalChange, onNewReq
       <div className="employee-requests-filters"><span><FontAwesomeIcon icon={faFilter} /> {pick(language, "تصفية", "Filter")}</span><DashboardSelectBridgeV2 value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as EmployeeRequestType | "")}><option value="">{pick(language, "كل الأنواع", "All types")}</option>{REQUEST_TYPES.map((type) => <option value={type} key={type}>{requestTypeLabel(type, language)}</option>)}</DashboardSelectBridgeV2><DashboardSelectBridgeV2 value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as EmployeeRequestStatus | "")}><option value="">{pick(language, "كل الحالات", "All statuses")}</option>{STATUS_OPTIONS.map((status) => <option value={status} key={status}>{requestStatusLabel(status, language)}</option>)}</DashboardSelectBridgeV2><button type="button" onClick={() => void load()} aria-label={pick(language, "تحديث", "Refresh")}><FontAwesomeIcon icon={faRotate} /></button></div>
       {error ? <div className="employee-request-error">{error}</div> : null}
       {loading ? <div className="employee-requests-loading">{pick(language, "جاري تحميل الطلبات...", "Loading requests...")}</div> : rows.length ? <div className="employee-requests-list">{rows.map((request) => <button type="button" className={`employee-request-card ${request.status === "cancelled" ? "is-closed" : ""}`} key={request.id} onClick={() => navigate(`/employee/requests/${request.id}`)}><span className="employee-request-card__icon"><FontAwesomeIcon icon={request.status === "completed" ? faCheckCircle : request.status === "cancelled" ? faXmark : faFileCircleCheck} /></span><div><small>{request.request_number}</small><strong>{requestTypeLabel(request.request_type, language)}</strong><p>{request.status === "cancelled" ? `${pick(language, "تم إغلاق الطلب", "Request closed")} • ${formatDateTime(request.cancelled_at || request.updated_at, language)}` : `${formatDateTime(request.submitted_at, language)} • ${pick(language, "آخر تحديث", "Last updated")} ${formatDateTime(request.updated_at, language)}`}</p></div><span className={`employee-request-status is-${statusTone(request.status)}`}>{requestStatusLabel(request.status, language)}</span></button>)}</div> : <div className="employee-requests-empty"><FontAwesomeIcon icon={faCalendarDays} /><h2>{pick(language, "لا توجد طلبات", "No requests")}</h2><p>{pick(language, "أنشئ أول طلب ليصل مباشرة إلى إدارة الموارد البشرية.", "Create your first request and send it directly to HR.")}</p></div>}
-      {newType ? <RequestForm type={newType} employeeId={String(session.employeeId || session.uid)} employeeName={String(session.displayName || session.email || pick(language, "الموظفة", "Employee"))} language={language} onClose={closeForm} onCreated={(request, warning) => { setSuccess(request); setSuccessWarning(warning || ""); closeForm(); void load(); void onPortalChange?.(); }} /> : null}
+      {newType ? <RequestForm type={newType} employeeId={String(session.employeeId || session.uid)} employeeName={String(session.displayName || session.email || pick(language, "الموظفة", "Employee"))} actorUid={session.uid} tenantId={String(session.userDoc?.salonId || session.userDoc?.salon_id || "")} language={language} onClose={closeForm} onCreated={(request, warning) => { setSuccess(request); setSuccessWarning(warning || ""); closeForm(); void load(); void onPortalChange?.(); }} /> : null}
       {success ? <div className="employee-request-modal" role="dialog" aria-modal="true"><div className="employee-request-success"><FontAwesomeIcon icon={faCheckCircle} /><small>{pick(language, "تم استلام الطلب", "Request received")}</small><h2>{success.request_number}</h2><p>{requestTypeLabel(success.request_type, language)}</p><span>{requestStatusLabel(success.status, language)} • {formatDateTime(success.submitted_at, language)}</span>{successWarning ? <div className="employee-request-error"><FontAwesomeIcon icon={faTriangleExclamation} /> {successWarning}</div> : null}<div><button type="button" onClick={() => { setSuccess(null); setSuccessWarning(""); }}>{pick(language, "إغلاق", "Close")}</button><button type="button" onClick={() => navigate(`/employee/requests/${success.id}`)}>{pick(language, "عرض التفاصيل", "View details")}</button></div></div></div> : null}
     </div>
   );

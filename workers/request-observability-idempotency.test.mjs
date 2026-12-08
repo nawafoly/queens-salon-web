@@ -73,6 +73,47 @@ test("booking creation uses live authorization and domain replay instead of a st
   );
 });
 
+test("employee-request creation uses live route authorization before domain replay", () => {
+  for (const path of [
+    "/api/core/hr/employee-requests",
+    "/api/core/hr/employee-requests/",
+    "/api/core/hr/employee-requests/mine",
+  ]) {
+    assert.equal(
+      shouldUseIdempotency(
+        new Request(`https://worker.test${path}`, {
+          method: "POST",
+          body: "{}",
+        }),
+        "employee-request-create"
+      ),
+      false,
+      path
+    );
+  }
+
+  assert.equal(
+    shouldUseIdempotency(
+      new Request(
+        "https://worker.test/api/core/hr/employee-requests/request-a/approve",
+        { method: "POST", body: "{}" }
+      ),
+      "employee-request-approve"
+    ),
+    true
+  );
+  assert.equal(
+    shouldUseIdempotency(
+      new Request("https://worker.test/api/core/hr/attendance/check-in", {
+        method: "POST",
+        body: "{}",
+      }),
+      "attendance-check-in"
+    ),
+    true
+  );
+});
+
 test("operational integrity workflow is a blocking release-quality gate", () => {
   const workflow = read(".github/workflows/operational-integrity-hardening.yml");
 

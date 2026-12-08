@@ -1,4 +1,5 @@
 import { CoreApiError, coreApiRequest } from "./coreApiClient";
+import { buildEmployeeRequestSubmission } from "./employeeRequestOperation";
 import {
   coreErrorMessageOrFallback,
   getCoreErrorMessage,
@@ -284,6 +285,7 @@ export async function createEmployeeRequest(input: {
   payload: Record<string, unknown>;
   priority?: "low" | "normal" | "high" | "urgent";
   title?: string;
+  idempotencyKey?: string;
 }) {
   if (input.requestType === "leave" && !isSignatureDataUrl(input.payload.employeeSignatureDataUrl)) {
     throw new Error("يجب توقيع طلب الإجازة بخط اليد قبل الإرسال.");
@@ -292,12 +294,20 @@ export async function createEmployeeRequest(input: {
     throw new Error("يجب توقيع طلب الصرف المالي بخط اليد قبل الإرسال.");
   }
 
+  const operation = buildEmployeeRequestSubmission(
+    {
+      requestType: input.requestType,
+      payload: input.payload,
+      ...(input.priority ? { priority: input.priority } : {}),
+      ...(input.title ? { title: input.title } : {}),
+    },
+    input.idempotencyKey || makeIdempotencyKey(`employee-request:${input.requestType}`)
+  );
+
   return coreApiRequest<EmployeeRequest>("/api/core/hr/employee-requests/mine", {
     method: "POST",
-    body: {
-      ...input,
-      idempotencyKey: makeIdempotencyKey(`employee-request:${input.requestType}`),
-    },
+    operationId: operation.operationId,
+    body: operation.body,
   });
 }
 

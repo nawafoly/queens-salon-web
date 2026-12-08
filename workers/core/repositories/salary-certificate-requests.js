@@ -4,7 +4,6 @@ import {
   cleanText,
   dbAll,
   dbFirst,
-  dbRun,
   generatedId,
   nowIso,
   requiredId,
@@ -12,6 +11,10 @@ import {
 } from '../d1.js';
 import { AppError } from '../errors.js';
 import { resolveEmployeeRequestIdentity } from './employee-request-ownership.js';
+import {
+  createEmployeeRequestAtomically,
+  findEmployeeRequestReplay,
+} from './employee-request-replay.js';
 
 const REQUEST_TYPE = 'salary_certificate';
 const REQUEST_TITLE = 'طلب تعريف بالراتب';
@@ -117,71 +120,6 @@ function requestSummary(row) {
   };
 }
 
-async function insertSubmittedEvent(db, salonId, row, actor, idempotencyKey) {
-  const eventId = generatedId('request_event');
-  const now = nowIso();
-  await dbRun(
-    db,
-    `INSERT OR IGNORE INTO employee_request_events
-      (id, salon_id, request_id, request_number, event_type, from_status, to_status,
-       actor_uid, actor_email, actor_name, actor_role, note, payload_json, before_json,
-       after_json, request_idempotency_key, ip, user_agent, created_at)
-     VALUES (?, ?, ?, ?, 'submitted', NULL, 'submitted', ?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?, ?, ?)`,
-    [
-      eventId,
-      salonId,
-      row.id,
-      row.request_number,
-      cleanText(actor.uid) || null,
-      cleanText(actor.email) || null,
-      cleanText(actor.name) || null,
-      cleanText(actor.role) || null,
-      json({ requestType: REQUEST_TYPE }),
-      `submitted:${idempotencyKey}`,
-      cleanText(actor.ip) || null,
-      cleanText(actor.userAgent) || null,
-      now,
-    ]
-  );
-  return eventId;
-}
-
-async function notifyManagement(db, salonId, row, eventId, actorUid) {
-  const managers = await dbAll(
-    db,
-    `SELECT DISTINCT firebase_uid
-       FROM app_users
-      WHERE salon_id = ?
-        AND status = 'active'
-        AND primary_role IN ('owner', 'admin', 'hr', 'accountant')
-        AND firebase_uid IS NOT NULL`,
-    [salonId]
-  );
-  const now = nowIso();
-  for (const manager of managers) {
-    const uid = cleanText(manager.firebase_uid);
-    if (!uid || uid === cleanText(actorUid)) continue;
-    const notificationId = `request_notification_${eventId}_${uid}`.replace(/[^A-Za-z0-9_-]/g, '_');
-    await dbRun(
-      db,
-      `INSERT OR IGNORE INTO notification_records
-        (id, salon_id, target_uid, title, body, notification_type, related_type,
-         related_id, is_read, read_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'employee_request', 'employee_request', ?, 0, NULL, ?, ?)`,
-      [
-        notificationId,
-        salonId,
-        uid,
-        `طلب موظفة جديد ${row.request_number}`,
-        `${row.employee_name_snapshot || row.employee_id} • ${REQUEST_TITLE}`,
-        row.id,
-        now,
-        now,
-      ]
-    );
-  }
-}
-
 export async function createSalaryCertificateRequest(db, salonId, data = {}, actor = {}, options = {}) {
   const identity = await resolveEmployeeRequestIdentity(
     db,
@@ -241,12 +179,21 @@ export async function createSalaryCertificateRequest(db, salonId, data = {}, act
     'idempotencyKey',
     160
   );
-  const existing = await dbFirst(
-    db,
-    `SELECT * FROM employee_requests
-      WHERE salon_id = ? AND idempotency_key = ? LIMIT 1`,
-    [salonId, idempotencyKey]
-  );
+  const title = cleanText(data.title) || REQUEST_TITLE;
+  const priority = normalizePriority(data.priority);
+  const replayOptions = {
+    salonId,
+    idempotencyKey,
+    identity,
+    actor,
+    requestType: REQUEST_TYPE,
+    title,
+    priority,
+    payload,
+    payloadFields: ['addressee', 'reason', 'notes'],
+    submittedNote: null,
+  };
+  const existing = await findEmployeeRequestReplay(db, replayOptions);
   if (existing) return { ...requestSummary(existing), idempotent: true };
 
   const requestNumber = await allocateRequestNumber(db, salonId);
@@ -260,8 +207,8 @@ export async function createSalaryCertificateRequest(db, salonId, data = {}, act
     employee_name_snapshot: identity.employeeName,
     request_type: REQUEST_TYPE,
     status: 'submitted',
-    priority: normalizePriority(data.priority),
-    title: cleanText(data.title) || REQUEST_TITLE,
+    priority,
+    title,
     payload_json: json(payload),
     decision_note: null,
     rejection_reason: null,
@@ -299,23 +246,38 @@ export async function createSalaryCertificateRequest(db, salonId, data = {}, act
     final_working_day: null,
   };
 
-  await dbRun(
+  const managers = await dbAll(
     db,
-    `INSERT INTO employee_requests
-      (id, request_number, salon_id, employee_id, employee_uid, employee_name_snapshot,
-       request_type, status, priority, title, payload_json, decision_note, rejection_reason,
-       assigned_to_uid, assigned_to_name, source_reference_type, source_reference_id,
-       execution_status, execution_attempts, execution_started_at, execution_completed_at,
-       execution_error, external_reference, idempotency_key, version, submitted_at,
-       received_at, reviewed_at, approved_at, rejected_at, executing_at, completed_at,
-       cancelled_at, created_at, updated_at, created_by_uid, updated_by_uid, received_by_uid,
-       reviewed_by_uid, decided_by_uid, cancelled_by_uid, actual_exit_at, actual_return_at,
-       expected_return_at, final_working_day)
-     VALUES (${Array.from({ length: 45 }, () => '?').join(', ')})`,
-    Object.values(row)
+    `SELECT DISTINCT firebase_uid
+       FROM app_users
+      WHERE salon_id = ?
+        AND status = 'active'
+        AND primary_role IN ('owner', 'admin', 'hr', 'accountant')
+        AND firebase_uid IS NOT NULL`,
+    [salonId]
   );
-
-  const eventId = await insertSubmittedEvent(db, salonId, row, actor, idempotencyKey);
-  await notifyManagement(db, salonId, row, eventId, actor.uid);
+  const creation = await createEmployeeRequestAtomically(
+    db,
+    {
+      salonId,
+      row,
+      actor,
+      eventPayload: { requestType: REQUEST_TYPE },
+      eventNote: null,
+      idempotencyKey,
+      notifications: managers.map(manager => ({
+        targetUid: manager.firebase_uid,
+        title: `طلب موظفة جديد ${requestNumber}`,
+        body: `${row.employee_name_snapshot || row.employee_id} • ${REQUEST_TITLE}`,
+      })),
+    }
+  );
+  if (!creation.created) {
+    const concurrentReplay = await findEmployeeRequestReplay(db, replayOptions);
+    if (concurrentReplay) {
+      return { ...requestSummary(concurrentReplay), idempotent: true };
+    }
+    throw new AppError(409, 'core_api:idempotency_key_reused');
+  }
   return requestSummary(row);
 }

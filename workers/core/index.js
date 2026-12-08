@@ -28,6 +28,7 @@ import {
   normalizeOperationId,
   requestFingerprint,
   shouldUseIdempotency,
+  usesEmployeeRequestDomainIdempotency,
 } from './idempotency.js';
 import { readBookingExecutionReceipt } from './booking-execution.js';
 import {
@@ -2454,6 +2455,7 @@ async function dispatch(ctx, route, method, body, query, env) {
       if (method === "GET") return listEmployeeRequests(db, ctx.salonId, query, actorInfo, { ownOnly: true });
       if (method === "POST") {
         requirePermission(ctx, "employee_requests.own.create");
+        assertEmployeeRequestCreationIdempotency(ctx.request, body);
         return createEmployeeRequest(db, ctx.salonId, body, actorInfo, { employeeSelfService: true });
       }
       break;
@@ -4819,6 +4821,24 @@ async function handleAuthorizedAtomicRefund(
   );
 }
 
+function assertEmployeeRequestCreationIdempotency(request, body) {
+  const camelCaseKey = cleanText(body.idempotencyKey);
+  const snakeCaseKey = cleanText(body.idempotency_key);
+  if (camelCaseKey && snakeCaseKey && camelCaseKey !== snakeCaseKey) {
+    throw new AppError(400, "core_api:invalid_idempotency_key");
+  }
+
+  const bodyKey = camelCaseKey || snakeCaseKey;
+  if (!request.headers.has("Idempotency-Key")) return;
+
+  const headerKey = normalizeOperationId(
+    request.headers.get("Idempotency-Key")
+  );
+  if (!headerKey || !bodyKey || headerKey !== bodyKey) {
+    throw new AppError(400, "core_api:invalid_idempotency_key");
+  }
+}
+
 export async function handleRequest(request, env, markReplay = () => {}) {
   const incomingUrl = new URL(request.url);
   if (
@@ -5205,7 +5225,11 @@ export default {
       const route = match(url, method);
       const lifecycleAction = route && bookingLifecycleAction(route, method);
 
-      if (rawOperationId && !operationId) {
+      if (
+        rawOperationId &&
+        !operationId &&
+        !usesEmployeeRequestDomainIdempotency(tracedRequest)
+      ) {
         throw new AppError(
           400,
           "core_api:invalid_idempotency_key"

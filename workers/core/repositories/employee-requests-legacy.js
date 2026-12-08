@@ -26,6 +26,10 @@ import {
   requireExplicitSaLeaveType,
 } from './leaves.js';
 import { resolveEmployeeRequestIdentity } from './employee-request-ownership.js';
+import {
+  createEmployeeRequestAtomically,
+  findEmployeeRequestReplay,
+} from './employee-request-replay.js';
 
 export const EMPLOYEE_REQUEST_TYPES = new Set([
   'attendance_correction',
@@ -598,7 +602,21 @@ export async function createEmployeeRequest(db, salonId, data, actor = {}, optio
   }
   const idempotencyKey = cleanText(data.idempotencyKey || data.idempotency_key);
   if (!idempotencyKey || idempotencyKey.length > 160) throw new AppError(400, 'core_employee_request:idempotency_required');
-  const existing = await dbFirst(db, 'SELECT * FROM employee_requests WHERE salon_id = ? AND idempotency_key = ? LIMIT 1', [salonId, idempotencyKey]);
+  const title = cleanText(data.title) || TYPE_TITLE[type];
+  const priority = normalizePriority(data.priority);
+  const submittedNote = cleanText(data.note) || null;
+  const replayOptions = {
+    salonId,
+    idempotencyKey,
+    identity,
+    actor,
+    requestType: type,
+    title,
+    priority,
+    payload,
+    submittedNote,
+  };
+  const existing = await findEmployeeRequestReplay(db, replayOptions);
   if (existing) return { ...requestSummary(existing), idempotent: true };
   const requestNumber = await allocateRequestNumber(db, salonId, type);
   const now = nowIso();
@@ -606,7 +624,7 @@ export async function createEmployeeRequest(db, salonId, data, actor = {}, optio
     id: generatedId('employee_request'), request_number: requestNumber, salon_id: salonId,
     employee_id: identity.employeeId, employee_uid: identity.employeeUid,
     employee_name_snapshot: identity.employeeName, request_type: type, status: 'submitted',
-    priority: normalizePriority(data.priority), title: cleanText(data.title) || TYPE_TITLE[type],
+    priority, title,
     payload_json: json(payload), decision_note: null, rejection_reason: null,
     assigned_to_uid: null, assigned_to_name: null, source_reference_type: null, source_reference_id: null,
     execution_status: 'not_started', execution_attempts: 0, execution_started_at: null,
@@ -620,29 +638,31 @@ export async function createEmployeeRequest(db, salonId, data, actor = {}, optio
     expected_return_at: type === 'exit_return' ? payload.expectedReturnAt : null,
     final_working_day: type === 'resignation' ? payload.proposedLastWorkingDay : null,
   };
-  await dbRun(
+  const notifications = (await managementUids(db, salonId))
+    .map(targetUid => ({
+      targetUid,
+      title: `طلب موظفة جديد ${requestNumber}`,
+      body: `${identity.employeeName || identity.employeeId} • ${TYPE_TITLE[type]}`,
+    }));
+  const creation = await createEmployeeRequestAtomically(
     db,
-    `INSERT INTO employee_requests
-      (id, request_number, salon_id, employee_id, employee_uid, employee_name_snapshot,
-       request_type, status, priority, title, payload_json, decision_note, rejection_reason,
-       assigned_to_uid, assigned_to_name, source_reference_type, source_reference_id,
-       execution_status, execution_attempts, execution_started_at, execution_completed_at,
-       execution_error, external_reference, idempotency_key, version, submitted_at,
-       received_at, reviewed_at, approved_at, rejected_at, executing_at, completed_at,
-       cancelled_at, created_at, updated_at, created_by_uid, updated_by_uid, received_by_uid,
-       reviewed_by_uid, decided_by_uid, cancelled_by_uid, actual_exit_at, actual_return_at,
-       expected_return_at, final_working_day)
-     VALUES (${Array.from({ length: 45 }, () => '?').join(', ')})`,
-    Object.values(row)
+    {
+      salonId,
+      row,
+      actor,
+      eventPayload: { requestType: type },
+      eventNote: submittedNote,
+      idempotencyKey,
+      notifications,
+    }
   );
-  const eventId = await insertEvent(db, salonId, row, {
-    eventType: 'submitted', toStatus: 'submitted', note: cleanText(data.note),
-    payload: { requestType: type }, idempotencyKey: `submitted:${idempotencyKey}`,
-  }, actor);
-  await notifyManagement(
-    db, salonId, row, eventId, `طلب موظفة جديد ${requestNumber}`,
-    `${identity.employeeName || identity.employeeId} • ${TYPE_TITLE[type]}`, cleanText(actor.uid)
-  );
+  if (!creation.created) {
+    const concurrentReplay = await findEmployeeRequestReplay(db, replayOptions);
+    if (concurrentReplay) {
+      return { ...requestSummary(concurrentReplay), idempotent: true };
+    }
+    throw new AppError(409, 'core_api:idempotency_key_reused');
+  }
   return requestSummary(row);
 }
 
