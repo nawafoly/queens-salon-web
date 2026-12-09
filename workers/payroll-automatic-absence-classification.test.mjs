@@ -29,12 +29,12 @@ test("automatic absence classification remains bounded by the completed payroll 
 test("absence overlap removes the same scheduled hours from attendance missing-hours deduction", () => {
   assert.match(
     source,
-    /absenceDeductionOverlapHours \+= scheduledHours \* absenceUnit/
+    /absenceDeductionOverlapMinutes \+= Math\.min\(rawMissing,dailyAbsenceCoverageMinutes\)/
   );
 
   assert.match(
     source,
-    /Number\(summary\.totalMissingHours \|\| 0\) -\s*absenceCoveredMissingHours/
+    /Math\.min\(uncoveredMinutes,dailyAbsenceCoverageMinutes\)/
   );
 });
 
@@ -56,6 +56,6 @@ test("completed scheduled no-punch day becomes payroll absence instead of duplic
 
   assert.match(
     source,
-    /absenceDeductionOverlapHours \+= scheduledHours \* automaticAbsenceUnit/
+    /absenceDeductionOverlapMinutes \+= uncoveredMinutes/
   );
 });

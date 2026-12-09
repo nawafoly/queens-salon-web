@@ -676,3 +676,233 @@ test("B03-D26 monthly HTTP authorization and identity conflict",async t=>{
   console.log("VERIFIED_MONTHLY_HTTP_409_CONFLICT");
   console.log("VERIFIED_MONTHLY_HTTP_SOURCE_PRESERVED");
 });
+
+for (const [name,checkInTime,checkOutTime,startTime,expectedReturnTime,financialEffect,expectedMinutes] of [
+  ["unrelated-paid-permission","09:00","16:00","11:00","12:00","paid",60],
+  ["partially-covered-lateness","09:00","16:00","08:00","08:30","paid",30],
+  ["paid-permission-outside-shift","09:00","16:00","17:00","18:00","paid",60],
+  ["early-arrival-with-unpaid-permission","07:30","15:30","11:00","11:30","unpaid",60],
+  ["ordinary-unpaid-permission","08:00","16:00","11:00","12:00","unpaid",60],
+]) test(`B03-E02 financial interval: ${name}`,async t=>{
+  const {attendance,core}=await fixture(t);
+  const options={externalAttendanceDb:attendance};
+  const data={employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true};
+  const seed=await adjust(attendance,core,{checkInTime:"08:00",checkOutTime:"16:00",operationId:"baseline-"+name});
+  assert.equal(seed.status,200,await seed.clone().text());
+  const baseline=await previewPayrollEntry(core,"main",data,actor,options);
+  const punches=await adjust(attendance,core,{checkInTime,checkOutTime,operationId:"punches-"+name});
+  assert.equal(punches.status,200,await punches.clone().text());
+  const permission=await createPermissionRequest(core,"main",{id:"permission-"+name,employeeId:"test-employee",source:"admin_direct",date,startTime,expectedReturnTime,reason:"Isolated financial interval test",financialEffect},actor,options);
+  assert.equal(permission.status,"returned");
+  const before=await attendance.prepare("SELECT * FROM attendance_records ORDER BY id").all();
+  const actual=await previewPayrollEntry(core,"main",data,actor,options);
+  const summary=JSON.parse(actual.attendance_summary_json);
+  const actualMinutes=Math.round(Number(summary.totalMissingHours)*60);
+  const actualDeduction=baseline.net_salary_halalas-actual.net_salary_halalas;
+  const expectedDeduction=Math.round(expectedMinutes*1250/60);
+  console.log("FINANCIAL_INTERVAL_RESULT:",JSON.stringify({name,expectedMinutes,actualMinutes,expectedDeduction,actualDeduction}));
+  assert.deepEqual(await attendance.prepare("SELECT * FROM attendance_records ORDER BY id").all(),before);
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_entries").first()).n,0);
+  assert.equal(actualMinutes,expectedMinutes,name+" missing minutes");
+  assert.equal(actualDeduction,expectedDeduction,name+" financial deduction");
+});
+
+for (const [name,checkInTime,checkOutTime,startTime,endTime,leaveType,expectedMinutes] of [
+  ["paid-covers-lateness","12:00","16:00","08:00","12:00","emergency",0],
+  ["paid-unrelated-to-lateness","09:00","16:00","12:00","16:00","emergency",60],
+  ["paid-covers-early-departure","08:00","12:00","12:00","16:00","emergency",0],
+  ["unpaid-inside-presence","08:00","16:00","11:00","12:00","unpaid",60],
+  ["unpaid-overlaps-lateness","09:00","16:00","08:00","09:00","unpaid",60],
+  ["unpaid-independent-of-lateness","09:00","16:00","11:00","12:00","unpaid",120],
+]) test(`B03-E08 partial leave finance: ${name}`,async t=>{
+  const {attendance,core}=await fixture(t);
+  const options={externalAttendanceDb:attendance};
+  await core.prepare("UPDATE employee_employment SET start_date=?,leave_balance=? WHERE employee_id=?").bind("2026-01-01",20,"test-employee").run();
+  await setAnnualLeaveOpeningBalance(core,"main","test-employee",{days:20,effectiveDate:"2026-08-01",operationId:"opening-"+name,reason:"Isolated partial leave finance"},actor);
+  const data={employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true};
+  const seed=await adjust(attendance,core,{checkInTime:"08:00",checkOutTime:"16:00",operationId:"baseline-"+name});
+  assert.equal(seed.status,200,await seed.clone().text());
+  const baseline=await previewPayrollEntry(core,"main",data,actor,options);
+  const punches=await adjust(attendance,core,{checkInTime,checkOutTime,operationId:"punches-"+name});
+  assert.equal(punches.status,200,await punches.clone().text());
+  const leave=await createLeave(core,"main",{id:"partial-"+name,requestId:"request-"+name,employeeId:"test-employee",leaveType,startDate:date,endDate:date,durationKind:"partial",partialStartTime:startTime,partialEndTime:endTime,daysCount:leaveType==="emergency"?0.5:0.125},actor,{registration:{source:"employee_request"}});
+  const approved=await decideLeave(core,"main",leave.id,{status:"approved",entitlementAsOfDate:date},actor,options);
+  assert.equal(approved.status,"approved");
+  const actual=await previewPayrollEntry(core,"main",data,actor,options);
+  const summary=JSON.parse(actual.attendance_summary_json);
+  const expectedDeduction=Math.round(expectedMinutes*1250/60);
+  const actualDeduction=baseline.net_salary_halalas-actual.net_salary_halalas;
+  console.log("PARTIAL_LEAVE_FINANCE_RESULT:",JSON.stringify({name,expectedMinutes,expectedDeduction,actualDeduction,missingHours:summary.totalMissingHours,absenceOverlap:summary.absenceDeductionOverlapHours}));
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_entries").first()).n,0);
+  assert.equal(actualDeduction,expectedDeduction,name+" financial deduction");
+});
+
+for (const [name,checkInTime,checkOutTime,startTime,endTime,effect,expectedMinutes] of [
+  ["neutral-covers-lateness","09:00","16:00","08:00","09:00","none",0],
+  ["neutral-unrelated-to-lateness","09:00","16:00","11:00","12:00","none",60],
+  ["neutral-outside-shift","09:00","16:00","17:00","18:00","none",60],
+  ["paid-with-compensation","09:00","16:30","08:00","08:30","paid",0],
+  ["unpaid-with-compensation","09:00","17:00","08:00","09:00","unpaid",60],
+  ["unpaid-inside-with-compensation","09:00","17:00","11:00","12:00","unpaid",60],
+  ["paid-partial-early-departure","08:00","15:00","15:30","16:00","paid",30],
+  ["paid-outside-early-departure","08:00","15:00","13:00","14:00","paid",60],
+]) test(`B03-E12 combined financial intervals: ${name}`,async t=>{
+  const {attendance,core}=await fixture(t);
+  const options={externalAttendanceDb:attendance};
+  const data={employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true};
+  const seed=await adjust(attendance,core,{checkInTime:"08:00",checkOutTime:"16:00",operationId:"baseline-"+name});
+  assert.equal(seed.status,200,await seed.clone().text());
+  const baseline=await previewPayrollEntry(core,"main",data,actor,options);
+  const punches=await adjust(attendance,core,{checkInTime,checkOutTime,operationId:"punches-"+name});
+  assert.equal(punches.status,200,await punches.clone().text());
+  const permission=await createPermissionRequest(core,"main",{id:"combined-"+name,employeeId:"test-employee",source:"admin_direct",date,startTime,expectedReturnTime:endTime,reason:"Combined financial interval test",financialEffect:effect},actor,options);
+  assert.equal(permission.status,"returned");
+  const before=await attendance.prepare("SELECT * FROM attendance_records ORDER BY id").all();
+  const actual=await previewPayrollEntry(core,"main",data,actor,options);
+  const summary=JSON.parse(actual.attendance_summary_json);
+  const expectedDeduction=Math.round(expectedMinutes*1250/60);
+  const actualDeduction=baseline.net_salary_halalas-actual.net_salary_halalas;
+  console.log("COMBINED_FINANCIAL_RESULT:",JSON.stringify({name,expectedMinutes,expectedDeduction,actualDeduction,summary}));
+  assert.deepEqual(await attendance.prepare("SELECT * FROM attendance_records ORDER BY id").all(),before);
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_entries").first()).n,0);
+  assert.equal(actualDeduction,expectedDeduction,name+" financial deduction");
+});
+
+
+for(const minutes of [1,5,11,17,29,59]) test(`B03-E14 exact minute finance: ${minutes}`,async t=>{
+  const {attendance,core}=await fixture(t);
+  const options={externalAttendanceDb:attendance};
+  const data={employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true};
+  const seed=await adjust(attendance,core,{checkInTime:"08:00",checkOutTime:"16:00",operationId:"precision-baseline-"+minutes});
+  assert.equal(seed.status,200,await seed.clone().text());
+  const baseline=await previewPayrollEntry(core,"main",data,actor,options);
+  const result=await adjust(attendance,core,{checkInTime:"08:"+String(minutes).padStart(2,"0"),checkOutTime:"16:00",operationId:"precision-"+minutes});
+  assert.equal(result.status,200,await result.clone().text());
+  const actual=await previewPayrollEntry(core,"main",data,actor,options);
+  const summary=JSON.parse(actual.attendance_summary_json);
+  const expected=Math.round(minutes*1250/60);
+  const deduction=baseline.net_salary_halalas-actual.net_salary_halalas;
+  console.log("EXACT_MINUTE_RESULT:",JSON.stringify({minutes,expected,actual:deduction,missingHours:summary.totalMissingHours}));
+  assert.equal(deduction,expected,"Exact minute financial deduction");
+});
+
+
+for(const mode of ["missing-entry-version","unknown-entry-version","missing-snapshot-version","unknown-snapshot-version","missing-snapshot"]) test(`B03-E16 historical calculation guard: ${mode}`,async t=>{
+  const {attendance,core,entry}=await lockedFixture(t);
+  const original=JSON.parse(entry.attendance_summary_json);
+  const snapshot=await core.prepare("SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=?").bind(entry.id).first();
+  assert.equal(original.attendanceCalculationVersion,"interval_minutes_v1");
+  const approved=JSON.parse(snapshot.attendance_summary_json);
+  assert.equal(approved.attendanceCalculationVersion,"interval_minutes_v1");
+  if(mode==="missing-entry-version") delete original.attendanceCalculationVersion;
+  if(mode==="unknown-entry-version") original.attendanceCalculationVersion="unsupported_version";
+  if(mode==="missing-snapshot-version") delete approved.attendanceCalculationVersion;
+  if(mode==="unknown-snapshot-version") approved.attendanceCalculationVersion="unsupported_version";
+  let runtimeCore=core;
+  if(mode.endsWith("entry-version")) {
+    runtimeCore={...core,prepare(sql){
+      const statement=core.prepare(sql);
+      if(!/FROM\s+payroll_entries\b/i.test(sql)) return statement;
+      const transform=row=>row && row.id===entry.id ? {...row,attendance_summary_json:JSON.stringify(original)} : row;
+      const wrap=s=>({...s,bind(...args){return wrap(s.bind(...args));},async first(...args){return transform(await s.first(...args));},async all(...args){const result=await s.all(...args);return {...result,results:(result.results||[]).map(transform)};}});
+      return wrap(statement);
+    }};
+  }
+  if(mode.endsWith("snapshot-version") || mode==="missing-snapshot"){
+    runtimeCore={...core,prepare(sql){
+      const statement=core.prepare(sql);
+      if(!/FROM\s+payroll_approval_snapshots\b/i.test(sql)) return statement;
+      const transform=row=>row && row.id===snapshot.id ? (mode==="missing-snapshot"?null:{...row,attendance_summary_json:JSON.stringify(approved)}) : row;
+      const wrap=s=>({...s,bind(...args){return wrap(s.bind(...args));},async first(...args){return transform(await s.first(...args));},async all(...args){const result=await s.all(...args);return {...result,results:(result.results||[]).map(transform).filter(Boolean)};}});
+      return wrap(statement);
+    }};
+  }
+
+  const before=await core.prepare("SELECT * FROM payroll_entries WHERE id=?").bind(entry.id).first();
+  const response=await adjust(attendance,runtimeCore,{checkInTime:"08:00",operationId:"historical-guard-"+mode});
+  assert.equal(response.status,202,await response.clone().text());
+  const payload=await response.json();
+  assert.equal(payload.attendanceApplied,true);
+  assert.equal(payload.fullyCompleted,false);
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_carryover_adjustments").first()).n,0);
+  assert.deepEqual(await core.prepare("SELECT * FROM payroll_entries WHERE id=?").bind(entry.id).first(),before);
+  console.log("HISTORICAL_VERSION_GUARD_PASS:",mode);
+});
+
+for(const status of ["approved","paid"]) test(`B03-E16 historical exact minute finance: ${status}`,async t=>{
+  const {attendance,core,entry}=await lockedFixture(t,status);
+  const response=await adjust(attendance,core,{checkInTime:"08:01",operationId:"historical-precision-"+status});
+  assert.equal(response.status,200,await response.clone().text());
+  const adjustment=await core.prepare("SELECT * FROM payroll_carryover_adjustments WHERE status=?").bind("pending").first();
+  assert.equal(adjustment.direction,"addition");
+  assert.equal(adjustment.amount_halalas,1229);
+  assert.deepEqual(await core.prepare("SELECT * FROM payroll_entries WHERE id=?").bind(entry.id).first(),entry);
+  console.log("HISTORICAL_PRECISION_PASS:",status,adjustment.amount_halalas);
+});
+
+
+test("B03-E20 immutable approval snapshot",async t=>{
+  const {core,entry}=await lockedFixture(t);
+  const snapshot=await core.prepare("SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=?").bind(entry.id).first();
+  assert.ok(snapshot);
+  await assert.rejects(async()=>core.prepare("UPDATE payroll_approval_snapshots SET approved_net_halalas=0 WHERE id=?").bind(snapshot.id).run(),/payroll_approval_snapshot_immutable/);
+  await assert.rejects(async()=>core.prepare("DELETE FROM payroll_approval_snapshots WHERE id=?").bind(snapshot.id).run(),/payroll_approval_snapshot_immutable/);
+  await assert.rejects(async()=>core.prepare("INSERT OR REPLACE INTO payroll_approval_snapshots SELECT * FROM payroll_approval_snapshots WHERE id=?").bind(snapshot.id).run(),/payroll_approval_snapshot_duplicate/);
+  assert.deepEqual(await core.prepare("SELECT * FROM payroll_approval_snapshots WHERE id=?").bind(snapshot.id).first(),snapshot);
+  assert.deepEqual(await core.prepare("SELECT * FROM payroll_entries WHERE id=?").bind(entry.id).first(),entry);
+  console.log("APPROVAL_SNAPSHOT_IMMUTABILITY_PASS");
+});
+
+
+import { createAbsence } from "./core/repositories/absences.js";
+
+for(const [name,absenceType,firstIn,firstOut,secondIn,permissionEnd,expectedAbsence,expectedMissing] of [
+  ["full-absence",null,null,null,"08:00",null,10000,0],
+  ["absence-and-next-day-lateness",null,null,null,"09:00",null,10000,1250],
+  ["recorded-absence-cannot-cover-next-day","full_day","08:00","16:00","09:00",null,10000,1250],
+  ["half-day-same-day-overlap","half_day","12:00","16:00","08:00",null,5000,0],
+  ["absent-with-paid-hour",null,null,null,"08:00","09:00",8750,0],
+  ["absent-with-paid-half-shift",null,null,null,"08:00","12:00",5000,0],
+]) test(`B03-E24 daily absence finance: ${name}`,async t=>{
+  const {attendance,core}=await fixture(t);
+  const options={externalAttendanceDb:attendance};
+  const secondDate="2026-08-11";
+  await replaceHrSchedules(core,"main","test-employee",[
+    {id:"test-schedule",weekday:1,shiftTemplateId:"test-shift",active:true,effectiveFrom:date,effectiveTo:secondDate},
+    {id:"second-schedule",weekday:2,shiftTemplateId:"test-shift",active:true,effectiveFrom:date,effectiveTo:secondDate},
+  ]);
+  if(firstIn){const response=await adjust(attendance,core,{checkInTime:firstIn,checkOutTime:firstOut,operationId:"absence-first-"+name});assert.equal(response.status,200,await response.clone().text());}
+  const response=await adjust(attendance,core,{date:secondDate,checkInTime:secondIn,checkOutTime:"16:00",operationId:"absence-second-"+name});
+  assert.equal(response.status,200,await response.clone().text());
+  if(absenceType) await createAbsence(core,"main",{id:"absence-"+name,employeeId:"test-employee",date,type:absenceType},actor,options);
+  if(permissionEnd) await createPermissionRequest(core,"main",{id:"absence-permission-"+name,employeeId:"test-employee",source:"admin_direct",date,startTime:"08:00",expectedReturnTime:permissionEnd,reason:"Isolated absence finance test",financialEffect:"paid"},actor,options);
+  const actual=await previewPayrollEntry(core,"main",{employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true},actor,options);
+  const summary=JSON.parse(actual.attendance_summary_json);
+  const absence=Number(actual.absence_deduction_halalas);
+  const missing=Number(actual.missing_hours_deduction_halalas);
+  console.log("DAILY_ABSENCE_RESULT:",JSON.stringify({name,expectedAbsence,expectedMissing,absence,missing,approvedAbsenceDays:summary.approvedAbsenceDays,scheduledHours:summary.totalScheduledHours,missingMinutes:summary.totalMissingMinutes,overlapMinutes:summary.absenceDeductionOverlapMinutes}));
+  assert.equal(summary.totalScheduledHours,16);
+  assert.equal(absence,expectedAbsence,"Absence financial deduction");
+  assert.equal(missing,expectedMissing,"Missing-hours financial deduction");
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_entries").first()).n,0);
+});
+
+
+for(const absenceType of ["full_day","half_day"]) test(`B03-E26 duplicate absence finance: ${absenceType}`,async t=>{
+  const {attendance,core}=await fixture(t);
+  const options={externalAttendanceDb:attendance};
+  await core.prepare("UPDATE employee_employment SET start_date=? WHERE employee_id=?").bind("2026-01-01","test-employee").run();
+  const leave=await createLeave(core,"main",{id:"duplicate-leave-"+absenceType,requestId:"duplicate-request-"+absenceType,employeeId:"test-employee",leaveType:"unpaid",startDate:date,endDate:date,durationKind:"full_day",daysCount:1},actor,{registration:{source:"employee_request"}});
+  const approved=await decideLeave(core,"main",leave.id,{status:"approved",entitlementAsOfDate:date},actor,options);
+  assert.equal(approved.status,"approved");
+  const data={employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true};
+  const baseline=await previewPayrollEntry(core,"main",data,actor,options);
+  assert.equal(Number(baseline.absence_deduction_halalas),10000);
+  await createAbsence(core,"main",{id:"duplicate-absence-"+absenceType,employeeId:"test-employee",date,type:absenceType},actor,options);
+  const actual=await previewPayrollEntry(core,"main",data,actor,options);
+  const summary=JSON.parse(actual.attendance_summary_json);
+  console.log("DUPLICATE_ABSENCE_RESULT:",JSON.stringify({absenceType,expected:10000,actual:actual.absence_deduction_halalas,approvedAbsenceDays:summary.approvedAbsenceDays}));
+  assert.equal(Number(actual.absence_deduction_halalas),10000);
+  assert.equal(Number(actual.missing_hours_deduction_halalas),0);
+  assert.equal(actual.net_salary_halalas,baseline.net_salary_halalas);
+});

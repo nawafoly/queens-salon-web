@@ -1,4 +1,5 @@
 import { calculateAttendanceMinutePolicy } from "../../../src/helpers/hr/attendancePolicyMath.js";
+import { attendanceIntervalMinutes, intersectAttendanceIntervals, subtractAttendanceIntervals, mergeAttendanceIntervals } from "../../../src/helpers/hr/attendanceIntervalMath.js";
 import { classifyAttendanceDuration } from "../../../src/helpers/hr/attendanceDuration.js";
 import { isAutomaticAttendanceAbsence } from './attendance-policy.js';
 
@@ -321,6 +322,51 @@ function unpaidPermissionInsidePresence(rows,dateKey,checkIn,checkOut,shiftStart
   return total;
 }
 
+function payrollPaidPermissionIntervals(rows, dateKey, shiftStart, shiftEnd) {
+  const intervals = [];
+  for (const row of rows || []) {
+    if (cleanText(row.date_key) !== dateKey) continue;
+    if (!["approved","out","returned"].includes(cleanText(row.status).toLowerCase())) continue;
+    if (!["paid","none"].includes(cleanText(row.financial_effect).toLowerCase())) continue;
+    let start = payrollTimeMinutes(row.actual_exit_time || row.requested_exit_time);
+    let end = payrollTimeMinutes(row.actual_return_time || row.expected_return_time);
+    if (start == null || end == null || start === end) continue;
+    if (end < start) end += 1440;
+    intervals.push([start,end]);
+    if (shiftEnd > 1440) intervals.push([start+1440,end+1440]);
+  }
+  return intersectAttendanceIntervals(intervals,[[shiftStart,shiftEnd]]);
+}
+
+function payrollPaidLeaveIntervals(rows,dateKey,shiftStart,shiftEnd,recalledLeaveDates) {
+  const intervals = [];
+  for (const row of rows || []) {
+    if (!payrollLeaveCoversDate(row,dateKey,recalledLeaveDates)) continue;
+    if (!payrollLeaveIsPartial(row) || payrollLeaveIsUnpaid(row)) continue;
+    let start = payrollTimeMinutes(row.partial_start_time);
+    let end = payrollTimeMinutes(row.partial_end_time);
+    if (start == null || end == null || start === end) continue;
+    if (end < start) end += 1440;
+    intervals.push([start,end]);
+    if (shiftEnd > 1440) intervals.push([start+1440,end+1440]);
+  }
+  return intersectAttendanceIntervals(intervals,[[shiftStart,shiftEnd]]);
+}
+
+function payrollUnpaidLeaveIntervals(rows,dateKey,shiftStart,shiftEnd,recalledLeaveDates) {
+  const intervals = [];
+  for (const row of rows || []) {
+    if (!payrollLeaveCoversDate(row,dateKey,recalledLeaveDates)) continue;
+    if (!payrollLeaveIsPartial(row) || !payrollLeaveIsUnpaid(row)) continue;
+    const start = payrollTimeMinutes(row.partial_start_time);
+    const end = payrollTimeMinutes(row.partial_end_time);
+    if (start == null || end == null || end <= start) throw new Error("core_payroll:invalid_partial_leave_interval");
+    intervals.push([start,end]);
+    if (shiftEnd > 1440) intervals.push([start+1440,end+1440]);
+  }
+  return intersectAttendanceIntervals(intervals,[[shiftStart,shiftEnd]]);
+}
+
 async function canonicalEmployment(db, salonId, employeeId, options = {}) {
   const employment = await dbFirst(
     db,
@@ -489,6 +535,10 @@ async function buildCanonicalAttendanceSummary(
         totalLateHours: 0,
         totalEarlyLeaveHours: 0,
         totalCompensatedLateHours: 0,
+        attendanceCalculationVersion: "interval_minutes_v1",
+        totalRawMissingMinutes: 0,
+        totalMissingMinutes: 0,
+        absenceDeductionOverlapMinutes: 0,
         totalRawMissingHours: 0,
         totalPermissionRequestedHours: 0,
         totalPermissionCoveredHours: 0,
@@ -569,6 +619,7 @@ async function buildCanonicalAttendanceSummary(
   const paidFullDayLeaveDates = new Set();
   let approvedLeaveDays = 0;
   let approvedAbsenceDays = 0;
+  const absenceUnitsByDate = new Map();
   for (const leave of leaveRows || []) {
     if (payrollLeaveIsPartial(leave)) continue;
     const from = cleanText(leave.start_date) < servicePeriod.periodStart ? servicePeriod.periodStart : cleanText(leave.start_date);
@@ -581,7 +632,7 @@ async function buildCanonicalAttendanceSummary(
       if (!payrollLeaveCoversDate(leave, dateKey, recalledLeaveDates)) {
         continue;
       }
-      if (payrollLeaveIsUnpaid(leave)) approvedAbsenceDays += 1;
+      if (payrollLeaveIsUnpaid(leave)) absenceUnitsByDate.set(dateKey,1);
       else {
         approvedLeaveDays += 1;
         paidFullDayLeaveDates.add(dateKey);
@@ -652,10 +703,10 @@ async function buildCanonicalAttendanceSummary(
   for (const absence of applicableAbsenceRows) {
     const dateKey = cleanText(absence.date_key);
     if (dateKey < servicePeriod.periodStart || dateKey > effectiveCompletedEnd) continue;
-    approvedAbsenceDays += payrollAbsenceUnit(absence.absence_type);
+    absenceUnitsByDate.set(dateKey,Math.max(absenceUnitsByDate.get(dateKey)||0,payrollAbsenceUnit(absence.absence_type)));
   }
   approvedLeaveDays = payrollRoundHours(approvedLeaveDays);
-  approvedAbsenceDays = payrollRoundHours(approvedAbsenceDays);
+  approvedAbsenceDays = [...absenceUnitsByDate.values()].reduce((total,unit)=>total+unit,0);
 
   if (attendanceMode === 'exempt') {
     return {
@@ -665,6 +716,10 @@ async function buildCanonicalAttendanceSummary(
         totalLateHours: 0,
         totalEarlyLeaveHours: 0,
         totalCompensatedLateHours: 0,
+        attendanceCalculationVersion: "interval_minutes_v1",
+        totalRawMissingMinutes: 0,
+        totalMissingMinutes: 0,
+        absenceDeductionOverlapMinutes: 0,
         totalRawMissingHours: 0,
         totalPermissionRequestedHours: 0,
         totalPermissionCoveredHours: 0,
@@ -720,7 +775,7 @@ async function buildCanonicalAttendanceSummary(
   let totalExtraMinutes = 0;
   let totalPermissionRequestedMinutes = 0;
   let totalPermissionCoveredMinutes = 0;
-  let absenceDeductionOverlapHours = 0;
+  let absenceDeductionOverlapMinutes = 0;
   let attendanceDays = 0;
   let absentDays = 0;
   let incompleteDays = 0;
@@ -749,7 +804,7 @@ async function buildCanonicalAttendanceSummary(
         .filter((row) => cleanText(row.date_key) === dateKey)
         .reduce((total, row) => Math.max(total, payrollAbsenceUnit(row.absence_type)), 0);
       const absenceUnit = Math.max(fullUnpaidLeave ? 1 : 0, recordedAbsenceUnit);
-      if (absenceUnit > 0) absenceDeductionOverlapHours += scheduledHours * absenceUnit;
+      const dailyAbsenceCoverageMinutes = Math.round(scheduledMinutes * absenceUnit);
 
       const records = (recordsByDate.get(dateKey) || [])
         .filter((row) => ['check_in', 'check_out'].includes(cleanText(row.record_type).toLowerCase()))
@@ -760,12 +815,19 @@ async function buildCanonicalAttendanceSummary(
         absentDays += 1;
         const permission = payrollPermissionMinutesForDate(permissionRows, dateKey);
         totalPermissionRequestedMinutes += permission.paid + permission.unpaid;
-        const partialPaidMinutes = (leaveRows || []).filter((row) => payrollLeaveCoversDate(row, dateKey, recalledLeaveDates) && payrollLeaveIsPartial(row) && !payrollLeaveIsUnpaid(row))
-          .reduce((sum, row) => sum + Math.round(payrollHoursBetween(row.partial_start_time, row.partial_end_time) * 60), 0);
-        const cover = Math.min(scheduledMinutes, permission.paid + partialPaidMinutes);
+        const shiftStart = payrollTimeMinutes(schedule.start);
+        let shiftEnd = payrollTimeMinutes(schedule.end);
+        if (shiftStart == null || shiftEnd == null) throw new Error("core_payroll:invalid_attendance_schedule");
+        if (shiftEnd <= shiftStart) shiftEnd += 1440;
+        const paidCoverageIntervals = mergeAttendanceIntervals([
+          ...payrollPaidPermissionIntervals(permissionRows,dateKey,shiftStart,shiftEnd),
+          ...payrollPaidLeaveIntervals(leaveRows,dateKey,shiftStart,shiftEnd,recalledLeaveDates),
+        ]);
+        const cover = Math.min(scheduledMinutes,attendanceIntervalMinutes(paidCoverageIntervals));
         totalPermissionCoveredMinutes += cover;
         const uncoveredMinutes = Math.max(0, scheduledMinutes - cover);
         totalMissingMinutes += uncoveredMinutes;
+        absenceDeductionOverlapMinutes += Math.min(uncoveredMinutes,dailyAbsenceCoverageMinutes);
 
         // A completed scheduled day with no punches is a payroll absence.
         // Keep covered portions proportional and prevent the same hours
@@ -773,7 +835,7 @@ async function buildCanonicalAttendanceSummary(
         if (absenceUnit <= 0 && uncoveredMinutes > 0) {
           const automaticAbsenceUnit = Math.min(1, uncoveredMinutes / scheduledMinutes);
           approvedAbsenceDays += automaticAbsenceUnit;
-          absenceDeductionOverlapHours += scheduledHours * automaticAbsenceUnit;
+          absenceDeductionOverlapMinutes += uncoveredMinutes;
         }
         continue;
       }
@@ -797,7 +859,10 @@ async function buildCanonicalAttendanceSummary(
       if (scheduleEnd <= scheduleStart) scheduleEnd += 24 * 60;
       attendanceDays += 1;
       const workedMinutes = Math.max(0, checkOut - checkIn);
-      const unpaidInside = unpaidPermissionInsidePresence(permissionRows,dateKey,checkIn,checkOut,scheduleStart,scheduleEnd);
+      const unpaidLeaveIntervals = payrollUnpaidLeaveIntervals(leaveRows,dateKey,scheduleStart,scheduleEnd,recalledLeaveDates);
+      const unpaidPermissionIntervals = payrollPaidPermissionIntervals(permissionRows.map(row => cleanText(row.financial_effect).toLowerCase() === "unpaid" ? {...row,financial_effect:"paid"} : {...row,financial_effect:"excluded"}),dateKey,scheduleStart,scheduleEnd);
+      const unpaidIntervals = mergeAttendanceIntervals([...unpaidLeaveIntervals,...unpaidPermissionIntervals]);
+      const unpaidInside = attendanceIntervalMinutes(intersectAttendanceIntervals(unpaidIntervals,[[checkIn,checkOut]]));
       const paidWorkedMinutes = Math.max(0,workedMinutes-unpaidInside);
       totalActualMinutes += paidWorkedMinutes;
       const minutePolicy = calculateAttendanceMinutePolicy({
@@ -808,19 +873,33 @@ async function buildCanonicalAttendanceSummary(
       const insideLateGrace = minutePolicy.actualLateMinutes > 0 && minutePolicy.actualLateMinutes <= Math.max(0, Math.round(Number(schedule.lateGraceMinutes) || 0));
       totalLateMinutes += insideLateGrace ? 0 : minutePolicy.uncompensatedLateMinutes;
       totalEarlyMinutes += minutePolicy.earlyLeaveMinutes;
-      totalCompensatedLateMinutes += minutePolicy.compensatedLateMinutes;
-      const rawMissing = Math.min(scheduledMinutes, Math.max(minutePolicy.missingMinutes, scheduledMinutes - paidWorkedMinutes, 0));
+
+
+      const lateWindow = [[scheduleStart, Math.min(scheduleEnd,Math.max(scheduleStart,checkIn))]];
+      const earlyWindow = [[Math.max(scheduleStart,Math.min(scheduleEnd,checkOut)),scheduleEnd]];
+      const paidIntervals = mergeAttendanceIntervals([
+        ...payrollPaidPermissionIntervals(permissionRows,dateKey,scheduleStart,scheduleEnd),
+        ...payrollPaidLeaveIntervals(leaveRows,dateKey,scheduleStart,scheduleEnd,recalledLeaveDates),
+      ]);
+      const lateUnpaid = intersectAttendanceIntervals(lateWindow,unpaidIntervals);
+      const ordinaryLate = subtractAttendanceIntervals(lateWindow,unpaidIntervals);
+      const effectivePaid = subtractAttendanceIntervals(paidIntervals,unpaidIntervals);
+      const uncoveredOrdinaryLate = subtractAttendanceIntervals(ordinaryLate,effectivePaid);
+      const earlyUncovered = subtractAttendanceIntervals(earlyWindow,effectivePaid);
+      const compensatedMinutes = Math.min(attendanceIntervalMinutes(uncoveredOrdinaryLate),Math.max(0,checkOut-Math.max(scheduleEnd,checkIn)));
+      totalCompensatedLateMinutes += compensatedMinutes;
+      const unpaidLateMinutes = attendanceIntervalMinutes(lateUnpaid);
+      const ordinaryLateMinutes = attendanceIntervalMinutes(uncoveredOrdinaryLate);
+      const earlyMissingMinutes = attendanceIntervalMinutes(earlyUncovered);
+      const rawMissing = Math.min(scheduledMinutes,unpaidLateMinutes+Math.max(0,ordinaryLateMinutes-compensatedMinutes)+earlyMissingMinutes+unpaidInside);
+      const paidPunchCoverage = attendanceIntervalMinutes(intersectAttendanceIntervals(effectivePaid,[...lateWindow,...earlyWindow]));
       const permission = payrollPermissionMinutesForDate(permissionRows, dateKey);
       totalPermissionRequestedMinutes += permission.paid + permission.unpaid;
-      const partialPaidMinutes = (leaveRows || []).filter((row) => payrollLeaveCoversDate(row, dateKey, recalledLeaveDates) && payrollLeaveIsPartial(row) && !payrollLeaveIsUnpaid(row))
-        .reduce((sum, row) => sum + Math.round(payrollHoursBetween(row.partial_start_time, row.partial_end_time) * 60), 0);
-      const partialUnpaidMinutes = (leaveRows || []).filter((row) => payrollLeaveCoversDate(row, dateKey, recalledLeaveDates) && payrollLeaveIsPartial(row) && payrollLeaveIsUnpaid(row))
-        .reduce((sum, row) => sum + Math.round(payrollHoursBetween(row.partial_start_time, row.partial_end_time) * 60), 0);
-      if (partialUnpaidMinutes > 0) absenceDeductionOverlapHours += Math.min(scheduledHours, partialUnpaidMinutes / 60);
-      const covered = Math.min(rawMissing, permission.paid + partialPaidMinutes);
+      const covered = paidPunchCoverage;
       totalPermissionCoveredMinutes += covered;
-      totalMissingMinutes += Math.max(0, rawMissing - covered);
-      totalExtraMinutes += Math.min(minutePolicy.extraMinutes, Math.max(0, paidWorkedMinutes - scheduledMinutes));
+      totalMissingMinutes += rawMissing;
+      absenceDeductionOverlapMinutes += Math.min(rawMissing,dailyAbsenceCoverageMinutes);
+      totalExtraMinutes += Math.max(0,checkOut-Math.max(scheduleEnd,checkIn)-compensatedMinutes);
     }
   }
 
@@ -844,6 +923,10 @@ async function buildCanonicalAttendanceSummary(
       totalLateHours: payrollRoundHours(totalLateMinutes / 60),
       totalEarlyLeaveHours: payrollRoundHours(totalEarlyMinutes / 60),
       totalCompensatedLateHours: payrollRoundHours(totalCompensatedLateMinutes / 60),
+      attendanceCalculationVersion: "interval_minutes_v1",
+      totalRawMissingMinutes: totalMissingMinutes,
+      totalMissingMinutes: deductionEligible ? totalMissingMinutes : 0,
+      absenceDeductionOverlapMinutes,
       totalRawMissingHours: payrollRoundHours(totalMissingMinutes / 60),
       totalPermissionRequestedHours: payrollRoundHours(totalPermissionRequestedMinutes / 60),
       totalPermissionCoveredHours: payrollRoundHours(totalPermissionCoveredMinutes / 60),
@@ -861,7 +944,7 @@ async function buildCanonicalAttendanceSummary(
       servicePeriodEnd: servicePeriod.periodEnd,
       hasServiceInMonth: true,
       serviceScheduledDays: scheduleHours.length,
-      absenceDeductionOverlapHours: payrollRoundHours(absenceDeductionOverlapHours),
+      absenceDeductionOverlapHours: payrollRoundHours(absenceDeductionOverlapMinutes / 60),
       attendanceRecordCount: punchRecordCount,
       attendanceLinkStatus: deductionEligible ? 'confirmed' : 'unlinked',
       attendancePayrollMode: 'required',
@@ -982,7 +1065,7 @@ async function buildCanonicalPayrollAuthority(db, salonId, employeeId, payrollMo
 
   const rawMissingHoursDeductionHalalas =
     summary.attendanceDeductionEligible && payrollSetupComplete
-      ? Math.round(attendanceMissingHours * hourlyRateHalalas)
+      ? Math.round(Math.max(0, summary.totalMissingMinutes - summary.absenceDeductionOverlapMinutes) * hourlyRateHalalas / 60)
       : 0;
 
   const attendanceDeductionDeferral =
@@ -2169,6 +2252,11 @@ export async function listPayrollCarryoverAdjustments(db, salonId, query = {}) {
 
 async function canonicalRecalculatedNetForLockedEntry(db, salonId, sourceEntry, options = {}) {
   const sourceAttendance = parseJsonObject(sourceEntry.attendance_summary_json);
+  const approvalSnapshot = await latestPayrollApprovalSnapshot(db,salonId,sourceEntry.id);
+  const approvedAttendance = parseJsonObject(approvalSnapshot?.attendance_summary_json);
+  if (!approvalSnapshot || approvedAttendance.attendanceCalculationVersion !== "interval_minutes_v1" || sourceAttendance.attendanceCalculationVersion !== approvedAttendance.attendanceCalculationVersion) {
+    throw new AppError(409,"core_payroll:historical_calculation_version_review_required");
+  }
   const employment = await canonicalEmployment(
     db,
     salonId,
@@ -2218,7 +2306,7 @@ async function canonicalRecalculatedNetForLockedEntry(db, salonId, sourceEntry, 
     )
   );
   const rawMissingHoursDeductionHalalas =
-    payrollRoundMoney(missingHours * hourlyRateHalalas);
+    payrollRoundMoney(Math.max(0,summary.totalMissingMinutes-summary.absenceDeductionOverlapMinutes)*hourlyRateHalalas/60);
 
   // Attendance already deferred through the canonical obligation path belongs
   // to the target payroll, so it must not also become a source-period carryover.
