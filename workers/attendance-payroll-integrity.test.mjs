@@ -634,3 +634,45 @@ for (const scenario of ["duplicate","reversed","equal","excessive","missing"]) t
   assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_approval_snapshots").first()).n,0);
   console.log("VERIFIED_INVALID_ATTENDANCE_APPROVAL_BLOCK:",scenario);
 });
+
+test("B03-D26 monthly HTTP authorization and identity conflict",async t=>{
+  const {attendance,core}=await fixture(t);
+  const seed=await adjust(attendance,core,{checkInTime:"08:00",checkOutTime:"16:00",operationId:"monthly-http-seed"});
+  assert.equal(seed.status,200,await seed.clone().text());
+  const requestMonthly=async(method,uid,permissions,linkedEmployeeId="test-employee",requesterUid="test-uid",role="staff")=>{
+    const url=method==="GET"?`https://test.invalid/attendance/monthly-summaries?employeeUid=${encodeURIComponent(uid)}&fromMonth=2026-08&toMonth=2026-08`:"https://test.invalid/attendance/monthly-summary/generate";
+    const request=new Request(url,{method,headers:{"Content-Type":"application/json"},...(method==="POST"?{body:JSON.stringify({employeeUid:uid,yearMonth:"2026-08"})}:{})});
+    return handleAttendanceRequest({request,url:new URL(url),db:attendance,directoryDb:core,salonId:"main",resolveRequesterContext:async()=>({ok:true,uid:requesterUid,email:"synthetic@example.invalid",userData:{linkedEmployeeId},runtime:{isActive:true,role,permissionsAllow:permissions}})});
+  };
+  const deniedGenerate=await requestMonthly("POST","test-uid",["attendance.own.view"]);
+  assert.equal(deniedGenerate.status,403);
+  assert.equal((await attendance.prepare("SELECT COUNT(*) AS n FROM attendance_monthly_summaries").first()).n,0);
+  const deniedRead=await requestMonthly("GET","test-uid",["attendance.own.view"],"other-employee","other-uid");
+  assert.equal(deniedRead.status,403);
+  const wrongLink=await requestMonthly("GET","test-uid",["attendance.own.view"],"other-employee");
+  assert.equal(wrongLink.status,403);
+  const invalid=await requestMonthly("POST","unknown-employee",["attendance.export"]);
+  assert.equal(invalid.status,400);
+  const generated=await requestMonthly("POST","test-uid",["attendance.export","attendance.view"]);
+  assert.equal(generated.status,200,await generated.clone().text());
+  const payload=await generated.json();
+  assert.equal(payload.summary.employeeDocId,"test-employee");
+  assert.equal(payload.summary.workedMinutes,480);
+  const own=await requestMonthly("GET","test-uid",["attendance.own.view"]);
+  assert.equal(own.status,200,await own.clone().text());
+  assert.equal((await own.json()).summaries[0].workedMinutes,480);
+  await attendance.prepare("UPDATE attendance_monthly_summaries SET employee_doc_id=? WHERE employee_uid=? AND year_month=?").bind("conflicting-employee","test-uid","2026-08").run();
+  const hidden=await requestMonthly("GET","test-uid",["attendance.own.view"]);
+  assert.equal(hidden.status,200);
+  assert.equal((await hidden.json()).summaries.length,0);
+  const conflict=await requestMonthly("POST","test-uid",["attendance.export","attendance.view"]);
+  assert.equal(conflict.status,409,await conflict.clone().text());
+  assert.equal((await conflict.json()).message,"attendance_monthly_summary_identity_conflict");
+  const preserved=await attendance.prepare("SELECT employee_doc_id,worked_minutes FROM attendance_monthly_summaries WHERE employee_uid=? AND year_month=?").bind("test-uid","2026-08").first();
+  assert.equal(preserved.employee_doc_id,"conflicting-employee");
+  assert.equal(preserved.worked_minutes,480);
+  console.log("VERIFIED_MONTHLY_HTTP_PERMISSION_BOUNDARY");
+  console.log("VERIFIED_MONTHLY_HTTP_OWN_READ");
+  console.log("VERIFIED_MONTHLY_HTTP_409_CONFLICT");
+  console.log("VERIFIED_MONTHLY_HTTP_SOURCE_PRESERVED");
+});

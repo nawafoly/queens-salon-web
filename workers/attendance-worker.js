@@ -850,7 +850,11 @@ export async function handleAttendanceRequest({
   }
 
   if (pathname === "/attendance/monthly-summaries" && request.method === "GET") {
-    const employeeUid = normalizeText(url.searchParams.get("employeeUid"));
+    const requestedEmployeeUid = normalizeText(url.searchParams.get("employeeUid"));
+    if (!requestedEmployeeUid) return json(400, { ok: false, message: "invalid_employee" });
+    const identity = await resolveCanonicalAttendanceIdentity(directoryDb, salonId, { employeeUid: requestedEmployeeUid });
+    if (!identity?.ok || !identity.employeeUid || !identity.employeeDocId) return json(400, { ok: false, message: identity?.message || "invalid_employee" });
+    const employeeUid = identity.employeeUid;
     if (!canReadAttendanceRecords(requester.runtime, requester.uid, employeeUid)) {
       return json(403, {
         ok: false,
@@ -869,7 +873,13 @@ export async function handleAttendanceRequest({
         },
       });
     }
-    return listAttendanceMonthlySummaries(url, db);
+    if (!hasRuntimePermission(requester.runtime, "attendance.view") &&
+        identity.employeeDocId !== normalizeText(requester.userData?.linkedEmployeeId)) {
+      return forbidden("attendance.own.view");
+    }
+    const canonicalUrl = new URL(url.toString());
+    canonicalUrl.searchParams.set("employeeUid", employeeUid);
+    return listAttendanceMonthlySummaries(canonicalUrl, db, identity.employeeDocId);
   }
 
   if (pathname === "/attendance/work-zones" && request.method === "POST") {
@@ -899,7 +909,7 @@ export async function handleAttendanceRequest({
     if (!hasRuntimePermission(requester.runtime, "attendance.export")) {
       return forbidden("attendance.export");
     }
-    return generateAttendanceMonthlySummaryRequest(request, db);
+    return generateAttendanceMonthlySummaryRequest(request, db, directoryDb, salonId);
   }
 
   if (zoneMatch && request.method === "PATCH") {
@@ -1656,7 +1666,7 @@ async function loadSharedDeviceUsage(db, directoryDb, rawDeviceIds, salonId) {
   return usage;
 }
 
-async function generateAttendanceMonthlySummaryRequest(request, db) {
+async function generateAttendanceMonthlySummaryRequest(request, db, directoryDb, salonId) {
   const input = await readJsonBody(request);
   if (!input.ok) return input.response;
 
@@ -1670,18 +1680,19 @@ async function generateAttendanceMonthlySummaryRequest(request, db) {
   }
 
   try {
-    const summary = await generateAttendanceMonthlySummary(
-      db,
-      employeeUid,
-      yearMonth
-    );
+    const identity = await resolveCanonicalAttendanceIdentity(directoryDb, salonId, { employeeUid });
+    if (!identity?.ok || !identity.employeeDocId || !identity.employeeUid) return json(400, { ok: false, message: identity?.message || "invalid_employee" });
+    const summary = await generateAttendanceMonthlySummary(db, identity.employeeUid, yearMonth, identity.employeeDocId);
     return json(200, { ok: true, summary });
   } catch (error) {
+    if (error?.message === "attendance_monthly_summary_identity_conflict") {
+      return json(409, { ok: false, message: "attendance_monthly_summary_identity_conflict" });
+    }
     return serverError("attendance_monthly_summary_generate_failed", error);
   }
 }
 
-async function listAttendanceMonthlySummaries(url, db) {
+async function listAttendanceMonthlySummaries(url, db, employeeDocId) {
   const employeeUid = normalizeText(url.searchParams.get("employeeUid"));
   const fromMonth = normalizeText(url.searchParams.get("fromMonth"));
   const toMonth = normalizeText(url.searchParams.get("toMonth"));
@@ -1695,8 +1706,8 @@ async function listAttendanceMonthlySummaries(url, db) {
     return json(400, { ok: false, message: "invalid_to_month" });
   }
 
-  const filters = ["employee_uid = ?"];
-  const bindings = [employeeUid];
+  const filters = ["employee_uid = ?", "employee_doc_id = ?"];
+  const bindings = [employeeUid, employeeDocId];
   if (fromMonth) {
     filters.push("year_month >= ?");
     bindings.push(fromMonth);
@@ -1734,7 +1745,7 @@ async function listAttendanceMonthlySummaries(url, db) {
   }
 }
 
-export async function generateAttendanceMonthlySummary(db, employeeUid, yearMonth) {
+export async function generateAttendanceMonthlySummary(db, employeeUid, yearMonth, employeeDocId = null) {
   const uid = normalizeText(employeeUid);
   const month = normalizeText(yearMonth);
   const bounds = parseRiyadhMonthBoundary(month);
@@ -1749,12 +1760,12 @@ export async function generateAttendanceMonthlySummary(db, employeeUid, yearMont
           id, employee_uid, employee_doc_id, type, result, server_time,
           work_date, device_info, zone_id
         FROM attendance_records
-        WHERE employee_uid = ?
+        WHERE employee_uid = ? AND (? IS NULL OR employee_doc_id = ?)
           AND substr(COALESCE(work_date, date(server_time, '+3 hours')), 1, 7) = ?
         ORDER BY server_time ASC, id ASC
       `
     )
-    .bind(uid, month)
+    .bind(uid, employeeDocId, employeeDocId, month)
     .all();
 
   const rows = result.results || [];
@@ -1801,7 +1812,7 @@ export async function generateAttendanceMonthlySummary(db, employeeUid, yearMont
     id: buildAttendanceMonthlySummaryId(uid, month),
     employee_uid: uid,
     employee_doc_id:
-      normalizeText(rows.find(row => normalizeText(row.employee_doc_id))?.employee_doc_id) ||
+      employeeDocId || normalizeText(rows.find(row => normalizeText(row.employee_doc_id))?.employee_doc_id) ||
       null,
     year_month: month,
     present_days: presentDays.size,
@@ -1822,7 +1833,7 @@ export async function generateAttendanceMonthlySummary(db, employeeUid, yearMont
     updated_at: now,
   };
 
-  await db
+  const writeResult = await db
     .prepare(
       `
         INSERT INTO attendance_monthly_summaries (
@@ -1850,6 +1861,7 @@ export async function generateAttendanceMonthlySummary(db, employeeUid, yearMont
           source_records_count = excluded.source_records_count,
           generated_at = excluded.generated_at,
           updated_at = excluded.updated_at
+        WHERE attendance_monthly_summaries.employee_doc_id IS excluded.employee_doc_id
       `
     )
     .bind(
@@ -1876,6 +1888,7 @@ export async function generateAttendanceMonthlySummary(db, employeeUid, yearMont
     )
     .run();
 
+  if (Number(writeResult?.meta?.changes) !== 1) throw new Error("attendance_monthly_summary_identity_conflict");
   return mapAttendanceMonthlySummaryRow(summaryRow);
 }
 
