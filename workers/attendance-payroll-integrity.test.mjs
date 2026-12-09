@@ -287,11 +287,12 @@ test('self-service check-in and checkout use atomic recovery records, preserve s
 });
 
 test('retroactive paid leave survives a Core financial failure and recovers from a trigger-created outbox',async t => {
-  const {attendance,core,entry} = await lockedFixture(t);
+  const {attendance,core,entry} = await lockedLeaveFixture(t);
   const options={externalAttendanceDb:attendance};
-  const leave=await createLeave(core,'main',{id:'retroactive-unpaid',employeeId:'test-employee',leaveType:'unpaid',startDate:date,endDate:date},actor);
+  await setAnnualLeaveOpeningBalance(core,"main","test-employee",{days:20,effectiveDate:"2026-08-01",operationId:"retroactive-recovery-opening",reason:"Historical recovery fixture"},actor);
+  const leave=await createLeave(core,"main",{id:"retroactive-paid",employeeId:"test-employee",leaveType:"annual",startDate:historicalLeaveDate,endDate:historicalLeaveDate},actor);
   const offline={...core,prepare(sql) {if (sql.includes('FROM payroll_entries')) throw new Error('ISOLATED_PAYROLL_OFFLINE');return core.prepare(sql);}};
-  const result=await decideLeave(offline,'main',leave.id,{status:'approved'},actor,options);
+  const result=await decideLeave(offline,'main',leave.id,{status:'approved',entitlementAsOfDate:historicalLeaveDate},actor,options);
   assert.equal(result.status,'approved');
   assert.equal(result.payrollReconciliation.fullyCompleted,false);
   const pending=(await core.prepare("SELECT * FROM hr_payroll_operations WHERE status='pending' AND json_extract(response_json,'$.sourceType')='employee_leave'").all()).results;
@@ -304,8 +305,9 @@ test('retroactive paid leave survives a Core financial failure and recovers from
   assert.deepEqual(await core.prepare('SELECT * FROM payroll_entries WHERE id=?').bind(entry.id).first(),entry);
   const rows=(await core.prepare("SELECT * FROM payroll_carryover_adjustments WHERE status='pending'").all()).results;
   assert.equal(rows.length,1);
-  assert.equal(rows[0].direction,'deduction');
-  const again=await decideLeave(core,'main',leave.id,{status:'approved'},actor,options);
+  assert.equal(rows[0].direction,'addition');
+  assert.equal(rows[0].amount_halalas,10000);
+  const again=await decideLeave(core,'main',leave.id,{status:'approved',entitlementAsOfDate:historicalLeaveDate},actor,options);
   assert.equal(again.idempotent,true);
   assert.equal((await core.prepare("SELECT COUNT(*) n FROM payroll_carryover_adjustments WHERE status='pending'").first()).n,1);
 });
@@ -350,27 +352,30 @@ for (const [start,end,expected] of [['08:00','09:00',0],['08:30','09:30',625],['
 }
 
 test('changing retroactive leave type through cancellation and canonical re-registration reverses the old financial effect',async t=>{
-  const {attendance,core,entry}=await lockedFixture(t);
+  const {attendance,core,entry}=await lockedLeaveFixture(t);
   t.mock.timers.enable({apis:['Date'],now:new Date('2026-08-28T12:00:00.000Z')});
   const options={externalAttendanceDb:attendance};
-  const unpaid=await createLeave(core,'main',{id:'type-unpaid',employeeId:'test-employee',leaveType:'unpaid',startDate:date,endDate:date},actor);
+  const unpaid=await createLeave(core,'main',{id:'type-unpaid',employeeId:'test-employee',leaveType:'unpaid',startDate:historicalLeaveDate,endDate:historicalLeaveDate},actor);
   await decideLeave(core,'main',unpaid.id,{status:'approved'},actor,options);
   let adjustment=await core.prepare("SELECT * FROM payroll_carryover_adjustments WHERE status='pending'").first();
-  assert.equal(adjustment.direction,'deduction');
-  assert.equal(adjustment.amount_halalas,8750);
+  assert.equal(adjustment,null,"Already deducted absence must not be charged twice");
   await decideLeave(core,'main',unpaid.id,{status:'rejected'},actor,options);
   await core.prepare("UPDATE employee_employment SET start_date='2026-01-01'").run();
   await setAnnualLeaveOpeningBalance(core,'main','test-employee',{
     days:20,effectiveDate:'2026-08-01',operationId:'isolated-opening',reason:'Isolated leave type change',
   },actor);
-  const annual=await createLeave(core,'main',{id:'type-annual',employeeId:'test-employee',leaveType:'annual',startDate:date,endDate:date},actor);
-  const result=await decideLeave(core,'main',annual.id,{status:'approved',entitlementAsOfDate:date},actor,options);
+  const annual=await createLeave(core,'main',{id:'type-annual',employeeId:'test-employee',leaveType:'annual',startDate:historicalLeaveDate,endDate:historicalLeaveDate},actor);
+  const result=await decideLeave(core,'main',annual.id,{status:'approved',entitlementAsOfDate:historicalLeaveDate},actor,options);
   assert.equal(result.payrollReconciliation.fullyCompleted,true);
   adjustment=await core.prepare("SELECT * FROM payroll_carryover_adjustments WHERE status='pending'").first();
   assert.equal(adjustment.direction,'addition');
-  assert.equal(adjustment.amount_halalas,1250);
+  assert.equal(adjustment.amount_halalas,10000);
   assert.equal((await core.prepare("SELECT COUNT(*) n FROM payroll_carryover_adjustments WHERE status='pending'").first()).n,1);
   assert.deepEqual(await core.prepare('SELECT * FROM payroll_entries WHERE id=?').bind(entry.id).first(),entry);
+  const cancellation=await decideLeave(core,"main",annual.id,{status:"rejected",hrNote:"Cancel historical paid leave"},actor,options);
+  assert.equal(cancellation.status,"rejected");
+  assert.equal(cancellation.payrollReconciliation.fullyCompleted,true);
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_carryover_adjustments WHERE status<>'void'").first()).n,0);
 });
 
 test('historical punch correction remains reconcilable after employment ends',async t=>{
@@ -466,7 +471,7 @@ async function seedAdminDirectLeaveAuthority(core) {
 for (const lockedStatus of ['approved', 'paid']) {
   test(`HR06P: administrative leave reconciles ${lockedStatus} payroll without modifying locked money`, async t => {
     const { attendance, core, entry } =
-      await lockedFixture(t, lockedStatus);
+      await lockedLeaveFixture(t, lockedStatus);
 
     const directActor =
       await seedAdminDirectLeaveAuthority(core);
@@ -479,8 +484,8 @@ for (const lockedStatus of ['approved', 'paid']) {
       operationId: `direct-finance-${lockedStatus}`,
       employeeId: 'test-employee',
       leaveType: 'other',
-      startDate: date,
-      endDate: date,
+      startDate: historicalLeaveDate,
+      endDate: historicalLeaveDate,
       durationKind: 'full_day',
       reason: 'Isolated administrative unpaid leave',
       manualLeavePolicy: {
@@ -523,12 +528,10 @@ for (const lockedStatus of ['approved', 'paid']) {
 
     let carryovers = await readPendingCarryovers();
 
-    assert.equal(carryovers.length, 1);
-    assert.equal(carryovers[0].direction, 'deduction');
-    assert.equal(carryovers[0].amount_halalas, 8750);
+    assert.equal(carryovers.length, 0, "Existing absence deduction must not be duplicated");
 
     console.log(
-      `PASS: ${lockedStatus} administrative leave generates exact SAR 87.50 carryover`
+      `PASS: ${lockedStatus} administrative leave prevents duplicate absence deduction`
     );
 
     const replay = await registerAdminDirectLeave(
@@ -539,8 +542,7 @@ for (const lockedStatus of ['approved', 'paid']) {
 
     carryovers = await readPendingCarryovers();
 
-    assert.equal(carryovers.length, 1);
-    assert.equal(carryovers[0].amount_halalas, 8750);
+    assert.equal(carryovers.length, 0);
 
     assert.deepEqual(await readLockedEntry(), entry);
 
@@ -905,4 +907,213 @@ for(const absenceType of ["full_day","half_day"]) test(`B03-E26 duplicate absenc
   assert.equal(Number(actual.absence_deduction_halalas),10000);
   assert.equal(Number(actual.missing_hours_deduction_halalas),0);
   assert.equal(actual.net_salary_halalas,baseline.net_salary_halalas);
+});
+
+
+for(const [name,absenceType,unpaidLeave,expectedCode] of [
+  ["full-absence-with-presence","full_day",false,"absence_presence_conflict"],
+  ["half-absence-with-full-presence","half_day",false,"absence_presence_conflict"],
+  ["unpaid-leave-with-presence",null,true,"unpaid_leave_presence_conflict"],
+  ["clean-presence",null,false,null],
+]) test(`B03-F04 financial evidence detection: ${name}`,async t=>{
+  const {attendance,core}=await fixture(t);
+  const options={externalAttendanceDb:attendance};
+  const response=await adjust(attendance,core,{checkInTime:"08:00",checkOutTime:"16:00",operationId:"conflict-"+name});
+  assert.equal(response.status,200,await response.clone().text());
+  if(absenceType) await createAbsence(core,"main",{id:"conflict-absence-"+name,employeeId:"test-employee",date,type:absenceType},actor,options);
+  if(unpaidLeave){
+    await core.prepare("UPDATE employee_employment SET start_date=? WHERE employee_id=?").bind("2026-01-01","test-employee").run();
+    const leave=await createLeave(core,"main",{id:"conflict-leave",requestId:"conflict-request",employeeId:"test-employee",leaveType:"unpaid",startDate:date,endDate:date,durationKind:"full_day",daysCount:1},actor,{registration:{source:"employee_request"}});
+    const approved=await decideLeave(core,"main",leave.id,{status:"approved",entitlementAsOfDate:date},actor,options);
+    assert.equal(approved.status,"approved");
+  }
+  const actual=await previewPayrollEntry(core,"main",{employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true},actor,options);
+  const summary=JSON.parse(actual.attendance_summary_json);
+  console.log("FINANCIAL_EVIDENCE_RESULT:",JSON.stringify({name,expectedCode,conflicts:summary.financialEvidenceConflicts??null}));
+  assert.ok(Array.isArray(summary.financialEvidenceConflicts),"Canonical conflict evidence must be present");
+  if(expectedCode){assert.ok(summary.financialEvidenceConflicts.some(item=>item.code===expectedCode&&item.date===date),"Expected dated financial conflict");}
+  else assert.deepEqual(summary.financialEvidenceConflicts,[]);
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_entries").first()).n,0);
+});
+
+
+for(const [name,paidStart,paidEnd,unpaidStart,unpaidEnd,expectedMinutes] of [
+  ["partial-overlap","08:00","09:00","08:30","09:30",30],
+  ["complete-overlap","08:00","10:00","08:00","10:00",120],
+  ["adjacent","08:00","09:00","09:00","10:00",0],
+  ["separate","08:00","09:00","11:00","12:00",0],
+  ["outside-shift","17:00","18:00","17:30","18:30",0],
+  ["clipped-to-shift","07:00","09:00","07:30","08:30",30],
+]) test(`B03-F04-E permission overlap: ${name}`,async t=>{
+  const {attendance,core}=await fixture(t);
+  const options={externalAttendanceDb:attendance};
+  const response=await adjust(attendance,core,{checkInTime:"08:00",checkOutTime:"16:00",operationId:"overlap-"+name});
+  assert.equal(response.status,200,await response.clone().text());
+  await createPermissionRequest(core,"main",{id:"paid-"+name,employeeId:"test-employee",source:"admin_direct",date,startTime:paidStart,expectedReturnTime:paidEnd,reason:"Paid fixture",financialEffect:"paid"},actor,options);
+  await createPermissionRequest(core,"main",{id:"unpaid-"+name,employeeId:"test-employee",source:"admin_direct",date,startTime:"20:00",expectedReturnTime:"21:00",reason:"Unpaid fixture",financialEffect:"unpaid"},actor,options);
+  const update=await core.prepare("UPDATE employee_permission_requests SET requested_exit_time=?,expected_return_time=?,actual_exit_time=?,actual_return_time=? WHERE salon_id=? AND employee_id=? AND id=?").bind(unpaidStart,unpaidEnd,unpaidStart,unpaidEnd,"main","test-employee","unpaid-"+name).run();
+  assert.equal(update.meta.changes,1);
+  const data={employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true};
+  const actual=await previewPayrollEntry(core,"main",data,actor,options);
+  const summary=JSON.parse(actual.attendance_summary_json);
+  const conflicts=summary.financialEvidenceConflicts.filter(item=>item.code==="paid_unpaid_overlap");
+  console.log("PERMISSION_OVERLAP_RESULT:",JSON.stringify({name,expectedMinutes,conflicts}));
+  assert.deepEqual(conflicts,expectedMinutes?[{date,code:"paid_unpaid_overlap",minutes:expectedMinutes}]:[]);
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_entries").first()).n,0);
+});
+
+
+for(const [name,absenceType,expectedBlocked] of [["full-absence","full_day",true],["half-absence","half_day",true],["clean",null,false]]) test(`B03-F04-F conflict approval: ${name}`,async t=>{
+  const {attendance,core}=await fixture(t);
+  const options={externalAttendanceDb:attendance};
+  const response=await adjust(attendance,core,{checkInTime:"08:00",checkOutTime:"16:00",operationId:"approval-conflict-"+name});
+  assert.equal(response.status,200,await response.clone().text());
+  if(absenceType) await createAbsence(core,"main",{id:"approval-absence-"+name,employeeId:"test-employee",date,type:absenceType},actor,options);
+  const entry=await upsertPayrollEntry(core,"main",{id:"test-payroll",employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true},actor,options);
+  const before=await core.prepare("SELECT * FROM payroll_entries WHERE id=?").bind(entry.id).first();
+  if(expectedBlocked){
+    await assert.rejects(()=>approvePayrollEntry(core,"main",entry.id,actor,options),/core_payroll:payroll_financial_evidence_conflict/);
+    assert.deepEqual(await core.prepare("SELECT * FROM payroll_entries WHERE id=?").bind(entry.id).first(),before);
+    assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_approval_snapshots WHERE payroll_entry_id=?").bind(entry.id).first()).n,0);
+  }else{
+    await approvePayrollEntry(core,"main",entry.id,actor,options);
+    assert.equal((await core.prepare("SELECT status FROM payroll_entries WHERE id=?").bind(entry.id).first()).status,"approved");
+    assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_approval_snapshots WHERE payroll_entry_id=?").bind(entry.id).first()).n,1);
+  }
+  console.log("FINANCIAL_APPROVAL_BOUNDARY_PASS:",name);
+});
+
+
+for(const lockedStatus of ["approved","paid"]) test(`B03-F05-R3 historical conflict boundary: ${lockedStatus}`,async t=>{
+  const {attendance,core,entry}=await lockedFixture(t,lockedStatus);
+  const options={externalAttendanceDb:attendance};
+  const beforeSnapshots=(await core.prepare("SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=? ORDER BY id").bind(entry.id).all()).results;
+  const leave=await createLeave(core,"main",{id:"historical-conflict-"+lockedStatus,employeeId:"test-employee",leaveType:"unpaid",startDate:date,endDate:date},actor);
+  const result=await decideLeave(core,"main",leave.id,{status:"approved"},actor,options);
+  assert.equal(result.status,"approved");
+  assert.equal(result.payrollReconciliation.fullyCompleted,false);
+  const job=await core.prepare("SELECT * FROM hr_payroll_operations WHERE json_extract(response_json,'$.sourceId')=? ORDER BY created_at DESC LIMIT 1").bind(leave.id).first();
+  assert.ok(job,"Conflict must retain a recoverable operation");
+  assert.match(String(job.last_error),/payroll_financial_evidence_conflict/);
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_carryover_adjustments").first()).n,0);
+  assert.deepEqual(await core.prepare("SELECT * FROM payroll_entries WHERE id=?").bind(entry.id).first(),entry);
+  assert.deepEqual((await core.prepare("SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=? ORDER BY id").bind(entry.id).all()).results,beforeSnapshots);
+  console.log("HISTORICAL_CONFLICT_BOUNDARY_PASS:",lockedStatus);
+});
+
+
+for(const lockedStatus of ["approved","paid"]) test(`B03-F05-R4 historical conflict recovery: ${lockedStatus}`,async t=>{
+  const {attendance,core,entry}=await lockedFixture(t,lockedStatus);
+  const options={externalAttendanceDb:attendance};
+  const beforeSnapshots=(await core.prepare("SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=? ORDER BY id").bind(entry.id).all()).results;
+  const leave=await createLeave(core,"main",{id:"recover-conflict-"+lockedStatus,employeeId:"test-employee",leaveType:"unpaid",startDate:date,endDate:date},actor);
+  const result=await decideLeave(core,"main",leave.id,{status:"approved"},actor,options);
+  assert.equal(result.payrollReconciliation.fullyCompleted,false);
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_carryover_adjustments").first()).n,0);
+  const cancelled=await decideLeave(core,"main",leave.id,{status:"rejected",hrNote:"Resolve contradictory leave evidence"},actor,options);
+  assert.equal(cancelled.status,"rejected");
+  for(let i=0;i<3;i++){
+    await core.prepare("UPDATE hr_payroll_operations SET next_attempt_at='1970-01-01' WHERE status='pending'").run();
+    await recoverHrPayrollOperations(core,options);
+  }
+  const jobs=(await core.prepare("SELECT * FROM hr_payroll_operations WHERE json_extract(response_json,'$.sourceId')=?").bind(leave.id).all()).results;
+  assert.ok(jobs.length>0);
+  console.log("HISTORICAL_RECOVERY_RESULT:",JSON.stringify({lockedStatus,jobs:jobs.map(j=>({status:j.status,error:j.last_error}))}));
+  assert.ok(jobs.every(j=>j.status==="completed"),"Resolved conflict must not leave pending reconciliation");
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_carryover_adjustments WHERE status<>'void'").first()).n,0);
+  assert.deepEqual(await core.prepare("SELECT * FROM payroll_entries WHERE id=?").bind(entry.id).first(),entry);
+  assert.deepEqual((await core.prepare("SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=? ORDER BY id").bind(entry.id).all()).results,beforeSnapshots);
+});
+
+
+const historicalLeaveDate = "2026-08-11";
+async function lockedLeaveFixture(t,status="paid"){
+  const {attendance,core}=await fixture(t);
+  const options={externalAttendanceDb:attendance};
+  await core.prepare("UPDATE employee_employment SET start_date=? WHERE employee_id=?").bind("2026-01-01","test-employee").run();
+  await replaceHrSchedules(core,"main","test-employee",[
+    {id:"test-schedule",weekday:1,shiftTemplateId:"test-shift",active:true,effectiveFrom:date,effectiveTo:historicalLeaveDate},
+    {id:"historical-leave-schedule",weekday:2,shiftTemplateId:"test-shift",active:true,effectiveFrom:date,effectiveTo:historicalLeaveDate},
+  ]);
+  const response=await adjust(attendance,core,{checkInTime:"09:00",checkOutTime:"16:00",operationId:"historical-leave-seed"});
+  assert.equal(response.status,200,await response.clone().text());
+  const draft=await upsertPayrollEntry(core,"main",{id:"test-payroll",employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true},actor,options);
+  assert.equal(Number(draft.absence_deduction_halalas),10000);
+  assert.equal(Number(draft.missing_hours_deduction_halalas),1250);
+  assert.deepEqual(JSON.parse(draft.attendance_summary_json).financialEvidenceConflicts,[]);
+  await approvePayrollEntry(core,"main",draft.id,actor,options);
+  if(status==="paid") await markPayrollEntryPaid(core,"main",draft.id,actor);
+  const entry=await core.prepare("SELECT * FROM payroll_entries WHERE id=?").bind(draft.id).first();
+  return {attendance,core,entry};
+}
+
+for(const status of ["approved","paid"]) test(`B03-F05-R6 historical leave fixture: ${status}`,async t=>{
+  const {attendance,core,entry}=await lockedLeaveFixture(t,status);
+  const options={externalAttendanceDb:attendance};
+  assert.equal(entry.status,status);
+  const leave=await createLeave(core,"main",{id:"valid-historical-unpaid-"+status,employeeId:"test-employee",leaveType:"unpaid",startDate:historicalLeaveDate,endDate:historicalLeaveDate},actor);
+  const result=await decideLeave(core,"main",leave.id,{status:"approved"},actor,options);
+  assert.equal(result.payrollReconciliation.fullyCompleted,true);
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_carryover_adjustments WHERE status<>'void'").first()).n,0);
+  assert.deepEqual(await core.prepare("SELECT * FROM payroll_entries WHERE id=?").bind(entry.id).first(),entry);
+  console.log("VALID_HISTORICAL_LEAVE_FIXTURE_PASS:",status);
+});
+
+
+for(const status of ["approved","paid"]) test(`B03-F05-R7 paid leave financial recovery: ${status}`,async t=>{
+  const {attendance,core,entry}=await lockedLeaveFixture(t,status);
+  const options={externalAttendanceDb:attendance};
+  const snapshots=(await core.prepare("SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=? ORDER BY id").bind(entry.id).all()).results;
+  await setAnnualLeaveOpeningBalance(core,"main","test-employee",{days:20,effectiveDate:"2026-08-01",operationId:"opening-recovery-"+status,reason:"Historical recovery test"},actor);
+  const leave=await createLeave(core,"main",{id:"paid-recovery-"+status,employeeId:"test-employee",leaveType:"annual",startDate:historicalLeaveDate,endDate:historicalLeaveDate},actor);
+  const offline={...core,prepare(sql){if(sql.includes("FROM payroll_entries")) throw new Error("ISOLATED_PAYROLL_OFFLINE");return core.prepare(sql);}};
+  const result=await decideLeave(offline,"main",leave.id,{status:"approved",entitlementAsOfDate:historicalLeaveDate},actor,options);
+  assert.equal(result.status,"approved");
+  assert.equal(result.payrollReconciliation.fullyCompleted,false);
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_carryover_adjustments").first()).n,0);
+  await core.prepare("UPDATE hr_payroll_operations SET next_attempt_at='1970-01-01' WHERE status='pending'").run();
+  await recoverHrPayrollOperations(core,options);
+  const job=await core.prepare("SELECT * FROM hr_payroll_operations WHERE json_extract(response_json,'$.sourceId')=?").bind(leave.id).first();
+  assert.equal(job.status,"completed",job.last_error);
+  const readCarryovers=async()=> (await core.prepare("SELECT * FROM payroll_carryover_adjustments WHERE status='pending'").all()).results;
+  const rows=await readCarryovers();
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].direction,"addition");
+  assert.equal(rows[0].amount_halalas,10000);
+  await recoverHrPayrollOperations(core,options);
+  const replay=await decideLeave(core,"main",leave.id,{status:"approved",entitlementAsOfDate:historicalLeaveDate},actor,options);
+  assert.equal(replay.idempotent,true);
+  assert.deepEqual(await readCarryovers(),rows);
+  assert.deepEqual(await core.prepare("SELECT * FROM payroll_entries WHERE id=?").bind(entry.id).first(),entry);
+  assert.deepEqual((await core.prepare("SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=? ORDER BY id").bind(entry.id).all()).results,snapshots);
+  console.log("PAID_LEAVE_FINANCIAL_RECOVERY_PASS:",status,rows[0].amount_halalas);
+});
+
+
+for(const status of ["approved","paid"]) test(`B03-F05-R10 administrative paid leave finance: ${status}`,async t=>{
+  const {attendance,core,entry}=await lockedLeaveFixture(t,status);
+  const directActor=await seedAdminDirectLeaveAuthority(core);
+  const options={externalAttendanceDb:attendance};
+  const snapshots=(await core.prepare("SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=? ORDER BY id").bind(entry.id).all()).results;
+  await setAnnualLeaveOpeningBalance(core,"main","test-employee",{days:20,effectiveDate:"2026-08-01",operationId:"direct-paid-opening-"+status,reason:"Administrative paid leave fixture"},actor);
+  const data={operationId:"direct-paid-"+status,employeeId:"test-employee",leaveType:"annual",startDate:historicalLeaveDate,endDate:historicalLeaveDate,durationKind:"full_day",reason:"Historical administrative paid leave"};
+  const result=await registerAdminDirectLeave(core,"main",data,directActor,options);
+  assert.equal(result.status,"approved");
+  assert.equal(result.registration_source,"admin_direct");
+  assert.equal(result.payrollReconciliation.fullyCompleted,true);
+  const readCarryovers=async()=> (await core.prepare("SELECT * FROM payroll_carryover_adjustments WHERE status='pending'").all()).results;
+  const rows=await readCarryovers();
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].direction,"addition");
+  assert.equal(rows[0].amount_halalas,10000);
+  const replay=await registerAdminDirectLeave(core,"main",data,directActor,options);
+  assert.equal(replay.id,result.id);
+  assert.deepEqual(await readCarryovers(),rows);
+  const cancellation=await decideLeave(core,"main",result.id,{status:"rejected",hrNote:"Cancel administrative paid leave"},directActor,options);
+  assert.equal(cancellation.status,"rejected");
+  assert.equal(cancellation.payrollReconciliation.fullyCompleted,true);
+  assert.equal((await readCarryovers()).length,0);
+  assert.deepEqual(await core.prepare("SELECT * FROM payroll_entries WHERE id=?").bind(entry.id).first(),entry);
+  assert.deepEqual((await core.prepare("SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=? ORDER BY id").bind(entry.id).all()).results,snapshots);
+  console.log("ADMINISTRATIVE_PAID_LEAVE_FINANCE_PASS:",status,10000);
 });

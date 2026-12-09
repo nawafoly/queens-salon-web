@@ -536,6 +536,7 @@ async function buildCanonicalAttendanceSummary(
         totalEarlyLeaveHours: 0,
         totalCompensatedLateHours: 0,
         attendanceCalculationVersion: "interval_minutes_v1",
+        financialEvidenceConflicts: [],
         totalRawMissingMinutes: 0,
         totalMissingMinutes: 0,
         absenceDeductionOverlapMinutes: 0,
@@ -705,6 +706,42 @@ async function buildCanonicalAttendanceSummary(
     if (dateKey < servicePeriod.periodStart || dateKey > effectiveCompletedEnd) continue;
     absenceUnitsByDate.set(dateKey,Math.max(absenceUnitsByDate.get(dateKey)||0,payrollAbsenceUnit(absence.absence_type)));
   }
+  const financialEvidenceConflicts = [];
+  for (const dateKey of payrollDateKeys(servicePeriod.periodStart,effectiveCompletedEnd)) {
+    const dayAbsenceUnit = applicableAbsenceRows.filter(row=>cleanText(row.date_key)===dateKey).reduce((max,row)=>Math.max(max,payrollAbsenceUnit(row.absence_type)),0);
+    const fullUnpaidLeave = (leaveRows || []).some(row=>payrollLeaveCoversDate(row,dateKey,recalledLeaveDates)&&!payrollLeaveIsPartial(row)&&payrollLeaveIsUnpaid(row));
+    const fullPaidLeave = paidFullDayLeaveDates.has(dateKey);
+    const records = periodAttendance.filter(row=>cleanText(row.date_key)===dateKey&&["check_in","check_out"].includes(cleanText(row.record_type).toLowerCase()));
+    const firstIn = records.find(row=>cleanText(row.record_type).toLowerCase()==="check_in");
+    const lastOut = records.find(row=>cleanText(row.record_type).toLowerCase()==="check_out");
+    const validPresence = records.length===2 && firstIn && lastOut && classifyAttendanceDuration(firstIn.recorded_at,lastOut.recorded_at).status==="valid";
+    const schedule = payrollShiftSchedule((shiftBatch?.rows || []).find(row=>cleanText(row.date)===dateKey));
+    const start = payrollTimeMinutes(schedule.start);
+    let end = payrollTimeMinutes(schedule.end);
+    if(start!=null&&end!=null&&end<start) end+=1440;
+    const inMinute = validPresence ? payrollTimestampOffsetMinutes(firstIn.recorded_at,dateKey) : null;
+    const outMinute = validPresence ? payrollTimestampOffsetMinutes(lastOut.recorded_at,dateKey) : null;
+    const fullPresence = Boolean(validPresence&&schedule.enabled&&start!=null&&end!=null&&end>start&&inMinute!=null&&outMinute!=null&&inMinute<=start&&outMinute>=end);
+    if(dayAbsenceUnit>0&&fullPaidLeave) financialEvidenceConflicts.push({date:dateKey,code:"paid_leave_absence_conflict"});
+    if(dayAbsenceUnit>=1&&validPresence||dayAbsenceUnit===0.5&&fullPresence) financialEvidenceConflicts.push({date:dateKey,code:"absence_presence_conflict"});
+    if(fullUnpaidLeave&&validPresence) financialEvidenceConflicts.push({date:dateKey,code:"unpaid_leave_presence_conflict"});
+    if(fullPaidLeave&&fullUnpaidLeave) financialEvidenceConflicts.push({date:dateKey,code:"paid_unpaid_leave_conflict"});
+    if(schedule.enabled&&start!=null&&end!=null&&end>start&&end<=1440) {
+      const paidFinancialIntervals = mergeAttendanceIntervals([
+        ...(fullPaidLeave?[[start,end]]:[]),
+        ...payrollPaidPermissionIntervals(permissionRows,dateKey,start,end),
+        ...payrollPaidLeaveIntervals(leaveRows,dateKey,start,end,recalledLeaveDates),
+      ]);
+      const unpaidFinancialIntervals = mergeAttendanceIntervals([
+        ...(fullUnpaidLeave?[[start,end]]:[]),
+        ...payrollUnpaidLeaveIntervals(leaveRows,dateKey,start,end,recalledLeaveDates),
+        ...payrollPaidPermissionIntervals(permissionRows.map(row=>({...row,financial_effect:cleanText(row.financial_effect).toLowerCase()==="unpaid"?"paid":"excluded"})),dateKey,start,end),
+      ]);
+      const conflictingFinancialMinutes = attendanceIntervalMinutes(intersectAttendanceIntervals(paidFinancialIntervals,unpaidFinancialIntervals));
+      if(conflictingFinancialMinutes>0) financialEvidenceConflicts.push({date:dateKey,code:"paid_unpaid_overlap",minutes:conflictingFinancialMinutes});
+    }
+  }
+
   approvedLeaveDays = payrollRoundHours(approvedLeaveDays);
   approvedAbsenceDays = [...absenceUnitsByDate.values()].reduce((total,unit)=>total+unit,0);
 
@@ -728,6 +765,7 @@ async function buildCanonicalAttendanceSummary(
         attendanceDays: 0,
         absentDays: 0,
         incompleteDays: 0,
+        financialEvidenceConflicts,
         approvedLeaveDays,
         approvedAbsenceDays,
         statutorySickUnpaidEquivalentDays: sickPayrollAdjustment.unpaidEquivalentDays,
@@ -934,6 +972,7 @@ async function buildCanonicalAttendanceSummary(
       totalExtraHours: payrollRoundHours(totalExtraMinutes / 60),
       attendanceDays,
       absentDays,
+      financialEvidenceConflicts,
       incompleteDays,
       approvedLeaveDays,
       approvedAbsenceDays,
@@ -2290,6 +2329,9 @@ async function canonicalRecalculatedNetForLockedEntry(db, salonId, sourceEntry, 
     }
   );
   const summary = attendance.summary;
+  if (!Array.isArray(summary.financialEvidenceConflicts) || summary.financialEvidenceConflicts.length > 0) {
+    throw new AppError(409, "core_payroll:payroll_financial_evidence_conflict");
+  }
   const dailyRateHalalas = intMoney(sourceEntry.daily_rate_halalas);
   const hourlyRateHalalas = intMoney(sourceEntry.hourly_rate_halalas);
   const statutorySickPayReductionHalalas = payrollRoundMoney(
@@ -2544,7 +2586,10 @@ async function reconcilePayrollCarryover(db, salonId, data, actor = {}, options 
       sql: `UPDATE payroll_carryover_adjustments
           SET direction = ?, amount_halalas = ?, approved_net_halalas = ?,
               recalculated_net_halalas = ?, reason = ?, source_date = ?, updated_at = ?
-        WHERE salon_id = ? AND id = ? AND status = 'pending'`,
+        WHERE salon_id = ? AND id = ? AND status = 'pending'
+          AND (direction IS NOT ? OR amount_halalas IS NOT ?
+            OR approved_net_halalas IS NOT ? OR recalculated_net_halalas IS NOT ?
+            OR reason IS NOT ? OR source_date IS NOT ?)`,
       params: [
         direction,
         amountHalalas,
@@ -2555,6 +2600,12 @@ async function reconcilePayrollCarryover(db, salonId, data, actor = {}, options 
         now,
         salonId,
         pending.id,
+        direction,
+        amountHalalas,
+        desired.approvedNetHalalas,
+        recalculatedNetHalalas,
+        reason,
+        sourceDate,
       ],
     });
   } else {
@@ -3770,7 +3821,7 @@ export async function upsertPayrollEntry(db, salonId, data, actor = {}, options 
     created_at: existing?.created_at || now,
     updated_at: now,
   };
-  if (['approved', 'paid'].includes(status)) {
+  if (options.requireApprovalReadiness === true || ['approved', 'paid'].includes(status)) {
     await assertPayrollApprovalReady(
       db,
       salonId,
@@ -4941,7 +4992,7 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
       byEmail: optionalText(actor.email) || null,
       at: nowIso(),
     }),
-  }, actor, options);
+  }, actor, { ...options, requireApprovalReadiness: true });
 
   await assertPayrollApprovalReady(
     db,
@@ -5191,7 +5242,7 @@ export async function recordLatePayrollApproval(
       }),
     },
     actor,
-    options
+    { ...options, requireApprovalReadiness: true }
   );
 
   if (!['draft', 'reviewed'].includes(cleanText(existing.status))) {

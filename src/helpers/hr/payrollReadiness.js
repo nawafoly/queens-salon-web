@@ -55,6 +55,20 @@ export function payrollAttendanceReadiness(summary = {}) {
     nonNegativeNumber(source.incompleteDays ?? source.incomplete_days)
   );
 
+  const financialEvidenceConflicts = source.financialEvidenceConflicts ?? source.financial_evidence_conflicts ?? [];
+  if (!Array.isArray(financialEvidenceConflicts) || financialEvidenceConflicts.length > 0) {
+    return {
+      ready: false,
+      code: "payroll_financial_evidence_conflict",
+      message: "لا يمكن اعتماد أو تصدير الراتب رسميا قبل مراجعة تعارض الأدلة المالية.",
+      attendancePayrollMode: mode,
+      attendancePayrollExemptionReason: exemptionReason,
+      attendanceLinkStatus,
+      attendanceRecordCount,
+      incompleteDays,
+    };
+  }
+
   if (mode === "exempt") {
     if (!exemptionReason) {
       return {

@@ -64,3 +64,24 @@ test("exempt payroll attendance does not require schedule or punches but require
     "payroll_attendance_exemption_reason_required"
   );
 });
+
+
+for(const mode of ["required","exempt"]) {
+  for(const conflicts of [[{date:"2026-08-10",code:"absence_presence_conflict"}],"invalid",{}]) {
+    test(`B03-F03 financial evidence blocks ${mode}: ${JSON.stringify(conflicts)}`,()=>{
+      const result=payrollAttendanceReadiness({attendancePayrollMode:mode,attendancePayrollExemptionReason:"Documented exemption",attendanceLinkStatus:"confirmed",attendanceDeductionEligible:true,attendanceRecordCount:2,incompleteDays:0,financialEvidenceConflicts:conflicts});
+      assert.equal(result.ready,false);
+      assert.equal(result.code,"payroll_financial_evidence_conflict");
+    });
+  }
+  test(`B03-F03 financial evidence allows clean ${mode}`,()=>{
+    const result=payrollAttendanceReadiness({attendancePayrollMode:mode,attendancePayrollExemptionReason:"Documented exemption",attendanceLinkStatus:"confirmed",attendanceDeductionEligible:true,attendanceRecordCount:2,incompleteDays:0,financialEvidenceConflicts:[]});
+    assert.equal(result.ready,true);
+  });
+}
+
+test("B03-F03 financial evidence supports canonical snake case",()=>{
+  const result=payrollAttendanceReadiness({attendancePayrollMode:"required",attendanceLinkStatus:"confirmed",attendanceDeductionEligible:true,attendanceRecordCount:2,incompleteDays:0,financial_evidence_conflicts:[{code:"paid_unpaid_overlap"}]});
+  assert.equal(result.ready,false);
+  assert.equal(result.code,"payroll_financial_evidence_conflict");
+});
