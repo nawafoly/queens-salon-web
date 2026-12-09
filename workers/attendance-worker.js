@@ -177,14 +177,15 @@ async function readEffectiveAttendanceState({
       if (window) {
         shiftEndAt = window.shiftEndAt;
         checkoutDeadlineAt = window.checkoutDeadlineAt;
-        await db
+        const windowResult = await db
           .prepare(
             `UPDATE attendance_state
                 SET work_date = ?, shift_end_at = ?, checkout_deadline_at = ?, updated_at = ?
-              WHERE employee_uid = ? AND status = 'checked_in'`
+              WHERE employee_uid = ? AND status = 'checked_in' AND last_record_id = ?`
           )
-          .bind(workDate, shiftEndAt, checkoutDeadlineAt, now, employeeUid)
+          .bind(workDate, shiftEndAt, checkoutDeadlineAt, now, employeeUid, state.last_record_id)
           .run();
+        if (Number(windowResult?.meta?.changes || 0) !== 1) { return await readAttendanceState(db, employeeUid); }
       }
     } catch (error) {
       console.warn("[attendance] open shift checkout window resolution failed", error);
@@ -196,14 +197,18 @@ async function readEffectiveAttendanceState({
     Number.isFinite(Date.parse(checkoutDeadlineAt)) &&
     Date.parse(now) > Date.parse(checkoutDeadlineAt)
   ) {
-    await db
+    const expiryResult = await db
       .prepare(
         `UPDATE attendance_state
             SET status = 'checked_out', expired_incomplete = 1, updated_at = ?
-          WHERE employee_uid = ? AND status = 'checked_in'`
+          WHERE employee_uid = ? AND status = 'checked_in' AND last_record_id = ?`
       )
-      .bind(now, employeeUid)
+      .bind(now, employeeUid, state.last_record_id)
       .run();
+
+    if (Number(expiryResult?.meta?.changes || 0) !== 1) {
+      return await readAttendanceState(db, employeeUid);
+    }
 
     return {
       ...state,

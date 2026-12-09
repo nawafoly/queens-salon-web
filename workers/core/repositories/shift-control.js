@@ -2249,6 +2249,19 @@ export async function resolveEmployeeShiftsBatch(
     };
   }
 
+  if (employeeIds.length > 49) {
+    const rows = [];
+    for (let offset = 0; offset < employeeIds.length; offset += 49) {
+      const result = await resolveEmployeeShiftsBatch(db, salonId, {
+        employeeIds: employeeIds.slice(offset, offset + 49),
+        dateFrom,
+        dateTo,
+      }, runtime);
+      rows.push(...result.rows);
+    }
+    return { date_from: dateFrom, date_to: dateTo, employees_count: employeeIds.length, days_count: daysCount, rows };
+  }
+
   const marks =
     placeholders(
       employeeIds.length

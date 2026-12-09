@@ -2351,6 +2351,7 @@ async function dispatch(ctx, route, method, body, query, env) {
 
     case "employee-notifications": {
       requireAnyPermission(ctx, [
+        "attendance.view",
         "workspace.employee_portal.view",
         "messages.view",
         "messages.manage",
@@ -2377,6 +2378,7 @@ async function dispatch(ctx, route, method, body, query, env) {
 
     case "employee-notification:read":
       requireAnyPermission(ctx, [
+        "attendance.view",
         "workspace.employee_portal.view",
         "messages.view",
         "messages.manage",
@@ -5463,6 +5465,16 @@ export default {
     ));
 
     if (event?.cron === "*/5 * * * *") {
+      if (cleanText(env.ATTENDANCE_CHECKOUT_REMINDERS_FROM)) {
+        ctx.waitUntil(observeScheduledTask(
+          "attendance_checkout_reminders",
+          import("./repositories/attendance-checkout-reminders.js").then(({ runCheckoutReminders }) =>
+            runCheckoutReminders(env.CORE_DB, env.ATTENDANCE_DB, salonId, {
+              bindingSalonId: cleanText(env.ATTENDANCE_DB_SALON_ID),
+              from: cleanText(env.ATTENDANCE_CHECKOUT_REMINDERS_FROM),
+            }))
+        ));
+      }
       ctx.waitUntil(observeScheduledTask(
         "booking_reconciliation",
         import("./repositories/booking-reconciliation.js").then(({ recoverBookingReconciliation }) =>

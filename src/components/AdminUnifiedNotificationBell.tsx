@@ -15,6 +15,7 @@ import {
   fetchAttendanceSecurityDashboard,
   type AttendanceSecurityEvent,
 } from "../services/attendanceWorkerService";
+import { listEmployeeNotifications, markEmployeeNotificationRead, type EmployeeNotification } from "../services/employeeNotificationsCore";
 import "../styles/EmployeeRequests.css";
 import "../styles/EmployeeRequestNotificationBell.css";
 
@@ -58,6 +59,7 @@ export default function AdminUnifiedNotificationBell() {
 
   const [requests, setRequests] = useState<CoreEmployeeRequestNotification[]>([]);
   const [securityAlerts, setSecurityAlerts] = useState<AttendanceSecurityEvent[]>([]);
+  const [checkoutAlerts, setCheckoutAlerts] = useState<EmployeeNotification[]>([]);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
 
@@ -69,28 +71,30 @@ export default function AdminUnifiedNotificationBell() {
     [securityAlerts]
   );
 
-  const totalCount = requests.length + openSecurityAlerts.length;
+  const totalCount = requests.length + openSecurityAlerts.length + (canViewSecurity ? checkoutAlerts.length : 0);
 
   const refresh = useCallback(async () => {
     if (!allowed) {
       setRequests([]);
-      setSecurityAlerts([]);
+      setSecurityAlerts([]); setCheckoutAlerts([]);
       return;
     }
 
     setLoading(true);
     try {
-      const [requestRows, securityDashboard] = await Promise.all([
+      const [requestRows, securityDashboard, checkoutRows] = await Promise.all([
         canViewRequests
           ? listEmployeeRequestNotifications(100).catch(() => [])
           : Promise.resolve([] as CoreEmployeeRequestNotification[]),
         canViewSecurity
           ? fetchAttendanceSecurityDashboard({ alertStatus: "open", limit: 100 }).catch(() => null)
           : Promise.resolve(null),
+        canViewSecurity ? listEmployeeNotifications({limitCount: 100}).catch(() => []) : Promise.resolve([]),
       ]);
 
       setRequests(requestRows.filter((item) => Number(item.is_read) !== 1));
       setSecurityAlerts(securityDashboard?.alerts || []);
+      setCheckoutAlerts(checkoutRows.filter(item => !item.isRead && item.id.startsWith("attendance-checkout:") && item.route === "/dashboard/attendance"));
     } finally {
       setLoading(false);
     }
@@ -205,6 +209,7 @@ export default function AdminUnifiedNotificationBell() {
               <p>جاري تحديث التنبيهات...</p>
             ) : totalCount ? (
               <>
+                {canViewSecurity && checkoutAlerts.slice(0, 8).map(item => (<button type="button" key={item.id} className="is-unread" onClick={async () => { try { await markEmployeeNotificationRead({notificationId:item.id}); setCheckoutAlerts(current => current.filter(row => row.id !== item.id)); } catch { /* Preserve unread state on failure. */ } setOpen(false); navigate("/dashboard/attendance"); }}><span className="hr-request-notification-popover__dot" /><span><strong>{item.title}</strong><small>{item.body}</small><time>{formatNotificationTime(item.createdAt)}</time></span></button>))}
                 {openSecurityAlerts.slice(0, 8).map((item) => (
                   <button type="button" key={`security-${item.id}`} className="is-unread" onClick={() => openSecurity(item)}>
                     <span className="hr-request-notification-popover__dot" />
