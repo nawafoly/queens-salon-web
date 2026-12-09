@@ -1,3 +1,4 @@
+import { classifyAttendanceDuration, type AttendanceDurationStatus } from "./attendanceDuration.js";
 import {
   calculatePermissionCoverage,
   roundPermissionHours,
@@ -40,6 +41,7 @@ export type AttendanceDisciplineDayInput = {
 };
 
 export type AttendanceDisciplineDaySummary = {
+  durationStatus?: AttendanceDurationStatus;
   date: string;
   scheduledHours: number;
   actualWorkedHours: number;
@@ -161,6 +163,7 @@ function makeDaySummary(
 ): AttendanceDisciplineDaySummary {
   return {
     date: normalizeDateKey(input.date),
+    durationStatus: classifyAttendanceDuration(input.checkInAt, input.checkOutAt).status,
     ...values,
   };
 }
@@ -237,14 +240,11 @@ export function calculateAttendanceDisciplineDay(
       : 0;
 
   const checkInMinutes = timestampMinutesFromDayStart(input.checkInAt, date);
-  let checkOutMinutes = timestampMinutesFromDayStart(input.checkOutAt, date);
-  if (checkInMinutes != null && checkOutMinutes != null && checkOutMinutes < checkInMinutes) {
-    checkOutMinutes += MINUTES_PER_DAY;
-  }
+  const checkOutMinutes = timestampMinutesFromDayStart(input.checkOutAt, date);
 
   const hasCheckIn = checkInMinutes != null;
   const hasCheckOut = checkOutMinutes != null;
-  const hasCompletePunches = hasCheckIn && hasCheckOut;
+  const duration = classifyAttendanceDuration(input.checkInAt, input.checkOutAt); const hasCompletePunches = hasCheckIn && hasCheckOut && (duration.status === "valid" || duration.status === "duration_review_required");
 
   if (input.isApprovedLeave) {
     return makeDaySummary(input, {

@@ -88,8 +88,8 @@ test('official payroll exports are unified, professional and keep leave compensa
   assert.match(dashboard, /advancesHalalas/);
   assert.match(dashboard, /خصومات أخرى غير مصنفة/);
   assert.doesNotMatch(coreApi, /خدمة الحجز/);
-  assert.match(coreApi, /attendance_deferral_snapshot_stale/);
-  assert.match(coreApi, /deduction_reason_required/);
+  assert.match(coreApi, /localizedCoreApiMessage\(response\.status, code, ""\)/); assert.match(read("src/services/coreErrorMessages.ts"), /core_payroll:attendance_deferral_snapshot_stale/);
+  assert.match(read("src/services/coreErrorMessages.ts"), /deduction_reason_required/);
   assert.match(obligationsPanel, /rawCode/);
 });
 

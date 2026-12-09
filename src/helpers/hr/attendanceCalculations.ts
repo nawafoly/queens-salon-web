@@ -1,3 +1,4 @@
+import { classifyAttendanceDuration, type AttendanceDurationStatus } from "./attendanceDuration.js";
 import { isWeeklyOffDateKey, type WorkScheduleWeekday } from "./workSchedule.ts";
 import { calculateAttendanceLatePresentation } from "./attendancePolicyMath.js";
 import {
@@ -29,6 +30,7 @@ export type ShiftSchedule = {
 };
 
 export type AttendanceDayComputation = {
+  durationStatus: AttendanceDurationStatus;
   date: string;
   checkIn: AttendanceRecord | null;
   checkOut: AttendanceRecord | null;
@@ -224,10 +226,7 @@ export function computeAttendanceDay(
   }
 
   const expectedHours = getShiftExpectedHours(schedule);
-  const isComplete =
-    Number.isFinite(checkInMs) &&
-    Number.isFinite(checkOutMs) &&
-    checkOutMs > checkInMs;
+  const duration = classifyAttendanceDuration(checkIn?.serverTime, checkOut?.serverTime); const isComplete = duration.status === "valid" || duration.status === "duration_review_required";
   const actualHours = isComplete
     ? roundHours((checkOutMs - checkInMs) / 3600000)
     : 0;
@@ -260,9 +259,7 @@ export function computeAttendanceDay(
   });
   const lateHours = roundHours(minutePolicy.displayLateMinutes / 60);
   const overtimeHours = isComplete ? roundHours(minutePolicy.extraMinutes / 60) : 0;
-  const rawMissingMinutes = isComplete
-    ? minutePolicy.missingMinutes
-    : Math.max(0, Math.round(expectedHours * 60 - actualHours * 60));
+  const rawMissingMinutes = isComplete ? minutePolicy.missingMinutes : 0;
   // There is no free late time and no early-departure grace. Arriving early cannot
   // offset leaving early; approved permission is the only adjustment.
   const rawMissingHours = roundHours(rawMissingMinutes / 60);
@@ -293,6 +290,7 @@ export function computeAttendanceDay(
     permissionCoveredHours: roundPermissionHours(permissionCoverage.coveredMissingMinutes),
     missingHours,
     overtimeHours,
+    durationStatus: duration.status,
     isComplete,
     isBeforeScheduledEnd,
   };
@@ -305,7 +303,7 @@ export function summarizeAttendanceForPayroll(
 ): AttendancePayrollSummary {
   const grouped = new Map<string, AttendanceRecord[]>();
   for (const record of records) {
-    const date = riyadhDateKey(record.serverTime);
+    const explicitWorkDate = record.workDate ?? record.work_date; const date = typeof explicitWorkDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(explicitWorkDate) ? explicitWorkDate : riyadhDateKey(record.serverTime);
     if (!date) continue;
     const group = grouped.get(date) || [];
     group.push(record);

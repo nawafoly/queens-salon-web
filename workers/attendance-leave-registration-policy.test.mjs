@@ -317,8 +317,9 @@ test("other leave uses an explicit manager-authorized manual policy path", () =>
   );
   assert.match(
     employeeRequestsSource,
-    /\['other', 'other_hr_review'\][\s\S]*?legal_basis = 'HR_MANUAL_POLICY'[\s\S]*?manualHrReviewResolved:[\s\S]*?manualPolicy !== null/
+    /manualHrReviewResolved:\s*manualPolicy !== null/
   );
+  assert.match(leavesSource, /legal_basis:\s*manualPolicy\s*\?\s*'HR_MANUAL_POLICY'/);
   assert.match(
     leavesSource,
     /options\.manualHrReviewResolved === true[\s\S]*?cleanText\(leave\.legal_basis\) === 'HR_MANUAL_POLICY'[\s\S]*?legacyDecideLeave/

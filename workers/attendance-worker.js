@@ -3223,7 +3223,8 @@ async function recordAttendance({
         previousDeviceId,
         deviceContext,
       });
-      if (initialReason === "check_in_window_closed") {
+      const existingAllowedCheckIn = initialReason === "check_in_window_closed" ? await db.prepare(`SELECT id FROM attendance_records WHERE employee_uid = ? AND employee_doc_id = ? AND type = 'check_in' AND result = 'allowed' AND COALESCE(work_date, date(server_time, '+3 hours')) = ? LIMIT 1`).bind(requester.uid, employeeDocId, policyDecision.dateKey).first() : null;
+      if (initialReason === "check_in_window_closed" && !existingAllowedCheckIn) {
         await markAutomaticLockAbsence(
           directoryDb,
           salonId,
@@ -3302,7 +3303,7 @@ async function recordAttendance({
             last_location_accuracy = ?, last_zone_id = ?, updated_at = ?,
             work_date = ?, shift_end_at = ?, checkout_deadline_at = ?,
             expired_incomplete = 0
-        WHERE employee_uid = ? AND ${stateUpdateWhere}
+        WHERE employee_uid = ? AND ${stateUpdateWhere} AND last_record_id IS ? AND (? <> 'check_in' OR NOT EXISTS (SELECT 1 FROM attendance_records r WHERE r.employee_uid = attendance_state.employee_uid AND r.type = 'check_in' AND r.result = 'allowed' AND COALESCE(r.work_date, date(r.server_time, '+3 hours')) = ?))
       `
         )
         .bind(
@@ -3319,7 +3320,7 @@ async function recordAttendance({
           stateWorkDate || null,
           stateShiftEndAt,
           stateCheckoutDeadlineAt,
-          requester.uid
+          requester.uid, effectiveState?.last_record_id || null, type, stateWorkDate
         ),
       db
         .prepare(
@@ -3490,7 +3491,7 @@ async function rebuildAttendanceState(db, employeeUid) {
     .prepare(
       `
       SELECT employee_uid, employee_doc_id, type, id, server_time, work_date,
-             location_lat, location_lng, location_accuracy, zone_id
+             location_lat, location_lng, location_accuracy, zone_id, shift_end_at, checkout_deadline_at
       FROM attendance_records
       WHERE employee_uid = ? AND result = 'allowed'
       ORDER BY server_time DESC, id DESC
@@ -3516,7 +3517,7 @@ async function rebuildAttendanceState(db, employeeUid) {
         last_server_time, last_location_lat, last_location_lng,
         last_location_accuracy, last_zone_id, updated_at,
         work_date, shift_end_at, checkout_deadline_at, expired_incomplete
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       ON CONFLICT(employee_uid) DO UPDATE SET
         employee_doc_id = excluded.employee_doc_id,
         status = excluded.status,
@@ -3546,7 +3547,7 @@ async function rebuildAttendanceState(db, employeeUid) {
       latest.location_accuracy,
       latest.zone_id || null,
       new Date().toISOString(),
-      normalizeText(latest.work_date) || getRiyadhDateKeyFromIso(latest.server_time) || null
+      normalizeText(latest.work_date) || getRiyadhDateKeyFromIso(latest.server_time) || null, latest.shift_end_at || null, latest.checkout_deadline_at || null
     )
     .run();
 }
