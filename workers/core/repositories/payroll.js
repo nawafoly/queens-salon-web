@@ -1,3 +1,5 @@
+import { calculateAttendanceMinutePolicy } from "../../../src/helpers/hr/attendancePolicyMath.js";
+import { classifyAttendanceDuration } from "../../../src/helpers/hr/attendanceDuration.js";
 import { isAutomaticAttendanceAbsence } from './attendance-policy.js';
 
 import { auditInsertStatement } from './audit.js';
@@ -712,6 +714,7 @@ async function buildCanonicalAttendanceSummary(
   let totalScheduledMinutes = 0;
   let totalActualMinutes = 0;
   let totalLateMinutes = 0;
+  let totalCompensatedLateMinutes = 0;
   let totalEarlyMinutes = 0;
   let totalMissingMinutes = 0;
   let totalExtraMinutes = 0;
@@ -774,13 +777,17 @@ async function buildCanonicalAttendanceSummary(
         }
         continue;
       }
-      if (!firstIn || !lastOut) {
+      if (!firstIn || !lastOut || records.length !== 2) {
         incompleteDays += 1;
         continue;
       }
-      attendanceDays += 1;
+      const duration = classifyAttendanceDuration(firstIn.recorded_at, lastOut.recorded_at);
+      if (duration.status !== "valid") {
+        incompleteDays += 1;
+        continue;
+      }
       const checkIn = payrollTimestampOffsetMinutes(firstIn.recorded_at, dateKey);
-      let checkOut = payrollTimestampOffsetMinutes(lastOut.recorded_at, dateKey);
+      const checkOut = payrollTimestampOffsetMinutes(lastOut.recorded_at, dateKey);
       const scheduleStart = payrollTimeMinutes(schedule.start);
       let scheduleEnd = payrollTimeMinutes(schedule.end);
       if (checkIn == null || checkOut == null || scheduleStart == null || scheduleEnd == null) {
@@ -788,16 +795,21 @@ async function buildCanonicalAttendanceSummary(
         continue;
       }
       if (scheduleEnd <= scheduleStart) scheduleEnd += 24 * 60;
-      if (checkOut < checkIn) checkOut += 24 * 60;
+      attendanceDays += 1;
       const workedMinutes = Math.max(0, checkOut - checkIn);
       const unpaidInside = unpaidPermissionInsidePresence(permissionRows,dateKey,checkIn,checkOut,scheduleStart,scheduleEnd);
       const paidWorkedMinutes = Math.max(0,workedMinutes-unpaidInside);
       totalActualMinutes += paidWorkedMinutes;
-      const lateMinutes = Math.max(0, checkIn - scheduleStart - Math.round(schedule.lateGraceMinutes));
-      const earlyMinutes = Math.max(0, scheduleEnd - checkOut - Math.round(schedule.earlyLeaveGraceMinutes));
-      totalLateMinutes += lateMinutes;
-      totalEarlyMinutes += earlyMinutes;
-      const rawMissing = Math.max(0, scheduledMinutes - paidWorkedMinutes);
+      const minutePolicy = calculateAttendanceMinutePolicy({
+        actualLateMinutes: Math.min(scheduledMinutes, Math.max(0, checkIn - scheduleStart)),
+        earlyLeaveMinutes: Math.min(scheduledMinutes, Math.max(0, scheduleEnd - checkOut)),
+        afterScheduleMinutes: Math.max(0, checkOut - Math.max(scheduleEnd, checkIn)),
+      });
+      const insideLateGrace = minutePolicy.actualLateMinutes > 0 && minutePolicy.actualLateMinutes <= Math.max(0, Math.round(Number(schedule.lateGraceMinutes) || 0));
+      totalLateMinutes += insideLateGrace ? 0 : minutePolicy.uncompensatedLateMinutes;
+      totalEarlyMinutes += minutePolicy.earlyLeaveMinutes;
+      totalCompensatedLateMinutes += minutePolicy.compensatedLateMinutes;
+      const rawMissing = Math.min(scheduledMinutes, Math.max(minutePolicy.missingMinutes, scheduledMinutes - paidWorkedMinutes, 0));
       const permission = payrollPermissionMinutesForDate(permissionRows, dateKey);
       totalPermissionRequestedMinutes += permission.paid + permission.unpaid;
       const partialPaidMinutes = (leaveRows || []).filter((row) => payrollLeaveCoversDate(row, dateKey, recalledLeaveDates) && payrollLeaveIsPartial(row) && !payrollLeaveIsUnpaid(row))
@@ -808,7 +820,7 @@ async function buildCanonicalAttendanceSummary(
       const covered = Math.min(rawMissing, permission.paid + partialPaidMinutes);
       totalPermissionCoveredMinutes += covered;
       totalMissingMinutes += Math.max(0, rawMissing - covered);
-      totalExtraMinutes += Math.max(0, paidWorkedMinutes - scheduledMinutes);
+      totalExtraMinutes += Math.min(minutePolicy.extraMinutes, Math.max(0, paidWorkedMinutes - scheduledMinutes));
     }
   }
 
@@ -831,7 +843,7 @@ async function buildCanonicalAttendanceSummary(
       totalActualWorkedHours: payrollRoundHours(totalActualMinutes / 60),
       totalLateHours: payrollRoundHours(totalLateMinutes / 60),
       totalEarlyLeaveHours: payrollRoundHours(totalEarlyMinutes / 60),
-      totalCompensatedLateHours: 0,
+      totalCompensatedLateHours: payrollRoundHours(totalCompensatedLateMinutes / 60),
       totalRawMissingHours: payrollRoundHours(totalMissingMinutes / 60),
       totalPermissionRequestedHours: payrollRoundHours(totalPermissionRequestedMinutes / 60),
       totalPermissionCoveredHours: payrollRoundHours(totalPermissionCoveredMinutes / 60),

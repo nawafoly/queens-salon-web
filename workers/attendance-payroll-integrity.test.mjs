@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { migratedD1 } from './test-support/sqlite-d1.mjs';
 import { processAttendanceOperation } from './attendance-operations.js';
 import { adjustAttendanceRecords, recoverPendingAttendanceOperations, handleAttendanceRequest } from './attendance-worker.js';
-import { upsertPayrollEntry, upsertPayrollPeriod, approvePayrollEntry, markPayrollEntryPaid } from './core/repositories/payroll.js';
+import { previewPayrollEntry, upsertPayrollEntry, upsertPayrollPeriod, approvePayrollEntry, markPayrollEntryPaid } from './core/repositories/payroll.js';
 import { saveShiftTemplate } from './core/repositories/shift-control.js';
 import { replaceHrSchedules } from './core/repositories/hr-employees.js';
 import { createLeave, decideLeave } from './core/repositories/leaves.js';
@@ -588,3 +588,49 @@ for (const lockedStatus of ['approved', 'paid']) {
     );
   });
 }
+
+for (const [name,checkInTime,checkOutTime,missing] of [
+  ["normal","08:00","16:00",0],
+  ["early-arrival-early-departure","07:30","15:30",625],
+  ["compensated-lateness","08:30","16:30",0],
+  ["compensated-with-extra","08:30","17:00",0],
+  ["uncompensated-lateness","09:00","16:00",1250],
+]) test(`B03-D12 direct financial attendance policy: ${name}`,async t=>{
+  const {attendance,core}=await fixture(t);
+  const options={externalAttendanceDb:attendance};
+  const response=await adjust(attendance,core,{checkInTime,checkOutTime,operationId:"policy-"+name});
+  assert.equal(response.status,200,await response.clone().text());
+  const data={employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true};
+  const actual=await previewPayrollEntry(core,"main",data,actor,options);
+  const baselineResponse=await adjust(attendance,core,{checkInTime:"08:00",checkOutTime:"16:00",operationId:"baseline-"+name});
+  assert.equal(baselineResponse.status,200,await baselineResponse.clone().text());
+  const baseline=await previewPayrollEntry(core,"main",data,actor,options);
+  assert.equal(baseline.net_salary_halalas-actual.net_salary_halalas,missing,JSON.stringify({actual,baseline}));
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_entries").first()).n,0);
+});
+
+for (const scenario of ["duplicate","reversed","equal","excessive","missing"]) test(`B03-D13 invalid attendance evidence: ${scenario}`,async t=>{
+  const {attendance,core}=await fixture(t);
+  const options={externalAttendanceDb:attendance};
+  const seed=await adjust(attendance,core,{checkInTime:"08:00",checkOutTime:"16:00",operationId:"seed-"+scenario});
+  assert.equal(seed.status,200,await seed.clone().text());
+  if(scenario==="duplicate"){
+    await attendance.prepare("INSERT INTO attendance_records(id,employee_uid,employee_doc_id,type,server_time,location_lat,location_lng,location_accuracy,result,accuracy_accepted,created_by_uid,created_by_role,created_at,updated_at,work_date) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind("duplicate-in","test-uid","test-employee","check_in",`${date}T05:01:00.000Z`,0,0,1,"allowed",1,"test-admin","owner",`${date}T05:01:00.000Z`,`${date}T05:01:00.000Z`,date).run();
+  }else if(scenario==="missing"){
+    const checkout=await attendance.prepare("SELECT id FROM attendance_records WHERE type=?").bind("check_out").first();
+    assert.ok(checkout?.id);
+    const cleared=await adjust(attendance,core,{action:"clear",recordIds:[checkout.id],operationId:"clear-missing-checkout"});
+    assert.equal(cleared.status,200,await cleared.clone().text());
+    assert.equal((await attendance.prepare("SELECT COUNT(*) AS n FROM attendance_records WHERE type=?").bind("check_out").first()).n,0);
+    assert.equal((await attendance.prepare("SELECT COUNT(*) AS n FROM attendance_records WHERE type=?").bind("check_in").first()).n,1);
+  }else{
+    const time=scenario==="reversed"?`${date}T04:00:00.000Z`:scenario==="equal"?`${date}T05:00:00.000Z`:"2026-08-11T06:00:00.000Z";
+    await attendance.prepare("UPDATE attendance_records SET server_time=? WHERE type=?").bind(time,"check_out").run();
+  }
+  const entry=await upsertPayrollEntry(core,"main",{id:"invalid-payroll",employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true},actor,options);
+  await assert.rejects(()=>approvePayrollEntry(core,"main",entry.id,actor,options),/payroll_attendance_incomplete/);
+  const saved=await core.prepare("SELECT status FROM payroll_entries WHERE id=?").bind(entry.id).first();
+  assert.equal(saved.status,"draft");
+  assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_approval_snapshots").first()).n,0);
+  console.log("VERIFIED_INVALID_ATTENDANCE_APPROVAL_BLOCK:",scenario);
+});

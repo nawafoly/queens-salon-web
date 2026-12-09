@@ -663,7 +663,7 @@ export default function DashboardAttendanceSecurity() {
         if (record.result !== "allowed") continue;
         const rawEmployeeId = String(record.employeeUid || record.employeeDocId || "").trim();
         const employeeId = canonicalEmployeeIdByAlias.get(rawEmployeeId) || rawEmployeeId;
-        const date = riyadhDateKeyFromTimestamp(record.serverTime);
+        const date = ("workDate" in record && typeof record.workDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(record.workDate)) ? record.workDate : riyadhDateKeyFromTimestamp(record.serverTime);
         if (!employeeId || employeeId.startsWith("app_user_") || !date) continue;
         attendancePairs.set(attendanceShiftKey(employeeId, date), { employeeId, date });
       }
@@ -725,7 +725,7 @@ export default function DashboardAttendanceSecurity() {
       const resolvedShiftPairs = new Map<string, CoreResolvedShift | null>();
       for (const record of result.value.records) {
         if (record.result !== "allowed") continue;
-        const date = riyadhDateKeyFromTimestamp(record.serverTime);
+        const date = ("workDate" in record && typeof record.workDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(record.workDate)) ? record.workDate : riyadhDateKeyFromTimestamp(record.serverTime);
         if (!date) continue;
 
         const recordIds = Array.from(
@@ -910,7 +910,7 @@ export default function DashboardAttendanceSecurity() {
 
     for (const record of dashboard.records) {
       if (record.result !== "allowed") continue;
-      const date = riyadhDateKeyFromTimestamp(record.serverTime);
+      const date = ("workDate" in record && typeof record.workDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(record.workDate)) ? record.workDate : riyadhDateKeyFromTimestamp(record.serverTime);
       const employeeId = String(record.employeeDocId || record.employeeUid || "").trim();
       if (!date || !employeeId) continue;
       const key = `${employeeId}:${date}`;

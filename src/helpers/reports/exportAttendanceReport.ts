@@ -94,6 +94,7 @@ export function buildAttendanceReportData(input: {
 }): ExportV2Report<AttendanceReportRow> {
   const period = exportV2FormatPeriod(input.filters.fromDate, input.filters.toDate);
   const employeeCount = new Set(input.rows.map((row) => row.employeeId || row.employeeName).filter(Boolean)).size;
+  const reviewCount = input.rows.filter(row => ["invalid_timestamp", "invalid_sequence", "duration_review_required"].includes(row.summary.durationStatus || "")).length;
   const rows = input.rows.map<AttendanceReportRow>((row) => ({
     employeeName: exportV2SafeText(row.employeeName),
     date: exportV2FormatDate(row.date),
@@ -108,7 +109,7 @@ export function buildAttendanceReportData(input: {
     extraHours: formatAttendanceHours(row.summary.extraHours),
     netHourDifference: formatSignedAttendanceHours(row.summary.netHourDifference),
     statusLabel: exportV2SafeText(row.summary.statusLabel),
-    systemNotes: exportV2SafeText(row.scheduleNote, ""),
+    systemNotes: [row.scheduleNote, row.summary.durationStatus === "invalid_timestamp" ? "توقيت بصمة غير صالح" : row.summary.durationStatus === "invalid_sequence" ? "تعارض توقيت الحضور والانصراف" : row.summary.durationStatus === "duration_review_required" ? "مدة عمل تحتاج مراجعة إدارية" : row.summary.status === "incomplete" ? "بصمات غير مكتملة" : ""].filter(Boolean).join(" - "),
   }));
 
   return {
@@ -138,6 +139,9 @@ export function buildAttendanceReportData(input: {
     summary: [
       { label: "عدد الموظفات في التقرير", value: employeeCount, type: "number", tone: "dark" },
       { label: "عدد أيام الحضور", value: input.summary.attendanceDays, type: "number", tone: "success" },
+      { label: "أيام الغياب ضمن التقرير", value: input.summary.absentDays, type: "number", tone: "danger" },
+      { label: "الأيام غير المكتملة", value: input.summary.incompleteDays, type: "number", tone: "gold" },
+      { label: "حالات توقيت تحتاج مراجعة", value: reviewCount, type: "number", tone: "gold" },
       { label: "إجمالي ساعات العمل الفعلية", value: formatAttendanceHours(input.summary.totalActualWorkedHours), tone: "neutral" },
       { label: "إجمالي التأخير", value: formatAttendanceHours(input.summary.totalLateHours), tone: "gold" },
       { label: "إجمالي الاستئذان المحتسب", value: formatAttendanceHours(input.summary.totalPermissionCoveredHours || 0), tone: "neutral" },

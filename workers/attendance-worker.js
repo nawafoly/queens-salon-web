@@ -1,3 +1,4 @@
+import { classifyAttendanceDuration } from "../src/helpers/hr/attendanceDuration.js";
 import { recordAutomaticAttendanceAbsence, clearAutomaticAttendanceAbsence } from "./core/repositories/attendance-policy.js";
 
 import { reconcileCreditedWeeklyRest } from "./core/repositories/weekly-rest-correction.js";
@@ -1776,6 +1777,26 @@ export async function generateAttendanceMonthlySummary(db, employeeUid, yearMont
     new Set(rows.map(row => normalizeText(row.zone_id)).filter(Boolean))
   ).sort();
   const now = new Date().toISOString();
+  const groupedPunches = new Map();
+  for (const row of allowedRows) {
+    if (!["check_in", "check_out"].includes(row.type)) continue;
+    const date = normalizeText(row.work_date) || getRiyadhDateKeyFromIso(row.server_time);
+    const employeeId = normalizeText(row.employee_doc_id);
+    if (!date || !employeeId) continue;
+    const key = JSON.stringify([employeeId, date]);
+    const group = groupedPunches.get(key) || { ins: [], outs: [] };
+    (row.type === "check_in" ? group.ins : group.outs).push(row.server_time);
+    groupedPunches.set(key, group);
+  }
+  let verifiedWorkedMinutes = 0;
+  const identities = new Set(allowedRows.map(row => normalizeText(row.employee_doc_id)).filter(Boolean));
+  if (identities.size <= 1) {
+    for (const group of groupedPunches.values()) {
+      if (group.ins.length !== 1 || group.outs.length !== 1) continue;
+      const duration = classifyAttendanceDuration(group.ins[0], group.outs[0]);
+      if (duration.status === "valid") verifiedWorkedMinutes += duration.minutes;
+    }
+  }
   const summaryRow = {
     id: buildAttendanceMonthlySummaryId(uid, month),
     employee_uid: uid,
@@ -1787,7 +1808,7 @@ export async function generateAttendanceMonthlySummary(db, employeeUid, yearMont
     check_in_count: checkInRows.length,
     check_out_count: checkOutRows.length,
     rejected_count: rows.filter(row => row.result === "rejected").length,
-    worked_minutes: 0,
+    worked_minutes: verifiedWorkedMinutes,
     late_minutes: 0,
     early_leave_minutes: 0,
     overtime_minutes: 0,
