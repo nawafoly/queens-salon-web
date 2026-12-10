@@ -10489,7 +10489,7 @@ const canonicalSchedules =
                     hint={t("اختاري ساعة ودقيقة الحضور فقط.")}
                   >
                     <div className="emp-attendance-edit-time-control-v2">
-                      <DashboardTimeInputV2 id="employee-attendance-edit-check-in" className="dsv2-input" step={300} clock="12h" value={ attendanceEditCheckIn ? attendanceEditCheckIn.slice(11, 16) : "" } onChange={(event) => setAttendanceEditCheckIn( event.target.value ? `${attendanceEditDate}T${event.target.value}` : "" ) } disabled={saving} />
+                      <DashboardTimeInputV2 id="employee-attendance-edit-check-in" className="dsv2-input" step={60} clock="24h" value={ attendanceEditCheckIn ? attendanceEditCheckIn.slice(11, 16) : "" } onChange={(event) => setAttendanceEditCheckIn( event.target.value ? `${attendanceEditDate}T${event.target.value}` : "" ) } disabled={saving} />
 
                       {attendanceEditCheckIn && canDeleteAttendance ? (
                         <button
@@ -10511,12 +10511,12 @@ const canonicalSchedules =
                       attendanceEditCheckIn &&
                       attendanceEditCheckOut &&
                       attendanceEditCheckOut.slice(11, 16) <= attendanceEditCheckIn.slice(11, 16)
-                        ? tr("سيُحسب الانصراف على اليوم التالي لنفس شفت العمل. إذا كان بعد منتصف الليل اختاري (ص).", "Check-out will be counted on the next calendar day for the same shift. For after-midnight times, choose AM.")
+                        ? tr("سيُحسب الانصراف على اليوم التالي لنفس شفت العمل. استخدمي نظام 24 ساعة للأوقات بعد منتصف الليل.", "Check-out will be counted on the next calendar day for the same shift. Use 00:00-05:59 for early-morning times.")
                         : t("يمكن تركه فارغًا إذا لم تسجل الموظفة انصرافًا.")
                     }
                   >
                     <div className="emp-attendance-edit-time-control-v2">
-                      <DashboardTimeInputV2 id="employee-attendance-edit-check-out" className="dsv2-input" step={300} clock="12h" value={ attendanceEditCheckOut ? attendanceEditCheckOut.slice(11, 16) : "" } onChange={(event) => setAttendanceEditCheckOut( event.target.value ? `${attendanceEditDate}T${event.target.value}` : "" ) } disabled={saving} />
+                      <DashboardTimeInputV2 id="employee-attendance-edit-check-out" className="dsv2-input" step={60} clock="24h" value={ attendanceEditCheckOut ? attendanceEditCheckOut.slice(11, 16) : "" } onChange={(event) => setAttendanceEditCheckOut( event.target.value ? `${attendanceEditDate}T${event.target.value}` : "" ) } disabled={saving} />
 
                       {attendanceEditCheckOut && canDeleteAttendance ? (
                         <button
@@ -10546,7 +10546,7 @@ const canonicalSchedules =
                       }
                       disabled={saving}
                       placeholder={t("مثال: تصحيح بصمة من الإدارة")}
-                      rows={4}
+                      rows={3}
                     />
                   </DashboardFieldV2>
                                   </div>
