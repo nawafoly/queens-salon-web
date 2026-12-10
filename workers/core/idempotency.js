@@ -130,7 +130,9 @@ export async function beginIdempotentOperation(
         "INSERT OR IGNORE INTO core_idempotency_operations",
         "(salon_id, operation_id, request_fingerprint, state,",
         " first_request_id, last_request_id, created_at, updated_at, execution_token)",
-        "VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+        "SELECT ?, ?, ?, 'pending', ?, ?, ?, ?, ?",
+        "WHERE NOT EXISTS (SELECT 1 FROM core_idempotency_operations",
+        "WHERE salon_id = ? AND operation_id = ?)",
       ].join(" ")
     )
     .bind(
@@ -141,7 +143,9 @@ export async function beginIdempotentOperation(
       requestId,
       now,
       now,
-      executionToken
+      executionToken,
+      salonId,
+      operationId
     )
     .run();
 

@@ -237,5 +237,188 @@ test("coreApiClient and employeeRequests expose only approved user-facing messag
     }
   });
 
+  await t.test("D5-B4-B1 payroll mutation client safety", async () => {
+    const path="/api/core/hr/payroll-entries/test-payroll/approve";
+    const operationId="d5-payroll-client-operation";
+    const options={method:"POST",body:{},operationId};
+    const fallback="Payroll action failed";
+    const cases=[
+      [409,"core_payroll:carryover_authority_mismatch"],
+      [409,"core_payroll:carryover_concurrent_mutation"],
+      [409,"core_payroll:transaction_guard_conflict"],
+      [409,"core_payroll:approval_concurrent_mutation"],
+      [409,"core_payroll:late_approval_concurrent_mutation"],
+      [403,"core_auth:permission_denied"],
+      [500,"core_api:internal"],
+    ];
+    for(const [status,code] of cases){
+      const before=fetchCalls;
+      nextResponse=()=>makeResponse(status,{ok:false,error:code,message:sensitiveMessages[0]});
+      await assert.rejects(()=>coreApiRequest(path,options),error=>{
+        assert.ok(error instanceof CoreApiError);
+        assert.equal(error.status,status);
+        assert.equal(error.code,code);
+        assert.equal(error.message,messages.localizedCoreApiMessage(status,code,""));
+        assert.equal(messages.payrollActionErrorMessage(error,fallback),error.message);
+        for(const secret of sensitiveMessages) assert.equal(error.message.includes(secret),false);
+        return true;
+      });
+      assert.equal(fetchCalls-before,1,"Rejected payroll mutation must not retry");
+      console.log("VERIFIED_PAYROLL_CLIENT_ERROR:",status,code);
+    }
+    for(const transportError of [new TypeError("Failed to fetch"),new DOMException("Aborted","AbortError")]){
+      const before=fetchCalls;
+      nextResponse=()=>{throw transportError;};
+      await assert.rejects(()=>coreApiRequest(path,options),error=>{
+        assert.ok(error instanceof CoreApiError);
+        assert.equal(error.status,0);
+        assert.equal(error.code,"core_api:write_outcome_unknown");
+        assert.equal(error.details.operationId,operationId);
+        assert.equal(messages.payrollActionErrorMessage(error,fallback),messages.getCoreErrorMessage(error.code));
+        return true;
+      });
+      assert.equal(fetchCalls-before,1,"Unknown financial outcome must not retry");
+    }
+    console.log("VERIFIED_PAYROLL_CLIENT_UNKNOWN_OUTCOME_NO_RETRY");
+    const beforeSuccess=fetchCalls;
+    const expected={id:"test-payroll",status:"approved"};
+    nextResponse=()=>makeResponse(200,{ok:true,data:expected});
+    assert.deepEqual(await coreApiRequest(path,options),expected);
+    assert.equal(fetchCalls-beforeSuccess,1);
+    console.log("VERIFIED_PAYROLL_CLIENT_CONFIRMED_SUCCESS");
+  });
+
+  await t.test("D5-B4-B2 strict payroll write confirmation", async () => {
+    const paths=[
+      "/api/core/hr/payroll-entries/test-payroll/approve",
+      "/api/core/hr/payroll-entries/test-payroll/late-approve",
+      "/api/core/hr/payroll-entries/test-payroll/reopen",
+      "/api/core/hr/payroll-entries/test-payroll/paid",
+      "/api/core/hr/payroll-entries/test-payroll/unpay",
+      "/api/core/hr/payroll-historical-settlements",
+      "/api/core/hr/payroll-historical-settlements/test-settlement/void",
+    ];
+    const options={method:"POST",body:{sourcePayrollEntryId:"test-payroll",amountHalalas:1000,direction:"addition"},operationId:"d5-confirmed-write"};
+    const malformed=[
+      {},null,undefined,[],true,"invalid",
+      {ok:true},{ok:1,data:{}},{ok:true,data:null},
+      {ok:true,data:"invalid"},{ok:true,data:[]},
+      {data:{id:"test-payroll"}},
+      {get ok(){throw new Error(sensitiveMessages[0]);}},
+      {ok:true,get data(){throw new Error(sensitiveMessages[1]);}},
+    ];
+    for(const path of paths){
+      for(const payload of malformed){
+        const before=fetchCalls;
+        nextResponse=()=>makeResponse(200,payload);
+        await assert.rejects(()=>coreApiRequest(path,options),error=>{
+          assert.ok(error instanceof CoreApiError);
+          assert.equal(error.status,0);
+          assert.equal(error.code,"core_api:write_outcome_unknown");
+          assert.equal(error.details.operationId,options.operationId);
+          assert.equal(messages.payrollActionErrorMessage(error,"fallback"),messages.getCoreErrorMessage(error.code));
+          return true;
+        });
+        assert.equal(fetchCalls-before,1);
+      }
+      nextResponse=()=>makeResponse(200,undefined,{rejectJson:true});
+      await assert.rejects(()=>coreApiRequest(path,options),error=>error.code==="core_api:write_outcome_unknown");
+      nextResponse=()=>makeResponse(200,{ok:false,error:"core_payroll:carryover_authority_mismatch"});
+      await assert.rejects(()=>coreApiRequest(path,options),error=>error.code==="core_payroll:carryover_authority_mismatch");
+      const action=path.split("/").at(-1);
+      const data=action==="payroll-historical-settlements"?{settlement:{id:"test-settlement",source_payroll_entry_id:"test-payroll",status:"recorded",amount_halalas:1000,direction:"addition"}}:action==="void"?{settlement:{id:"test-settlement",status:"void"}}:{id:"test-payroll",status:action==="paid"?"paid":action==="reopen"?"draft":"approved"};
+      nextResponse=()=>makeResponse(200,{ok:true,data});
+      assert.deepEqual(await coreApiRequest(path,options),data);
+      console.log("VERIFIED_STRICT_PAYROLL_WRITE_CONFIRMATION:",path);
+    }
+    const legacy={id:"existing-response-contract"};
+    nextResponse=()=>makeResponse(200,legacy);
+    assert.deepEqual(await coreApiRequest("/api/test/non-payroll-write",options),legacy);
+    nextResponse=()=>makeResponse(200,legacy);
+    assert.deepEqual(await coreApiRequest(paths[0],{method:"GET"}),legacy);
+    console.log("VERIFIED_NON_PAYROLL_RESPONSE_COMPATIBILITY");
+    console.log("VERIFIED_PAYROLL_WRITE_CONFIRMATION_ROUTES: 7/7");
+  });
+
+  await t.test("D5-B4-B3-B1 payroll response identity and status",async()=>{
+    const base="/api/core/hr/payroll-entries/test-payroll";
+    const settlementBase="/api/core/hr/payroll-historical-settlements";
+    const cases=[
+      [base+"/approve",{},"approved"],
+      [base+"/late-approve",{},"approved"],
+      [base+"/reopen",{},"draft"],
+      [base+"/reopen",{status:"reviewed"},"reviewed"],
+      [base+"/paid",{},"paid"],
+      [base+"/unpay",{},"approved"],
+    ];
+    const reject=async(path,body,data)=>{
+      const before=fetchCalls;
+      const operationId="d5-response-identity";
+      nextResponse=()=>makeResponse(200,{ok:true,data});
+      await assert.rejects(()=>coreApiRequest(path,{method:"POST",body,operationId}),error=>{
+        assert.ok(error instanceof CoreApiError);
+        assert.equal(error.status,0);
+        assert.equal(error.code,"core_api:write_outcome_unknown");
+        assert.equal(error.details.operationId,operationId);
+        return true;
+      });
+      assert.equal(fetchCalls-before,1);
+    };
+    const accept=async(path,body,data)=>{
+      nextResponse=()=>makeResponse(200,{ok:true,data});
+      assert.deepEqual(await coreApiRequest(path,{method:"POST",body}),data);
+    };
+    for(const [path,body,status] of cases){
+      const good={id:"test-payroll",status};
+      for(const data of [{},{id:"test-payroll"},{status},{id:"wrong-payroll",status},{id:"test-payroll",status:"invalid"},Object.create(good),{id:"test-payroll",get status(){throw new Error(sensitiveMessages[0]);}}]) await reject(path,body,data);
+      await accept(path,body,good);
+      console.log("VERIFIED_PAYROLL_RESPONSE_IDENTITY:",path,status);
+    }
+    const body={sourcePayrollEntryId:"test-payroll",amountHalalas:1000,direction:"addition"};
+    const recorded={id:"test-settlement",source_payroll_entry_id:"test-payroll",status:"recorded",amount_halalas:1000,direction:"addition"};
+    for(const data of [{},{settlement:null},{settlement:{}},{settlement:{...recorded,id:""}},{settlement:{...recorded,status:"void"}},{settlement:{...recorded,source_payroll_entry_id:"wrong-payroll"}}]) await reject(settlementBase,body,data);
+    await accept(settlementBase,body,{settlement:recorded});
+    await accept(settlementBase,body,{settlement:{id:"test-settlement",sourcePayrollEntryId:"test-payroll",status:"recorded",amountHalalas:1000,direction:"addition"},replayed:true});
+    const voidPath=settlementBase+"/test-settlement/void";
+    const voided={id:"test-settlement",status:"void"};
+    for(const data of [{},{settlement:null},{settlement:{}},{settlement:{...voided,id:"wrong-settlement"}},{settlement:{...voided,status:"recorded"}}]) await reject(voidPath,{},data);
+    await accept(voidPath,{},{settlement:voided});
+    await accept(voidPath,{},{settlement:voided,replayed:true});
+    console.log("VERIFIED_PAYROLL_RESPONSE_IDENTITY_AND_STATUS");
+    console.log("VERIFIED_SETTLEMENT_RESPONSE_IDENTITY_AND_STATUS");
+  });
+
+  await t.test("D5-B4-B3-B2 settlement monetary confirmation",async()=>{
+    const path="/api/core/hr/payroll-historical-settlements";
+    const operationId="d5-monetary-confirmation";
+    for(const direction of ["addition","deduction"]){
+      const body={sourcePayrollEntryId:"test-payroll",amountHalalas:1000,direction};
+      const good={id:"test-settlement",source_payroll_entry_id:"test-payroll",status:"recorded",amount_halalas:1000,direction};
+      const invalidAmounts=[undefined,null,0,-1000,999,1001,1000.5,"1000",NaN,Infinity,Number.MAX_SAFE_INTEGER+1];
+      const invalid=invalidAmounts.map(amount_halalas=>({...good,amount_halalas}));
+      invalid.push({...good,direction:undefined},{...good,direction:"invalid"},{...good,direction:direction==="addition"?"deduction":"addition"});
+      for(const settlement of invalid){
+        const before=fetchCalls;
+        nextResponse=()=>makeResponse(200,{ok:true,data:{settlement}});
+        await assert.rejects(()=>coreApiRequest(path,{method:"POST",body,operationId}),error=>{
+          assert.ok(error instanceof CoreApiError);
+          assert.equal(error.status,0);
+          assert.equal(error.code,"core_api:write_outcome_unknown");
+          assert.equal(error.details.operationId,operationId);
+          return true;
+        });
+        assert.equal(fetchCalls-before,1);
+      }
+      const data={settlement:good};
+      nextResponse=()=>makeResponse(200,{ok:true,data});
+      assert.deepEqual(await coreApiRequest(path,{method:"POST",body,operationId}),data);
+      const replay={settlement:good,replayed:true};
+      nextResponse=()=>makeResponse(200,{ok:true,data:replay});
+      assert.deepEqual(await coreApiRequest(path,{method:"POST",body,operationId}),replay);
+      console.log("VERIFIED_SETTLEMENT_MONETARY_CONFIRMATION:",direction);
+    }
+    console.log("VERIFIED_SETTLEMENT_EXACT_AMOUNT_AND_DIRECTION");
+  });
+
   assert.ok(fetchCalls >= 14);
 });

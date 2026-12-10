@@ -1,3 +1,4 @@
+import { getCoreErrorMessage, payrollActionErrorMessage } from "./coreErrorMessages";
 import type {
   CoreAbsence,
   CoreAttendanceRecord,
@@ -792,7 +793,7 @@ function payrollPreviewUnavailableEntry(
     ? "exempt"
     : "required";
   const missing = payrollSetupMissingForEmployee(employee);
-  const note = text((error as any)?.message) || "core_payroll:preview_unavailable";
+  const note = payrollActionErrorMessage(error, getCoreErrorMessage("core_payroll:preview_unavailable")!);
 
   return {
     id: existing?.id,

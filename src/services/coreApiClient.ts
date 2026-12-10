@@ -86,6 +86,48 @@ function isMutatingCoreMethod(method: CoreApiRequestOptions["method"]) {
   return method !== "GET";
 }
 
+function requiresConfirmedPayrollWrite(path: string, method: CoreApiRequestOptions["method"]) {
+  if (!isMutatingCoreMethod(method)) return false;
+  const pathname = new URL(path, "https://core.invalid").pathname;
+  return /^\/api\/core\/hr\/(?:payroll-entries\/[^/]+\/(?:approve|late-approve|reopen|paid|unpay)|payroll-historical-settlements(?:\/[^/]+\/void)?)$/.test(pathname);
+}
+
+function confirmedPayrollWriteData(path: string, data: unknown, options: CoreApiRequestOptions): boolean {
+  const field = (row: unknown, key: string) => readOwnDataProperty(row, key).value;
+  const validId = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+  const pathname = new URL(path, "https://core.invalid").pathname;
+  try {
+    const payroll = pathname.match(/^\/api\/core\/hr\/payroll-entries\/([^/]+)\/(approve|late-approve|reopen|paid|unpay)$/);
+    if (payroll) {
+      const expectedId = decodeURIComponent(payroll[1]);
+      const action = payroll[2];
+      const expectedStatus = action === "paid" ? "paid" : action === "reopen" ? (options.body?.status ?? "draft") : "approved";
+      if (action === "reopen" && expectedStatus !== "draft" && expectedStatus !== "reviewed") return false;
+      return field(data, "id") === expectedId && field(data, "status") === expectedStatus;
+    }
+    const settlement = field(data, "settlement");
+    if (!settlement || typeof settlement !== "object" || Array.isArray(settlement)) return false;
+    const id = field(settlement, "id");
+    if (!validId(id)) return false;
+    const voidRoute = pathname.match(/^\/api\/core\/hr\/payroll-historical-settlements\/([^/]+)\/void$/);
+    if (voidRoute) return id === decodeURIComponent(voidRoute[1]) && field(settlement, "status") === "void";
+    if (pathname !== "/api/core/hr/payroll-historical-settlements") return false;
+    const sourceId = options.body?.sourcePayrollEntryId;
+    const returnedSourceId = field(settlement, "source_payroll_entry_id") ?? field(settlement, "sourcePayrollEntryId");
+    const expectedAmount = options.body?.amountHalalas;
+    const expectedDirection = options.body?.direction;
+    const returnedAmount = field(settlement, "amount_halalas") ?? field(settlement, "amountHalalas");
+    return validId(sourceId) && returnedSourceId === sourceId &&
+      field(settlement, "status") === "recorded" &&
+      typeof expectedAmount === "number" && Number.isSafeInteger(expectedAmount) && expectedAmount > 0 &&
+      returnedAmount === expectedAmount &&
+      (expectedDirection === "addition" || expectedDirection === "deduction") &&
+      field(settlement, "direction") === expectedDirection;
+  } catch {
+    return false;
+  }
+}
+
 function browserDefinitelyOffline() {
   return typeof navigator !== "undefined" && navigator.onLine === false;
 }
@@ -230,6 +272,20 @@ async function requestOnce<T>(
       payloadOkProperty.malformed ||
       payloadErrorProperty.malformed;
     const payloadData = readOwnDataProperty(payload, "data");
+    if (response.ok && requiresConfirmedPayrollWrite(url.pathname, method) &&
+        (malformedPayload || payloadData.malformed ||
+         (payloadOk !== false && (payloadOk !== true || !payloadData.found ||
+          !payloadData.value || typeof payloadData.value !== "object" ||
+          Array.isArray(payloadData.value) || !confirmedPayrollWriteData(url.pathname, payloadData.value, options))))) {
+      emitUnknownWriteOutcome(path, method, operationId, options);
+      throw new CoreApiError(
+        0,
+        "core_api:write_outcome_unknown",
+        localizedCoreApiMessage(0, "core_api:write_outcome_unknown", ""),
+        { operationId }
+      );
+    }
+
     if (response.ok && (malformedPayload || payloadData.malformed)) {
       throw new CoreApiError(
         response.status,
@@ -293,7 +349,8 @@ async function requestOnce<T>(
         throw new CoreApiError(
           0,
           "core_api:write_outcome_unknown",
-          localizedCoreApiMessage(0, "core_api:write_outcome_unknown", "")
+          localizedCoreApiMessage(0, "core_api:write_outcome_unknown", ""),
+          { operationId }
         );
       }
 
@@ -310,7 +367,8 @@ async function requestOnce<T>(
         throw new CoreApiError(
           0,
           "core_api:write_outcome_unknown",
-          localizedCoreApiMessage(0, "core_api:write_outcome_unknown", "")
+          localizedCoreApiMessage(0, "core_api:write_outcome_unknown", ""),
+          { operationId }
         );
       }
 

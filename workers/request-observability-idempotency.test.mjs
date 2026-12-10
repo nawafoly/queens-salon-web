@@ -40,6 +40,7 @@ test("Core mutation ledger rejects divergent reuse and replays completed operati
 
   assert.match(source, /requestFingerprint/);
   assert.match(source, /INSERT OR IGNORE INTO core_idempotency_operations/);
+  assert.match(source, /WHERE NOT EXISTS \(SELECT 1 FROM core_idempotency_operations/);
   assert.match(source, /action: "conflict"/);
   assert.match(source, /action: "replay"/);
   assert.match(source, /state = 'completed'/);

@@ -1,3 +1,5 @@
+import { payrollSettlementFingerprint, buildPayrollSettlementOperationStatement, readPayrollSettlementOperation, matchesPayrollSettlementOperation, payrollSettlementCompletionStatements } from "../payroll-settlement-identity.js";
+import { classifyPayrollConstraintError } from "../errors.js";
 import { calculateAttendanceMinutePolicy } from "../../../src/helpers/hr/attendancePolicyMath.js";
 import { attendanceIntervalMinutes, intersectAttendanceIntervals, subtractAttendanceIntervals, mergeAttendanceIntervals } from "../../../src/helpers/hr/attendanceIntervalMath.js";
 import { classifyAttendanceDuration } from "../../../src/helpers/hr/attendanceDuration.js";
@@ -2048,16 +2050,6 @@ export async function listPayrollHistoricalSettlements(db, salonId, query = {}) 
   );
 }
 
-function carryoverSourceIds(row) {
-  return [...new Set([
-    ...parseJsonArray(row?.additions_json),
-    ...parseJsonArray(row?.deductions_json),
-  ]
-    .filter((item) => cleanText(item?.sourceType ?? item?.source_type) === PAYROLL_CARRYOVER_SOURCE_TYPE)
-    .map((item) => cleanText(item?.sourceId ?? item?.source_id))
-    .filter(Boolean))];
-}
-
 async function latestPayrollApprovalSnapshot(db, salonId, payrollEntryId) {
   try {
     return await dbFirst(
@@ -2453,7 +2445,7 @@ async function reconcilePayrollCarryover(db, salonId, data, actor = {}, options 
     options
   );
   const recalculatedNetHalalas = canonicalRecalculation.netSalaryHalalas;
-  const snapshot = await ensureApprovalSnapshotExists(db, salonId, sourceEntry, actor);
+  const snapshot = await latestPayrollApprovalSnapshot(db, salonId, sourceEntry.id);
   if (!snapshot) throw new AppError(409, 'core_payroll:approval_snapshot_missing');
 
   const desired = payrollCarryoverDelta(
@@ -2500,11 +2492,63 @@ async function reconcilePayrollCarryover(db, salonId, data, actor = {}, options 
   // Carryover state changes are one D1 transaction. A reconciliation must
   // never void an old pending adjustment without also writing the replacement
   // residual (or completing the zero-residual cleanup) in the same batch.
-  const carryoverStatements = [
-    ...(Array.isArray(options.prependStatements)
-      ? options.prependStatements
-      : []),
-  ];
+  const reconciliationGuardId = generatedId("payroll_carryover_reconciliation_guard");
+  const carryoverStatements = [{
+    sql: `INSERT INTO payroll_approval_transaction_guards
+      (id,salon_id,payroll_entry_id,transition_matches)
+      SELECT ?,?,?,CASE WHEN EXISTS (
+        SELECT 1 FROM payroll_entries p
+         WHERE p.salon_id=? AND p.id=? AND p.employee_id=?
+           AND p.payroll_month=? AND p.status IN ('approved','paid')
+           AND p.updated_at IS ? AND p.approved_at IS ?
+           AND p.approved_by_uid IS ?
+      ) AND EXISTS (
+        SELECT 1 FROM payroll_approval_snapshots s
+         WHERE s.salon_id=? AND s.payroll_entry_id=? AND s.id=?
+           AND NOT EXISTS (
+             SELECT 1 FROM payroll_approval_snapshots newer
+              WHERE newer.salon_id=s.salon_id
+                AND newer.payroll_entry_id=s.payroll_entry_id
+                AND newer.approval_version>s.approval_version
+           )
+      ) AND (
+        SELECT COALESCE(SUM(CASE direction WHEN 'addition' THEN amount_halalas ELSE -amount_halalas END),0)
+          FROM payroll_historical_settlements
+         WHERE salon_id=? AND source_snapshot_id=? AND status='recorded'
+      )=? AND (
+        SELECT COUNT(*) FROM payroll_historical_settlements
+         WHERE salon_id=? AND source_snapshot_id=? AND status='recorded'
+      )=? AND (
+        SELECT COALESCE(SUM(CASE direction WHEN 'addition' THEN amount_halalas ELSE -amount_halalas END),0)
+          FROM payroll_carryover_adjustments
+         WHERE salon_id=? AND source_snapshot_id=? AND status='applied'
+      )=? AND (
+        SELECT COUNT(*) FROM payroll_carryover_adjustments
+         WHERE salon_id=? AND source_snapshot_id=? AND status='applied'
+      )=? THEN 1 ELSE 0 END`,
+    params: [reconciliationGuardId,salonId,sourceEntry.id,
+      salonId,sourceEntry.id,sourceEntry.employee_id,sourceEntry.payroll_month,
+      sourceEntry.updated_at,sourceEntry.approved_at,sourceEntry.approved_by_uid,
+      salonId,sourceEntry.id,snapshot.id,
+      salonId,snapshot.id,persistedHistoricalSettledSigned,
+      salonId,snapshot.id,historicalSettlementRows.length,
+      salonId,snapshot.id,appliedSigned,
+      salonId,snapshot.id,rows.filter(row=>row.status==="applied").length],
+  }, ...(Array.isArray(options.prependStatements) ? options.prependStatements : [])];
+  const commitReconciliation = async () => {
+    carryoverStatements.push(buildPayrollApprovalTransactionCleanup(salonId,sourceEntry.id,[reconciliationGuardId]));
+    if (Array.isArray(options.settlementCompletionStatements)) {
+      carryoverStatements.push(...options.settlementCompletionStatements);
+    }
+    try {
+      await dbBatch(db,carryoverStatements);
+    } catch(error) {
+      if (classifyPayrollConstraintError(error) === "core_payroll:transaction_guard_conflict") {
+        throw new AppError(409,"core_payroll:carryover_concurrent_mutation");
+      }
+      throw error;
+    }
+  };
 
   for (const obsolete of pendingRows) {
     if (residualSigned !== 0 && obsolete.id === pending?.id) continue;
@@ -2526,7 +2570,7 @@ async function reconcilePayrollCarryover(db, salonId, data, actor = {}, options 
 
   if (residualSigned === 0) {
     if (carryoverStatements.length) {
-      await dbBatch(db, carryoverStatements);
+      await commitReconciliation();
     }
     const activeAfterVoid = await dbAll(
       db,
@@ -2545,6 +2589,9 @@ async function reconcilePayrollCarryover(db, salonId, data, actor = {}, options 
       (row) => cleanText(row.status) === 'pending'
     );
     if (activeSigned !== carryoverDesiredSigned || pendingStillActive) {
+      if (options.settlementExecution) {
+        throw new AppError(409, "core_api:reconciliation_required");
+      }
       if (retryDepth >= 3) {
         throw new AppError(409, 'core_payroll:carryover_concurrent_mutation');
       }
@@ -2554,6 +2601,7 @@ async function reconcilePayrollCarryover(db, salonId, data, actor = {}, options 
       };
       delete retryOptions.prependStatements;
       delete retryOptions.virtualSettlementSignedHalalas;
+      delete retryOptions.settlementCompletionStatements;
       return reconcilePayrollCarryover(
         db,
         salonId,
@@ -2636,7 +2684,7 @@ async function reconcilePayrollCarryover(db, salonId, data, actor = {}, options 
     });
   }
 
-  await dbBatch(db, carryoverStatements);
+  await commitReconciliation();
 
   const adjustment = await dbFirst(
     db,
@@ -2660,6 +2708,9 @@ async function reconcilePayrollCarryover(db, salonId, data, actor = {}, options 
     targetAfterWrite !== targetPayrollMonth ||
     adjustmentSigned !== residualSigned
   ) {
+    if (options.settlementExecution) {
+      throw new AppError(409, "core_api:reconciliation_required");
+    }
     if (retryDepth >= 3) {
       throw new AppError(409, 'core_payroll:carryover_concurrent_mutation');
     }
@@ -2669,6 +2720,7 @@ async function reconcilePayrollCarryover(db, salonId, data, actor = {}, options 
       };
       delete retryOptions.prependStatements;
       delete retryOptions.virtualSettlementSignedHalalas;
+      delete retryOptions.settlementCompletionStatements;
       return reconcilePayrollCarryover(
         db,
         salonId,
@@ -2715,11 +2767,10 @@ async function historicalSettlementPosition(
     sourceEntry,
     options
   );
-  const snapshot = await ensureApprovalSnapshotExists(
+  const snapshot = await latestPayrollApprovalSnapshot(
     db,
     salonId,
-    sourceEntry,
-    actor
+    sourceEntry.id
   );
   if (!snapshot) {
     throw new AppError(409, 'core_payroll:approval_snapshot_missing');
@@ -2846,13 +2897,35 @@ export async function recordPayrollHistoricalSettlement(
       cleanText(existingOperation.source_payroll_entry_id) ===
         sourcePayrollEntryId &&
       cleanText(existingOperation.direction) === direction &&
-      Number(existingOperation.amount_halalas) === amountHalalas;
+      Number(existingOperation.amount_halalas) === amountHalalas &&
+      cleanText(existingOperation.settlement_method) === settlementMethod &&
+      cleanText(existingOperation.settlement_date) === settlementDate &&
+      optionalText(existingOperation.reason) === reason &&
+      (optionalText(existingOperation.reference) || null) === (optionalText(data.reference) || null) &&
+      (optionalText(existingOperation.note) || null) === (optionalText(data.note) || null) &&
+      Boolean(optionalText(actor.uid)) &&
+      optionalText(existingOperation.recorded_by_uid) === optionalText(actor.uid) &&
+      cleanText(existingOperation.status) === "recorded";
     if (!matches) {
       throw new AppError(
         409,
         'core_payroll:historical_settlement_operation_reused'
       );
     }
+    const identity = {
+      kind: "record", salonId, operationId,
+      settlementId: existingOperation.id,
+      actorUid: optionalText(actor.uid), sourcePayrollEntryId,
+      direction, amountHalalas, settlementMethod, settlementDate, reason,
+      reference: optionalText(data.reference) || null,
+      note: optionalText(data.note) || null,
+    };
+    const fingerprint = await payrollSettlementFingerprint(identity);
+    const proof = await readPayrollSettlementOperation(db, salonId, operationId);
+    if (!matchesPayrollSettlementOperation(proof, { ...identity, fingerprint })) {
+      throw new AppError(409, "core_api:reconciliation_required");
+    }
+    if (options.settlementExecution) { throw new AppError(409, "core_api:reconciliation_required"); }
     return {
       settlement: existingOperation,
       replayed: true,
@@ -2927,6 +3000,17 @@ export async function recordPayrollHistoricalSettlement(
     ],
   };
 
+  const identity = {
+    kind: "record", salonId, operationId, settlementId,
+    actorUid: optionalText(actor.uid), sourcePayrollEntryId,
+    direction, amountHalalas, settlementMethod, settlementDate, reason,
+    reference: optionalText(data.reference) || null,
+    note: optionalText(data.note) || null,
+    createdAt: now,
+  };
+  const fingerprint = await payrollSettlementFingerprint(identity);
+  const operationStatement = buildPayrollSettlementOperationStatement({ ...identity, fingerprint });
+
   const reconciliation = await reconcilePayrollCarryover(
     db,
     salonId,
@@ -2938,7 +3022,8 @@ export async function recordPayrollHistoricalSettlement(
     actor,
     {
       ...options,
-      prependStatements: [insertStatement],
+      prependStatements: [insertStatement, operationStatement],
+      settlementCompletionStatements: payrollSettlementCompletionStatements(options.settlementExecution, { ...identity, fingerprint }),
       virtualSettlementSignedHalalas: signedAmount,
     }
   );
@@ -2982,6 +3067,27 @@ export async function voidPayrollHistoricalSettlement(
     );
   }
   if (cleanText(existing.status) === 'void') {
+    const replayActorUid = optionalText(actor.uid);
+    const replayReason = optionalText(data.reason);
+    if (!replayActorUid || !replayReason ||
+        optionalText(existing.voided_by_uid) !== replayActorUid ||
+        optionalText(existing.void_reason) !== replayReason) {
+      throw new AppError(409, "core_payroll:historical_settlement_operation_reused");
+    }
+    const proof = await dbFirst(db,
+      "SELECT * FROM payroll_historical_settlement_operations WHERE salon_id = ? AND settlement_id = ? AND operation_kind = ?",
+      [salonId, settlementId, "void"]);
+    if (!proof) throw new AppError(409, "core_api:reconciliation_required");
+    const suppliedOperationId = optionalText(data.operationId || data.operation_id);
+    if (suppliedOperationId && suppliedOperationId !== proof.operation_id) {
+      throw new AppError(409, "core_payroll:historical_settlement_operation_reused");
+    }
+    const identity = { kind: "void", salonId, operationId: proof.operation_id, settlementId, actorUid: replayActorUid, reason: replayReason };
+    const fingerprint = await payrollSettlementFingerprint(identity);
+    if (!matchesPayrollSettlementOperation(proof, { ...identity, fingerprint })) {
+      throw new AppError(409, "core_api:reconciliation_required");
+    }
+    if (options.settlementExecution) { throw new AppError(409, "core_api:reconciliation_required"); }
     return { settlement: existing, replayed: true };
   }
 
@@ -3024,6 +3130,11 @@ export async function voidPayrollHistoricalSettlement(
       settlementId,
     ],
   };
+  const operationId = optionalText(data.operationId || data.operation_id) || generatedId("payroll_settlement_void_op");
+  const identity = { kind: "void", salonId, operationId, settlementId, actorUid: optionalText(actor.uid), reason, createdAt: now };
+  const fingerprint = await payrollSettlementFingerprint(identity);
+  const operationStatement = buildPayrollSettlementOperationStatement({ ...identity, fingerprint });
+
   const signedAmount = historicalSettlementSignedAmount(existing);
   const reconciliation = await reconcilePayrollCarryover(
     db,
@@ -3036,7 +3147,8 @@ export async function voidPayrollHistoricalSettlement(
     actor,
     {
       ...options,
-      prependStatements: [voidStatement],
+      prependStatements: [voidStatement, operationStatement],
+      settlementCompletionStatements: payrollSettlementCompletionStatements(options.settlementExecution, { ...identity, fingerprint }),
       virtualSettlementSignedHalalas: -signedAmount,
     }
   );
@@ -4967,6 +5079,48 @@ async function appendAtomicPayrollTargetApproval(
   );
 }
 
+function appendAtomicPayrollCarryoverApproval(salonId, entry, now, statements, guardIds) {
+  const items = [];
+  const seen = new Set();
+  for (const [direction, values] of [["addition",parseJsonArray(entry.additions_json)],["deduction",parseJsonArray(entry.deductions_json)]]) {
+    for (const item of values) {
+      if (cleanText(item?.sourceType ?? item?.source_type) !== PAYROLL_CARRYOVER_SOURCE_TYPE) continue;
+      const id = cleanText(item.sourceId ?? item.source_id);
+      const amount = Number(item.amountHalalas ?? item.amount_halalas);
+      if (!id || seen.has(id) || !Number.isSafeInteger(amount) || amount <= 0 || item.direction !== direction) {
+        throw new AppError(409,"core_payroll:approval_evidence_incomplete");
+      }
+      seen.add(id);
+      items.push({id,direction,amount});
+    }
+  }
+  for (const item of items) {
+    statements.push({
+      sql: `UPDATE payroll_carryover_adjustments
+              SET status = 'applied', target_payroll_entry_id = ?, applied_at = ?, updated_at = ?
+            WHERE salon_id = ? AND id = ? AND employee_id = ?
+              AND target_payroll_month = ? AND status = 'pending'
+              AND direction = ? AND amount_halalas = ?`,
+      params: [entry.id,now,now,salonId,item.id,entry.employee_id,entry.payroll_month,item.direction,item.amount],
+    });
+    const guardId = generatedId("payroll_approval_carryover_guard");
+    guardIds.push(guardId);
+    statements.push(buildPayrollApprovalTransactionAssertion(salonId,entry.id,guardId));
+  }
+  const completenessGuardId = generatedId("payroll_approval_carryover_completeness_guard");
+  guardIds.push(completenessGuardId);
+  statements.push({
+    sql: `INSERT INTO payroll_approval_transaction_guards
+            (id,salon_id,payroll_entry_id,transition_matches)
+          VALUES (?,?,?,CASE WHEN NOT EXISTS (
+            SELECT 1 FROM payroll_carryover_adjustments
+             WHERE salon_id = ? AND employee_id = ? AND target_payroll_month = ?
+               AND status = 'pending'
+          ) THEN 1 ELSE 0 END)`,
+    params: [completenessGuardId,salonId,entry.id,salonId,entry.employee_id,entry.payroll_month],
+  });
+}
+
 export async function approvePayrollEntry(db, salonId, id, actor = {}, options = {}) {
   let existing = await getPayrollEntry(db, salonId, id);
   if (cleanText(existing.status) === 'paid') throw new AppError(409, 'core_payroll:already_paid');
@@ -5077,30 +5231,7 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
     guardIds
   );
 
-  for (const carryoverId of carryoverSourceIds(existing)) {
-    statements.push({
-      sql: `UPDATE payroll_carryover_adjustments
-               SET status = 'applied', target_payroll_entry_id = ?, applied_at = ?, updated_at = ?
-             WHERE salon_id = ?
-               AND id = ?
-               AND target_payroll_month = ?
-               AND status = 'pending'`,
-      params: [existing.id, now, now, salonId, carryoverId, existing.payroll_month],
-    });
-    const carryoverGuardId = generatedId(
-      'payroll_approval_carryover_guard'
-    );
-
-    guardIds.push(carryoverGuardId);
-
-    statements.push(
-      buildPayrollApprovalTransactionAssertion(
-        salonId,
-        existing.id,
-        carryoverGuardId
-      )
-    );
-  }
+  appendAtomicPayrollCarryoverApproval(salonId,existing,now,statements,guardIds);
 
   try {
     statements.push(
@@ -5378,40 +5509,7 @@ export async function recordLatePayrollApproval(
     guardIds
   );
 
-  for (const carryoverId of carryoverSourceIds(existing)) {
-    statements.push({
-      sql: `UPDATE payroll_carryover_adjustments
-               SET status = 'applied',
-                   target_payroll_entry_id = ?,
-                   applied_at = ?,
-                   updated_at = ?
-             WHERE salon_id = ?
-               AND id = ?
-               AND target_payroll_month = ?
-               AND status = 'pending'`,
-      params: [
-        existing.id,
-        now,
-        now,
-        salonId,
-        carryoverId,
-        existing.payroll_month,
-      ],
-    });
-    const carryoverGuardId = generatedId(
-      'payroll_approval_carryover_guard'
-    );
-
-    guardIds.push(carryoverGuardId);
-
-    statements.push(
-      buildPayrollApprovalTransactionAssertion(
-        salonId,
-        existing.id,
-        carryoverGuardId
-      )
-    );
-  }
+  appendAtomicPayrollCarryoverApproval(salonId,existing,now,statements,guardIds);
 
   statements.push(
       buildPayrollApprovalTransactionCleanup(
@@ -5504,7 +5602,22 @@ export async function reopenPayrollEntry(db, salonId, id, data = {}, actor = {})
                    updated_at = ?
              WHERE salon_id = ?
                AND id = ?
-               AND status = 'approved'`,
+                AND status = 'approved'
+                AND updated_at IS ?
+                AND approved_at IS ?
+                AND approved_by_uid IS ?
+                AND NOT EXISTS (
+                  SELECT 1 FROM payroll_carryover_adjustments c
+                   WHERE c.salon_id = payroll_entries.salon_id
+                     AND c.source_payroll_entry_id = payroll_entries.id
+                     AND c.status = 'applied'
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM payroll_historical_settlements h
+                   WHERE h.salon_id = payroll_entries.salon_id
+                     AND h.source_payroll_entry_id = payroll_entries.id
+                     AND h.status = 'recorded'
+                )`,
       params: [
         nextStatus,
         appendAuditEntry(existing, {
@@ -5520,6 +5633,9 @@ export async function reopenPayrollEntry(db, salonId, id, data = {}, actor = {})
         now,
         salonId,
         existing.id,
+        existing.updated_at,
+        existing.approved_at,
+        existing.approved_by_uid,
       ],
     },
     {

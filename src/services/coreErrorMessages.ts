@@ -1,4 +1,85 @@
 export const CORE_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
+  "core_payroll:attendance_policy_locked_evidence": "لا يمكن تعديل أدلة سياسة الحضور المرتبطة بمسيرة مالية مقفلة. راجع المسيرة من المسار المالي المعتمد.",
+  "core_payroll:attendance_policy_revision_mismatch": "تغير إصدار سياسة الحضور منذ احتساب المسيرة. حدّث البيانات وأعد الحساب قبل الاعتماد.",
+  "core_payroll:attendance_policy_revision_required": "تعذر التحقق من إصدار سياسة الحضور. أعد تحميل بيانات المسيرة وراجع السياسة المعتمدة.",
+  "core_payroll:attendance_policy_snapshot_invalid": "نسخة سياسة الحضور المرتبطة بالمسيرة غير صالحة. راجع البيانات وأعد احتساب المسيرة.",
+  "core_payroll:attendance_policy_snapshot_required": "نسخة سياسة الحضور المطلوبة للاعتماد غير موجودة. أعد احتساب المسيرة قبل المتابعة.",
+  "core_payroll:preview_unavailable": "تعذر التحقق من حساب الراتب. أعد تحميل بيانات المسيرة قبل الحفظ أو الاعتماد.",
+  "core_payroll:advance_deduction_mismatch": "أقساط السلف المجدولة لا تطابق خصم المسيرة الحالي. أعد الحساب قبل تسجيل الدفع.",
+  "core_payroll:already_approved": "هذه المسيرة معتمدة بالفعل ولا تحتاج تسجيل اعتماد متأخر.",
+  "core_payroll:attendance_policy_mismatch": "سياسة الحضور في مسودة الراتب لا تطابق سياسة الموظف الحالية. أعد حساب المسيرة.",
+  "core_payroll:gosi_classification_required": "إعداد التأمينات غير مكتمل لهذه الفترة. أكمل تصنيف GOSI وتاريخ السريان ثم أعد حساب المسيرة.",
+  "core_payroll:gosi_employee_deduction_mismatch": "قيم GOSI في المسودة لا تطابق Snapshot التأمينات. أعد حساب المسيرة قبل الاعتماد.",
+  "core_payroll:gosi_employer_contribution_mismatch": "قيم GOSI في المسودة لا تطابق Snapshot التأمينات. أعد حساب المسيرة قبل الاعتماد.",
+  "core_payroll:gosi_gcc_extension_policy_required": "الموظفة مصنفة خليجية، وسياسة مد الحماية الخليجية غير مفعلة بعد. لا يمكن الاعتماد حتى استكمالها.",
+  "core_payroll:gosi_not_effective_for_payroll_period": "تصنيف GOSI الحالي غير ساري على فترة هذا المسير. راجع تاريخ السريان قبل الاعتماد.",
+  "core_payroll:gosi_policy_mismatch": "Snapshot التأمينات في المسودة لا يطابق تصنيف GOSI الحالي. أعد حساب المسيرة.",
+  "core_payroll:gosi_snapshot_required": "إعداد التأمينات غير مكتمل لهذه الفترة. أكمل تصنيف GOSI وتاريخ السريان ثم أعد حساب المسيرة.",
+  "core_payroll:historical_settlement_date_future": "تاريخ التسوية لا يمكن أن يكون في المستقبل.",
+  "core_payroll:historical_settlement_direction_mismatch": "اتجاه التسوية لا يطابق الفرق المالي الحالي.",
+  "core_payroll:historical_settlement_exceeds_outstanding": "مبلغ التسوية أكبر من الفرق المالي المتبقي.",
+  "core_payroll:historical_settlement_reason_required": "سبب التسوية اللاحقة مطلوب.",
+  "core_payroll:historical_settlement_void_reason_required": "سبب إلغاء التسوية مطلوب.",
+  "core_payroll:invalid_partial_deduction_deferral_amount": "مبلغ التأجيل يجب أن يكون أكبر من صفر.",
+  "core_payroll:late_approval_amount_invalid": "المبلغ المعتمد فعليًا غير صالح.",
+  "core_payroll:late_approval_date_must_be_past": "الاعتماد المتأخر يقبل تاريخًا سابقًا فقط. لاعتماد اليوم استخدم زر اعتماد العادي.",
+  "core_payroll:late_approval_date_outside_period": "تاريخ الاعتماد الفعلي يجب أن يكون داخل شهر المسيرة نفسها.",
+  "core_payroll:late_approval_invalid_status": "حالة هذه المسيرة لا تسمح بتسجيل اعتماد متأخر.",
+  "core_payroll:late_approval_reason_required": "سبب التسجيل المتأخر مطلوب.",
+  "core_payroll:no_historical_settlement_outstanding": "لا يوجد فرق مالي متبقٍ على هذه الفترة المقفلة.",
+  "core_payroll:not_approved": "لا يمكن تسجيل الراتب كمدفوع قبل اعتماده.",
+  "core_payroll:not_paid": "لا يمكن إلغاء تسجيل الدفع لأن الراتب غير مسجل كمدفوع.",
+  "core_payroll:obligation_deduction_class_required": "يوجد خصم غير مصنف نظاميًا. أكمل تصنيف الخصم قبل اعتماد المسيرة.",
+  "core_payroll:obligation_deduction_evidence_required": "يوجد خصم يحتاج مستندًا أو مرجع إثبات. أكمل بيانات الإثبات قبل اعتماد المسيرة.",
+  "core_payroll:paid_reopen_not_allowed": "لا يمكن إعادة فتح راتب مدفوع. يحتاج ذلك مسار إلغاء دفع منفصل.",
+  "core_payroll:partial_deduction_deferral_amount_invalid": "مبلغ التأجيل يجب أن يكون أكبر من صفر.",
+  "core_payroll:partial_deduction_deferral_exceeds_available_deductions": "المبلغ المطلوب أكبر من الخصومات المتاحة للتأجيل. التأمينات والاستقطاعات النظامية لا تدخل ضمن المبلغ القابل للتأجيل.",
+  "core_payroll:partial_deduction_deferral_idempotency_conflict": "تغيرت بيانات طلب التأجيل أثناء الحفظ. أغلق النافذة وافتحها من جديد.",
+  "core_payroll:partial_deduction_deferral_reason_required": "سبب تأجيل الخصم مطلوب.",
+  "core_payroll:partial_deduction_deferral_target_must_be_future": "شهر التحصيل يجب أن يكون بعد شهر المسيرة الحالية.",
+  "core_payroll:payment_advance_settlement_incomplete": "لم تكتمل تسوية أقساط السلفة مع تسجيل الدفع. لم يتم اعتماد الحالة كعملية مكتملة.",
+  "core_payroll:payment_concurrent_mutation": "تغيّرت حالة الراتب أثناء تسجيل الدفع. حدّث الصفحة وتحقق من حالة المسيرة.",
+  "core_payroll:payment_reversal_advance_incomplete": "لم تكتمل إعادة أقساط السلفة بعد إلغاء الدفع.",
+  "core_payroll:payment_reversal_concurrent_mutation": "تغيّرت حالة الراتب أثناء إلغاء الدفع. حدّث الصفحة وتحقق من حالة المسيرة.",
+  "core_payroll:payment_reversal_obligation_cancelled": "لا يمكن عكس الدفع لأن أحد التزامات الراتب المرتبطة أُلغي بعد الدفع.",
+  "core_payroll:payment_reversal_obligation_incomplete": "لم تكتمل إعادة التزامات الراتب بعد إلغاء الدفع.",
+  "core_payroll:payment_reversal_reason_required": "سبب إلغاء تسجيل الدفع مطلوب.",
+  "core_payroll:payroll_attendance_exemption_reason_required": "سبب الإعفاء من البصمة مطلوب قبل اعتماد الراتب.",
+  "core_payroll:payroll_attendance_incomplete": "لا يمكن اعتماد الراتب قبل مراجعة البصمات الناقصة.",
+  "core_payroll:payroll_attendance_unconfirmed": "لا يمكن اعتماد الراتب قبل تأكيد ربط الحضور بالموظفة.",
+  "core_payroll:reconciled_overtime_hours_mismatch": "بيانات العمل الإضافي تغيرت أو لا تطابق المصدر المعتمد. أعد حساب المسيرة ثم حاول مرة أخرى.",
+  "core_payroll:reconciled_overtime_snapshot_stale": "بيانات العمل الإضافي تغيرت أو لا تطابق المصدر المعتمد. أعد حساب المسيرة ثم حاول مرة أخرى.",
+  "core_payroll:reconciled_overtime_value_formula_mismatch": "بيانات العمل الإضافي تغيرت أو لا تطابق المصدر المعتمد. أعد حساب المسيرة ثم حاول مرة أخرى.",
+  "core_payroll:reopen_has_applied_downstream_carryover": "لا يمكن إعادة فتح هذه المسيرة لأن فرقًا منها تم تطبيقه بالفعل في مسيرة لاحقة. يجب معالجة المسيرة اللاحقة أولًا.",
+  "core_payroll:reopen_has_recorded_historical_settlement": "لا يمكن إعادة فتح هذه المسيرة لأن عليها تسوية تاريخية مدفوعة/محصلة. ألغِ التسوية المسجلة أولًا ثم أعد المحاولة.",
+  "core_payroll:setup_incomplete": "لا يمكن اعتماد الراتب قبل إكمال بيانات الراتب.",
+  "payroll_attendance_exemption_reason_required": "سبب الإعفاء من البصمة مطلوب قبل اعتماد الراتب.",
+  "payroll_attendance_incomplete": "لا يمكن اعتماد الراتب قبل مراجعة البصمات الناقصة.",
+  "payroll_attendance_unconfirmed": "لا يمكن اعتماد الراتب قبل تأكيد ربط الحضور بالموظفة.",
+  "payroll_gosi_unconfigured": "إعداد التأمينات غير مكتمل لهذه الفترة. أكمل تصنيف GOSI وتاريخ السريان ثم أعد حساب المسيرة.",
+  "payroll_late_approval_entry_must_be_saved": "احفظ مسودة راتب الموظفة أولًا قبل تسجيل اعتماد متأخر.",
+  "payroll_not_approved": "لا يمكن تسجيل الراتب كمدفوع قبل اعتماده.",
+  "payroll_not_paid": "لا يمكن إلغاء تسجيل الدفع لأن الراتب غير مسجل كمدفوع.",
+  "payroll_paid_reopen_not_allowed": "لا يمكن إعادة فتح راتب مدفوع. يحتاج ذلك مسار إلغاء دفع منفصل.",
+  "payroll_payment_reversal_entry_must_be_saved": "لا يمكن إلغاء تسجيل الدفع لسجل غير محفوظ.",
+  "payroll_payment_reversal_reason_required": "سبب إلغاء تسجيل الدفع مطلوب.",
+  "payroll_reopen_reason_required": "سبب إعادة فتح الراتب مطلوب.",
+  "payroll_setup_incomplete": "لا يمكن اعتماد الراتب قبل إكمال بيانات الراتب.",
+  "manual_payroll_item_amount_required": "مبلغ البند اليدوي يجب أن يكون أكبر من صفر.",
+  "manual_payroll_item_reason_required": "سبب البند اليدوي مطلوب.",
+  "payroll_entry_not_saved": "يجب حفظ مسودة الراتب قبل تنفيذ هذا الإجراء.",
+  "core_payroll:reconciled_overtime_value_mismatch": "قيمة العمل الإضافي لا تطابق الأدلة المعتمدة. أعد حساب المسيرة قبل الاعتماد.",
+  "core_payroll:approval_snapshot_immutable": "لا يمكن تعديل أو حذف نسخة اعتماد مالي محفوظة. راجع سجل الاعتماد واستخدم المسار المالي المعتمد.",
+  "core_payroll:approval_snapshot_duplicate": "توجد نسخة اعتماد مالي مسجلة بالفعل. حدّث البيانات وتحقق من حالة المسيرة قبل إعادة المحاولة.",
+  "core_payroll:carryover_concurrent_mutation": "تغيرت بيانات التسوية المالية أثناء التنفيذ. حدّث بيانات المسيرة وراجع التسويات قبل إعادة المحاولة.",
+  "core_payroll:carryover_authority_mismatch": "بيانات التسوية المرحّلة لا تطابق الأدلة المالية المعتمدة. راجع المسيرة قبل المتابعة.",
+  "core_payroll:approval_concurrent_mutation": "تغيرت حالة المسيرة أثناء الاعتماد. حدّث الصفحة وتحقق من الحالة الحالية.",
+  "core_payroll:late_approval_concurrent_mutation": "تغيرت حالة المسيرة أثناء تسجيل الاعتماد المتأخر. حدّث الصفحة وتحقق من الاعتماد المسجل قبل المحاولة مرة أخرى.",
+  "core_payroll:approval_evidence_incomplete": "أدلة الاعتماد المالي غير مكتملة. راجع بيانات المسيرة وأعد احتسابها قبل الاعتماد.",
+  "core_payroll:payroll_financial_evidence_conflict": "توجد أدلة مالية متعارضة في المسيرة. راجع سجلات الحضور والإجازات والخصومات قبل الاعتماد.",
+  "core_payroll:approval_snapshot_missing": "تعذر العثور على نسخة الاعتماد المالي الموثوقة. يلزم مراجعة المسيرة قبل المتابعة.",
+  "core_payroll:reopen_concurrent_mutation": "تغيرت حالة المسيرة أثناء إعادة الفتح. حدّث الصفحة وتحقق من حالتها قبل إعادة المحاولة.",
+  "core_payroll:transaction_guard_conflict": "تغيرت البيانات المالية أثناء تنفيذ العملية. حدّث المسيرة وتحقق من حالتها قبل إعادة المحاولة.",
   "core_api:idempotency_key_reused": "تعذر إعادة تنفيذ العملية لأن معرّفها استُخدم لطلب مختلف. حدّث البيانات وحاول من جديد.",
   "core_api:idempotency_in_progress": "العملية نفسها ما زالت قيد التنفيذ. انتظر لحظة ثم حدّث البيانات قبل إعادة المحاولة.",
   "core_api:invalid_idempotency_key": "معرّف العملية غير صالح. أعد المحاولة.",
@@ -215,4 +296,49 @@ export function localizedCoreApiMessage(
   if (status === 408) return "انتهت مهلة الاتصال بالخدمة الأساسية.";
   if (status >= 500) return "الخدمة الأساسية غير متاحة مؤقتًا.";
   return "تعذر تنفيذ الطلب لسبب غير محدد من الخدمة الأساسية.";
+}
+
+export function payrollActionErrorMessage(error: unknown, fallback: string): string {
+  if (typeof error === "string") {
+    return getCoreErrorMessage(error) || fallback;
+  }
+  if (!error || typeof error !== "object") return fallback;
+  try {
+    const ownValue = (key: string): unknown => {
+      const descriptor = Object.getOwnPropertyDescriptor(error, key);
+      return descriptor && Object.prototype.hasOwnProperty.call(descriptor, "value")
+        ? descriptor.value
+        : undefined;
+    };
+    const code = ownValue("code");
+    const status = ownValue("status");
+    const specific = getCoreErrorMessage(code);
+    if (specific) return specific;
+    if (typeof status === "number" && Number.isInteger(status) && (status === 0 || (status >= 100 && status <= 599))) {
+      return localizedCoreApiMessage(status, code, "");
+    }
+    if (code === undefined) {
+      return getCoreErrorMessage(ownValue("message")) || fallback;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function knownPayrollErrorCode(error: unknown): string {
+  if (typeof error === "string") return getCoreErrorMessage(error) ? error : "";
+  if (!error || typeof error !== "object") return "";
+  try {
+    const code = Object.getOwnPropertyDescriptor(error, "code");
+    if (code) {
+      if (!Object.prototype.hasOwnProperty.call(code, "value")) return "";
+      return typeof code.value === "string" && getCoreErrorMessage(code.value) ? code.value : "";
+    }
+    const message = Object.getOwnPropertyDescriptor(error, "message");
+    if (!message || !Object.prototype.hasOwnProperty.call(message, "value")) return "";
+    return typeof message.value === "string" && getCoreErrorMessage(message.value) ? message.value : "";
+  } catch {
+    return "";
+  }
 }

@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 
 export function sqliteD1(database = new DatabaseSync(':memory:')) {
   const prepare = (sql, params = []) => ({
+    __sql: sql,
     bind: (...bindings) => prepare(sql, bindings),
     async first() { const row = database.prepare(sql).get(...params); return row ? {...row} : null; },
     async all() { return {results: database.prepare(sql).all(...params).map(row => ({...row}))}; },

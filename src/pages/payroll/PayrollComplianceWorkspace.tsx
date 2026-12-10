@@ -1,3 +1,4 @@
+import { payrollActionErrorMessage } from "../../services/coreErrorMessages";
 import DashboardNumberInputV2 from "../../components/dashboard-v2/DashboardNumberInputV2";
 import { DashboardSelectBridgeV2 } from "../../components/dashboard-v2/DashboardNativeControlBridgeV2";
 import { useEffect, useMemo, useState, useRef } from "react";
@@ -212,7 +213,7 @@ export default function PayrollComplianceWorkspace({
       setLocks(lockRows as any[]);
     } catch (loadError: any) {
       if (!selectionIsCurrent()) return;
-      setError(text(loadError?.message || "تعذر تحميل أدوات الامتثال."));
+      setError(payrollActionErrorMessage(loadError, "تعذر تحميل أدوات الامتثال."));
     } finally {
       if (selectionIsCurrent()) {
         setLoading(false);
@@ -260,7 +261,7 @@ export default function PayrollComplianceWorkspace({
       setClassificationReason("");
       await load();
     } catch (actionError: any) {
-      setError(text(actionError?.message || "تعذر حفظ التصنيف."));
+      setError(payrollActionErrorMessage(actionError, "تعذر حفظ التصنيف."));
     } finally {
       setBusy("");
     }
@@ -288,7 +289,7 @@ export default function PayrollComplianceWorkspace({
       setCourtOverrideReason("");
       await load();
     } catch (actionError: any) {
-      setError(text(actionError?.message || "تعذر إنشاء التجاوز القضائي."));
+      setError(payrollActionErrorMessage(actionError, "تعذر إنشاء التجاوز القضائي."));
     } finally {
       setBusy("");
     }
@@ -311,7 +312,7 @@ export default function PayrollComplianceWorkspace({
       setCancelOverrideReason("");
       await load();
     } catch (actionError: any) {
-      setError(text(actionError?.message || "تعذر إلغاء التجاوز."));
+      setError(payrollActionErrorMessage(actionError, "تعذر إلغاء التجاوز."));
     } finally {
       setBusy("");
     }
@@ -344,7 +345,7 @@ export default function PayrollComplianceWorkspace({
       setDeferralNote("");
       await load();
     } catch (actionError: any) {
-      setError(text(actionError?.message || "تعذر تأجيل قسط السلفة."));
+      setError(payrollActionErrorMessage(actionError, "تعذر تأجيل قسط السلفة."));
     } finally {
       setBusy("");
     }
@@ -374,7 +375,7 @@ export default function PayrollComplianceWorkspace({
       setLockReason("");
       await load();
     } catch (actionError: any) {
-      setError(text(actionError?.message || "تعذر تحديث قفل الفترة."));
+      setError(payrollActionErrorMessage(actionError, "تعذر تحديث قفل الفترة."));
     } finally {
       setBusy("");
     }

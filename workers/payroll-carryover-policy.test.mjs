@@ -379,10 +379,15 @@ test('payroll carryover reconciliation mutates pending state atomically', async 
 
   assert.match(
     fn,
-    /const carryoverStatements = \[\s*\.\.\.\(Array\.isArray\(options\.prependStatements\)[\s\S]*?\)\s*,?\s*\];/
+    /const carryoverStatements = \[\{\s*sql:\s*`INSERT INTO payroll_approval_transaction_guards[\s\S]*?transition_matches[\s\S]*?\},\s*\.\.\.\(Array\.isArray\(options\.prependStatements\)[\s\S]*?\)\s*\];/
   );
   assert.match(fn, /carryoverStatements\.push\(/);
-  assert.match(fn, /await dbBatch\(db, carryoverStatements\)/);
+  assert.match(fn, /const commitReconciliation = async \(\) => \{/);
+  assert.match(fn, /carryoverStatements\.push\(buildPayrollApprovalTransactionCleanup\([\s\S]*?\)\);[\s\S]*?await dbBatch\(db,\s*carryoverStatements\)/);
+  assert.equal([...fn.matchAll(/await commitReconciliation\(\)/g)].length, 2);
+  assert.equal([...fn.matchAll(/await dbBatch\(db,\s*carryoverStatements\)/g)].length, 1);
+  assert.ok(fn.indexOf("INSERT INTO payroll_approval_transaction_guards") < fn.indexOf("...(Array.isArray(options.prependStatements)"));
+  assert.match(fn, /transition_matches[\s\S]*?carryover_concurrent_mutation/);
   assert.doesNotMatch(
     fn,
     /for \(const obsolete of pendingRows\)[\s\S]*?await dbRun\(/
@@ -423,7 +428,7 @@ test('historical direct settlements reduce carryover without mutating locked pay
   );
   assert.match(
     source,
-    /prependStatements: \[insertStatement\]/
+    /prependStatements: \[insertStatement,\s*operationStatement\]/
   );
   assert.match(
     source,
@@ -442,6 +447,17 @@ test('historical direct settlements reduce carryover without mutating locked pay
   const recordFn = source.slice(start, end);
 
   assert.doesNotMatch(recordFn, /UPDATE payroll_entries/);
+  assert.match(recordFn, /prependStatements: \[insertStatement,\s*operationStatement\]/);
+  assert.match(recordFn, /settlementCompletionStatements:\s*payrollSettlementCompletionStatements\(options\.settlementExecution/);
+  const voidStart = source.indexOf("export async function voidPayrollHistoricalSettlement(");
+  assert.ok(voidStart > start);
+  const remaining = source.slice(voidStart + 1);
+  const nextFunction = remaining.search(/\n(?:export )?(?:async )?function\s+\w+\s*\(/);
+  const voidFn = nextFunction < 0 ? source.slice(voidStart) : source.slice(voidStart, voidStart + 1 + nextFunction);
+  assert.match(voidFn, /prependStatements: \[voidStatement,\s*operationStatement\]/);
+  assert.match(voidFn, /settlementCompletionStatements:\s*payrollSettlementCompletionStatements\(options\.settlementExecution/);
+  assert.match(voidFn, /virtualSettlementSignedHalalas: -signedAmount/);
+  assert.doesNotMatch(voidFn, /UPDATE payroll_entries/);
   assert.match(
     ui,
     /تسويات بعد إقفال هذه الفترة/

@@ -20,6 +20,7 @@ import {
   requiredId,
 } from './d1.js';
 import { AppError, normalizeError } from './errors.js';
+import { readVerifiedPayrollSettlement, readPayrollSettlementOperation } from "./payroll-settlement-identity.js";
 import { getAuthContext } from './auth-context.js';
 import {
   abandonIdempotentOperation,
@@ -3431,26 +3432,13 @@ async function dispatch(ctx, route, method, body, query, env) {
       }
       if (method === "POST") {
         requirePermission(ctx, "payroll.manage");
-        return recordPayrollHistoricalSettlement(
-          db,
-          ctx.salonId,
-          body,
-          actorInfo,
-          { externalAttendanceDb: env.ATTENDANCE_DB || null }
-        );
+        throw new AppError(409, "core_api:reconciliation_required");
       }
       break;
 
     case "payroll-historical-settlement:void":
       requirePermission(ctx, "payroll.manage");
-      return voidPayrollHistoricalSettlement(
-        db,
-        ctx.salonId,
-        route.id,
-        body,
-        actorInfo,
-        { externalAttendanceDb: env.ATTENDANCE_DB || null }
-      );
+      throw new AppError(409, "core_api:reconciliation_required");
 
     case "payroll-reconciliations:batch":
       requirePermission(ctx, "payroll.manage");
@@ -4823,6 +4811,69 @@ async function handleAuthorizedAtomicRefund(
   );
 }
 
+async function handleAuthorizedAtomicPayrollSettlement(request, env, ctx, route, body, operationId, markReplay) {
+  requireRole(ctx.role);
+  requirePermission(ctx, "payroll.manage");
+  const actorUid = cleanText(ctx.identity?.uid);
+  const userId = cleanText(ctx.user?.id);
+  const salonId = cleanText(ctx.salonId);
+  if (ctx.guestAccess || !actorUid || !userId || !salonId) {
+    throw new AppError(403, "core_api:execution_tenant_conflict");
+  }
+  const configuredTenant = cleanText(env.SALON_ID);
+  if (!configuredTenant || configuredTenant !== salonId) {
+    throw new AppError(403, "core_api:execution_tenant_conflict");
+  }
+  for (const value of [body?.salonId, body?.salon_id]) {
+    if (value != null && (typeof value !== "string" || cleanText(value) !== salonId)) {
+      throw new AppError(403, "core_api:execution_tenant_conflict");
+    }
+  }
+  if (!normalizeOperationId(operationId) || normalizeOperationId(operationId) !== operationId) {
+    throw new AppError(400, "core_api:invalid_idempotency_key");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body) || body.operationId !== operationId) {
+    throw new AppError(400, "core_payroll:historical_settlement_operation_mismatch");
+  }
+  const kind = route.name === "payroll-historical-settlement:void" ? "void" : "record";
+  const targetId = kind === "void" ? requiredId(route.id, "settlementId") : null;
+  const db = ctx.coreDb;
+  const requestId = normalizeRequestId(request.headers.get("X-Request-Id"));
+  const executionToken = crypto.randomUUID();
+  const fingerprint = await requestFingerprint(request, JSON.stringify({
+    version: "atomic-payroll-settlement-v1", salonId, actorUid, userId, kind, targetId, body,
+  }));
+  const execution = Object.freeze({salonId,operationId,actorUid,fingerprint,requestId,executionToken});
+  const gate = await beginIdempotentOperation(db,salonId,operationId,fingerprint,requestId,executionToken);
+  if (gate.action === "conflict") throw new AppError(409,"core_api:idempotency_key_reused");
+  if (gate.action === "in_progress") throw new AppError(409,"core_api:idempotency_in_progress");
+  if (gate.action === "replay") {
+    const data = await readVerifiedPayrollSettlement(db,execution,gate,kind,targetId);
+    markReplay();
+    return jsonResponse(request,env,200,{ok:true,data});
+  }
+  if (gate.action !== "proceed") throw new AppError(409,"core_api:reconciliation_required");
+  const existingProof = await readPayrollSettlementOperation(db,salonId,operationId);
+  const existingRecord = await dbFirst(db,"SELECT id FROM payroll_historical_settlements WHERE salon_id = ? AND operation_id = ?",[salonId,operationId]);
+  if (existingProof || existingRecord) throw new AppError(409,"core_api:reconciliation_required");
+  const actorInfo = {
+    uid:actorUid, email:ctx.identity?.claims?.email || ctx.user?.email || "",
+    name:ctx.user?.display_name || ctx.identity?.claims?.name || "",
+    role:ctx.role,userId,ip:ctx.requestMeta?.ip || "",
+    userAgent:ctx.requestMeta?.userAgent || "",employeeId:ctx.employeeId || "",
+  };
+  const options = {externalAttendanceDb:env.ATTENDANCE_DB || null,settlementExecution:execution};
+  const data = kind === "void"
+    ? await voidPayrollHistoricalSettlement(db,salonId,targetId,body,actorInfo,options)
+    : await recordPayrollHistoricalSettlement(db,salonId,body,actorInfo,options);
+  const completed = await dbFirst(db,"SELECT state, request_fingerprint AS fingerprint, execution_token, response_status, response_body FROM core_idempotency_operations WHERE salon_id = ? AND operation_id = ?",[salonId,operationId]);
+  if (!completed || completed.state !== "completed" || completed.fingerprint !== fingerprint || completed.execution_token !== executionToken) {
+    throw new AppError(409,"core_api:reconciliation_required");
+  }
+  const verified = await readVerifiedPayrollSettlement(db,execution,{action:"replay",status:completed.response_status,responseBody:completed.response_body},kind,targetId);
+  return jsonResponse(request,env,200,{ok:true,data:{...data,settlement:verified.settlement,replayed:false}});
+}
+
 function assertEmployeeRequestCreationIdempotency(request, body) {
   const camelCaseKey = cleanText(body.idempotencyKey);
   const snakeCaseKey = cleanText(body.idempotency_key);
@@ -4880,6 +4931,10 @@ export async function handleRequest(request, env, markReplay = () => {}) {
     request.headers.has("Idempotency-Key")
       ? request.clone()
       : null;
+
+  // PAYROLL_ATOMIC_SETTLEMENT_ACTIVATION_V1
+  const atomicSettlementRoute = request.method === "POST" && ["payroll-historical-settlements", "payroll-historical-settlement:void"].includes(route.name);
+  const settlementFingerprintRequest = atomicSettlementRoute ? request.clone() : null;
 
   const rawContentRoute = route.name === "file:content";
   const policyCancellation =
@@ -5060,6 +5115,7 @@ export async function handleRequest(request, env, markReplay = () => {}) {
       "inventory:purchase-order-receive",
       "inventory:transfer",
       "payroll-historical-settlements",
+      "payroll-historical-settlement:void",
     ].includes(route.name) &&
     String(request.method || "").toUpperCase() === "POST"
   ) {
@@ -5086,10 +5142,25 @@ export async function handleRequest(request, env, markReplay = () => {}) {
     ) {
       throw new AppError(
         400,
-        route.name === "payroll-historical-settlements"
+        ["payroll-historical-settlements", "payroll-historical-settlement:void"].includes(route.name)
           ? "core_payroll:historical_settlement_operation_mismatch"
           : "inventory:operation_id_mismatch"
       );
+    }
+
+    // PAYROLL_SETTLEMENT_OPERATION_ID_VALIDATION_V2
+    if (["payroll-historical-settlements", "payroll-historical-settlement:void"].includes(route.name)) {
+      const identifiers = [body?.operationId, body?.operation_id]
+        .filter(value => value !== undefined && value !== null);
+      if ((rawHeaderOperationId && !headerOperationId) ||
+          identifiers.some(value => typeof value !== "string" || !normalizeOperationId(value))) {
+        throw new AppError(400, "core_api:invalid_idempotency_key");
+      }
+      const normalizedIdentifiers = identifiers.map(value => normalizeOperationId(value));
+      if (new Set(normalizedIdentifiers).size > 1 ||
+          (headerOperationId && normalizedIdentifiers.some(value => value !== headerOperationId))) {
+        throw new AppError(400, "core_payroll:historical_settlement_operation_mismatch");
+      }
     }
 
     if (headerOperationId) {
@@ -5100,6 +5171,20 @@ export async function handleRequest(request, env, markReplay = () => {}) {
 
       delete dispatchBody.operation_id;
     }
+  }
+
+  if (atomicSettlementRoute) {
+    requirePermission(ctx, "payroll.manage");
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new AppError(400, "core_api:invalid_idempotency_key");
+    const rawHeader = request.headers.get("Idempotency-Key");
+    const identifiers = [rawHeader, body.operationId, body.operation_id].filter(value => value != null);
+    if (!identifiers.length || identifiers.some(value => typeof value !== "string" || !normalizeOperationId(value))) throw new AppError(400, "core_api:invalid_idempotency_key");
+    const normalizedIds = identifiers.map(value => normalizeOperationId(value));
+    if (new Set(normalizedIds).size !== 1) throw new AppError(400, "core_payroll:historical_settlement_operation_mismatch");
+    const operationId = normalizedIds[0];
+    const settlementBody = {...dispatchBody, operationId};
+    delete settlementBody.operation_id;
+    return handleAuthorizedAtomicPayrollSettlement(settlementFingerprintRequest, env, ctx, route, settlementBody, operationId, markReplay);
   }
 
   const data = await dispatch(
@@ -5241,6 +5326,7 @@ export default {
       if (
         tenantId &&
         !lifecycleAction &&
+        !(method === "POST" && ["payroll-historical-settlements", "payroll-historical-settlement:void"].includes(route?.name)) &&
         (!route || !isPublicRoute(route, method)) &&
         !(method === "POST" && ["/api/core/payments", "/api/core/refunds"].includes(url.pathname)) &&
         !(method === "POST" &&

@@ -28,6 +28,7 @@ import {
 } from "../components/dashboard-v2";
 import { usePermissions } from "../security/PermissionContext";
 import { CoreHrService } from "../services/CoreHrService";
+import { knownPayrollErrorCode, payrollActionErrorMessage } from "../services/coreErrorMessages";
 import PayrollComplianceWorkspace from "./payroll/PayrollComplianceWorkspace";
 import {
   approvePayrollEntry,
@@ -149,20 +150,13 @@ type PayrollLateApprovalErrors = {
   complianceItems?: PayrollLateApprovalComplianceItem[];
 };
 
-function lateApprovalCoreErrorCode(error: unknown) {
-  return String(
-    (error as { code?: unknown })?.code ||
-      (error as { message?: unknown })?.message ||
-      error ||
-      ""
-  ).trim();
-}
+
 
 function lateApprovalComplianceItems(
   entry: PayrollEntryView,
   error: unknown
 ): PayrollLateApprovalComplianceItem[] {
-  const code = lateApprovalCoreErrorCode(error);
+  const code = knownPayrollErrorCode(error);
 
   const validClasses = new Set([
     "employer_loan",
@@ -656,256 +650,7 @@ function isPayrollOfficialExportEligible(entry: PayrollEntryView) {
   return !payrollOfficialExclusionReason(entry);
 }
 
-function payrollActionErrorMessage(error: unknown, fallback: string) {
-  const message = String((error as any)?.code || (error as any)?.message || error || "");
-  if (message === "payroll_setup_incomplete") {
-    return "لا يمكن اعتماد الراتب قبل إكمال بيانات الراتب.";
-  }
-  if (message === "payroll_not_approved") {
-    return "لا يمكن تسجيل الراتب كمدفوع قبل اعتماده.";
-  }
-  if (message === "core_payroll:setup_incomplete") {
-    return "لا يمكن اعتماد الراتب قبل إكمال بيانات الراتب.";
-  }
-  if (message === "core_payroll:not_approved") {
-    return "لا يمكن تسجيل الراتب كمدفوع قبل اعتماده.";
-  }
-  if (message === "payroll_attendance_unconfirmed" || message === "core_payroll:payroll_attendance_unconfirmed") {
-    return "لا يمكن اعتماد الراتب قبل تأكيد ربط الحضور بالموظفة.";
-  }
-  if (message === "payroll_attendance_incomplete" || message === "core_payroll:payroll_attendance_incomplete") {
-    return "لا يمكن اعتماد الراتب قبل مراجعة البصمات الناقصة.";
-  }
-  if (message === "payroll_attendance_exemption_reason_required" || message === "core_payroll:payroll_attendance_exemption_reason_required") {
-    return "سبب الإعفاء من البصمة مطلوب قبل اعتماد الراتب.";
-  }
-  if (message === "core_payroll:attendance_policy_mismatch") {
-    return "سياسة الحضور في مسودة الراتب لا تطابق سياسة الموظف الحالية. أعد حساب المسيرة.";
-  }
-  if (message === "payroll_gosi_unconfigured" || message === "core_payroll:gosi_classification_required" || message === "core_payroll:gosi_snapshot_required") {
-    return "إعداد التأمينات غير مكتمل لهذه الفترة. أكمل تصنيف GOSI وتاريخ السريان ثم أعد حساب المسيرة.";
-  }
-  if (message === "core_payroll:gosi_not_effective_for_payroll_period") {
-    return "تصنيف GOSI الحالي غير ساري على فترة هذا المسير. راجع تاريخ السريان قبل الاعتماد.";
-  }
-  if (message === "core_payroll:gosi_gcc_extension_policy_required") {
-    return "الموظفة مصنفة خليجية، وسياسة مد الحماية الخليجية غير مفعلة بعد. لا يمكن الاعتماد حتى استكمالها.";
-  }
-  if (message === "core_payroll:gosi_policy_mismatch") {
-    return "Snapshot التأمينات في المسودة لا يطابق تصنيف GOSI الحالي. أعد حساب المسيرة.";
-  }
-  if (message === "core_payroll:gosi_employee_deduction_mismatch" || message === "core_payroll:gosi_employer_contribution_mismatch") {
-    return "قيم GOSI في المسودة لا تطابق Snapshot التأمينات. أعد حساب المسيرة قبل الاعتماد.";
-  }
-  if (message === "core_payroll:obligation_snapshot_stale") {
-    return "جدول الخصومات والالتزامات تغير بعد حساب المسودة. أعد حساب المسيرة قبل الاعتماد.";
-  }
-  if (
-    message === "core_payroll:deduction_legal_class_required" ||
-    message === "core_payroll:obligation_deduction_class_required"
-  ) {
-    return "يوجد خصم غير مصنف نظاميًا. أكمل تصنيف الخصم قبل اعتماد المسيرة.";
-  }
-  if (
-    message === "core_payroll:deduction_evidence_reference_required" ||
-    message === "core_payroll:obligation_deduction_evidence_required"
-  ) {
-    return "يوجد خصم يحتاج مستندًا أو مرجع إثبات. أكمل بيانات الإثبات قبل اعتماد المسيرة.";
-  }
-  if (
-    message === "core_payroll:written_consent_reference_required"
-  ) {
-    return "يوجد خصم يتطلب موافقة خطية. سجّل مرجع الموافقة قبل اعتماد المسيرة.";
-  }
-  if (
-    message === "core_payroll:reconciled_overtime_snapshot_stale" ||
-    message === "core_payroll:reconciled_overtime_hours_mismatch" ||
-    message === "core_payroll:reconciled_overtime_value_formula_mismatch"
-  ) {
-    return "بيانات العمل الإضافي تغيرت أو لا تطابق المصدر المعتمد. أعد حساب المسيرة ثم حاول مرة أخرى.";
-  }
-  if (message === "core_payroll:employer_loan_deduction_cap_exceeded") {
-    return "تعذر الاعتماد: قسط أو استقطاع سلفة جهة العمل يتجاوز الحد النظامي البالغ 10% من أجر الاستحقاق لهذه المسيرة. راجع أقساط السلفة أو أجّل القسط ثم أعد الاعتماد.";
-  }
-  if (message === "core_payroll:aggregate_deduction_cap_exceeded") {
-    return "تعذر الاعتماد: إجمالي الخصومات المحمية يتجاوز الحد النظامي الإجمالي المسموح لهذه المسيرة. راجع تفاصيل الخصومات قبل الاعتماد.";
-  }
-  if (message === "core_payroll:judicial_deduction_cap_exceeded") {
-    return "تعذر الاعتماد: يوجد استقطاع قضائي يتجاوز الحد المسموح حسب أمر التنفيذ المسجل. راجع مبلغ الاستقطاع ومرجع الأمر القضائي.";
-  }
-  if (
-    message ===
-    "core_payroll:partial_deduction_deferral_target_must_be_future"
-  ) {
-    return "شهر التحصيل يجب أن يكون بعد شهر المسيرة الحالية.";
-  }
-  if (
-    message ===
-      "core_payroll:invalid_partial_deduction_deferral_amount" ||
-    message ===
-      "core_payroll:partial_deduction_deferral_amount_invalid"
-  ) {
-    return "مبلغ التأجيل يجب أن يكون أكبر من صفر.";
-  }
-  if (
-    message ===
-    "core_payroll:partial_deduction_deferral_reason_required"
-  ) {
-    return "سبب تأجيل الخصم مطلوب.";
-  }
-  if (
-    message ===
-    "core_payroll:partial_deduction_deferral_source_payroll_locked"
-  ) {
-    return "لا يمكن تأجيل خصم من مسيرة معتمدة أو مدفوعة.";
-  }
-  if (
-    message ===
-    "core_payroll:partial_deduction_deferral_target_payroll_locked"
-  ) {
-    return "شهر التحصيل المختار يحتوي على مسيرة مقفلة. اختر شهرًا آخر.";
-  }
-  if (
-    message ===
-    "core_payroll:partial_deduction_deferral_period_locked"
-  ) {
-    return "فترة المصدر أو شهر التحصيل مقفلة ولا تقبل التأجيل.";
-  }
-  if (
-    message ===
-    "core_payroll:partial_deduction_deferral_exceeds_available_deductions"
-  ) {
-    return "المبلغ المطلوب أكبر من الخصومات المتاحة للتأجيل. التأمينات والاستقطاعات النظامية لا تدخل ضمن المبلغ القابل للتأجيل.";
-  }
-  if (
-    message ===
-    "core_payroll:partial_deduction_deferral_idempotency_conflict"
-  ) {
-    return "تغيرت بيانات طلب التأجيل أثناء الحفظ. أغلق النافذة وافتحها من جديد.";
-  }
 
-  if (message === "core_payroll:attendance_deferral_snapshot_stale") {
-    return "تغيّر خصم الحضور بعد إنشاء التأجيل السابق. ألغِ التأجيل القديم ثم أعد إنشاءه بالمبلغ الحالي.";
-  }
-  if (message === "core_payroll:attendance_deferral_target_must_be_future") {
-    return "شهر التحصيل يجب أن يكون بعد شهر الخصم الأصلي.";
-  }
-  if (message === "core_payroll:attendance_deferral_source_payroll_locked") {
-    return "لا يمكن تأجيل خصم حضور من مسير معتمد أو مدفوع.";
-  }
-  if (message === "core_payroll:attendance_deferral_target_payroll_locked") {
-    return "شهر التحصيل المختار مقفل بمسير معتمد أو مدفوع. اختر شهرًا آخر.";
-  }
-  if (message === "core_payroll:attendance_deferral_period_locked") {
-    return "فترة المصدر أو شهر التحصيل مقفلة ولا تقبل التأجيل.";
-  }
-  if (message === "core_payroll:attendance_deduction_not_present") {
-    return "لا يوجد خصم حضور حالي قابل للتأجيل لهذه الموظفة.";
-  }
-  if (message === "core_payroll:deduction_reason_required") {
-    return "سبب التأجيل مطلوب.";
-  }
-  if (message === "core_payroll:advance_deduction_mismatch") {
-    return "أقساط السلف المجدولة لا تطابق خصم المسيرة الحالي. أعد الحساب قبل تسجيل الدفع.";
-  }
-  if (message === "core_payroll:employee_not_active") {
-    return "لا يمكن اعتماد مسير لموظفة غير نشطة حاليًا.";
-  }
-  if (message === "core_payroll:employee_not_payroll_eligible") {
-    return "الموظفة غير مؤهلة لمسير راتب حالي لأنها لا تملك راتبًا أساسيًا موجبًا.";
-  }
-  if (message === "payroll_late_approval_entry_must_be_saved") {
-    return "احفظ مسودة راتب الموظفة أولًا قبل تسجيل اعتماد متأخر.";
-  }
-  if (message === "core_payroll:already_approved") {
-    return "هذه المسيرة معتمدة بالفعل ولا تحتاج تسجيل اعتماد متأخر.";
-  }
-  if (message === "core_payroll:late_approval_date_outside_period") {
-    return "تاريخ الاعتماد الفعلي يجب أن يكون داخل شهر المسيرة نفسها.";
-  }
-  if (message === "core_payroll:late_approval_date_must_be_past") {
-    return "الاعتماد المتأخر يقبل تاريخًا سابقًا فقط. لاعتماد اليوم استخدم زر اعتماد العادي.";
-  }
-  if (message === "core_payroll:late_approval_amount_invalid") {
-    return "المبلغ المعتمد فعليًا غير صالح.";
-  }
-  if (message === "core_payroll:late_approval_reason_required") {
-    return "سبب التسجيل المتأخر مطلوب.";
-  }
-  if (message === "core_payroll:late_approval_invalid_status") {
-    return "حالة هذه المسيرة لا تسمح بتسجيل اعتماد متأخر.";
-  }
-  if (message === "core_payroll:late_approval_concurrent_mutation") {
-    return "تغيّرت حالة المسيرة أثناء تسجيل الاعتماد المتأخر. حدّث الصفحة وتحقق من الاعتماد المسجل قبل المحاولة مرة أخرى.";
-  }
-  if (
-    message === "payroll_payment_reversal_reason_required" ||
-    message === "core_payroll:payment_reversal_reason_required"
-  ) {
-    return "سبب إلغاء تسجيل الدفع مطلوب.";
-  }
-  if (message === "payroll_not_paid" || message === "core_payroll:not_paid") {
-    return "لا يمكن إلغاء تسجيل الدفع لأن الراتب غير مسجل كمدفوع.";
-  }
-  if (message === "payroll_payment_reversal_entry_must_be_saved") {
-    return "لا يمكن إلغاء تسجيل الدفع لسجل غير محفوظ.";
-  }
-  if (message === "core_payroll:payment_concurrent_mutation") {
-    return "تغيّرت حالة الراتب أثناء تسجيل الدفع. حدّث الصفحة وتحقق من حالة المسيرة.";
-  }
-  if (message === "core_payroll:payment_advance_settlement_incomplete") {
-    return "لم تكتمل تسوية أقساط السلفة مع تسجيل الدفع. لم يتم اعتماد الحالة كعملية مكتملة.";
-  }
-  if (message === "core_payroll:payment_reversal_concurrent_mutation") {
-    return "تغيّرت حالة الراتب أثناء إلغاء الدفع. حدّث الصفحة وتحقق من حالة المسيرة.";
-  }
-  if (message === "core_payroll:payment_reversal_advance_incomplete") {
-    return "لم تكتمل إعادة أقساط السلفة بعد إلغاء الدفع.";
-  }
-  if (message === "core_payroll:payment_reversal_obligation_incomplete") {
-    return "لم تكتمل إعادة التزامات الراتب بعد إلغاء الدفع.";
-  }
-  if (message === "core_payroll:approval_concurrent_mutation") {
-    return "تغيّرت حالة المسيرة أثناء الاعتماد. حدّث الصفحة وتحقق من الحالة الحالية.";
-  }
-  if (message === "core_payroll:payment_reversal_obligation_cancelled") {
-    return "لا يمكن عكس الدفع لأن أحد التزامات الراتب المرتبطة أُلغي بعد الدفع.";
-  }
-  if (message === "payroll_paid_reopen_not_allowed" || message === "core_payroll:paid_reopen_not_allowed") {
-    return "لا يمكن إعادة فتح راتب مدفوع. يحتاج ذلك مسار إلغاء دفع منفصل.";
-  }
-  if (message === "payroll_reopen_reason_required") {
-    return "سبب إعادة فتح الراتب مطلوب.";
-  }
-  if (message === "core_payroll:reopen_has_applied_downstream_carryover") {
-    return "لا يمكن إعادة فتح هذه المسيرة لأن فرقًا منها تم تطبيقه بالفعل في مسيرة لاحقة. يجب معالجة المسيرة اللاحقة أولًا.";
-  }
-  if (message === "core_payroll:reopen_has_recorded_historical_settlement") {
-    return "لا يمكن إعادة فتح هذه المسيرة لأن عليها تسوية تاريخية مدفوعة/محصلة. ألغِ التسوية المسجلة أولًا ثم أعد المحاولة.";
-  }
-  if (message === "core_payroll:reopen_concurrent_mutation") {
-    return "تغيّرت حالة المسيرة أثناء إعادة الفتح. حدّث الصفحة وحاول مرة أخرى.";
-  }
-  if (message === "core_payroll:no_historical_settlement_outstanding") {
-    return "لا يوجد فرق مالي متبقٍ على هذه الفترة المقفلة.";
-  }
-  if (message === "core_payroll:historical_settlement_exceeds_outstanding") {
-    return "مبلغ التسوية أكبر من الفرق المالي المتبقي.";
-  }
-  if (message === "core_payroll:historical_settlement_direction_mismatch") {
-    return "اتجاه التسوية لا يطابق الفرق المالي الحالي.";
-  }
-  if (message === "core_payroll:historical_settlement_reason_required") {
-    return "سبب التسوية اللاحقة مطلوب.";
-  }
-  if (message === "core_payroll:historical_settlement_void_reason_required") {
-    return "سبب إلغاء التسوية مطلوب.";
-  }
-  if (message === "core_payroll:historical_settlement_date_future") {
-    return "تاريخ التسوية لا يمكن أن يكون في المستقبل.";
-  }
-  return String((error as any)?.message || fallback);
-}
 
 function DashboardPayrollContent() {
   const { pushToast } = useDashboardToastV2();
@@ -1117,7 +862,7 @@ function DashboardPayrollContent() {
       );
     } catch (loadError: any) {
       if (!requestIsCurrent()) return;
-      setError(String(loadError?.message || "تعذر تحميل إدارة الرواتب."));
+      setError(payrollActionErrorMessage(loadError, "تعذر تحميل إدارة الرواتب."));
     } finally {
       if (requestIsCurrent()) setLoading(false);
     }
@@ -1169,10 +914,7 @@ function DashboardPayrollContent() {
       .catch((settlementError: any) => {
         if (cancelled) return;
         setError(
-          String(
-            settlementError?.message ||
-              "تعذر تحميل تسويات الفترة المقفلة."
-          )
+          payrollActionErrorMessage(settlementError, "تعذر تحميل تسويات الفترة المقفلة.")
         );
       });
 
@@ -1460,7 +1202,7 @@ function DashboardPayrollContent() {
           (carryoverCount ? ` تمت مزامنة ${carryoverCount} تسوية من الفترة السابقة.` : "")
       );
     } catch (actionError: any) {
-      setError(String(actionError?.message || "تعذر توليد مسيرة الرواتب."));
+      setError(payrollActionErrorMessage(actionError, "تعذر توليد مسيرة الرواتب."));
     } finally {
       setBusy("");
     }
@@ -1757,7 +1499,7 @@ function DashboardPayrollContent() {
       setSelectedEntry((current) => (current?.employeeId === next.employeeId ? next : current));
       setMessage("تمت إعادة حساب السجل.");
     } catch (actionError: any) {
-      setError(String(actionError?.message || "تعذرت إعادة حساب السجل."));
+      setError(payrollActionErrorMessage(actionError, "تعذرت إعادة حساب السجل."));
     } finally {
       setBusy("");
     }
@@ -1803,11 +1545,7 @@ function DashboardPayrollContent() {
       setMessage("تمت إضافة البند اليدوي.");
     } catch (actionError: any) {
       setError(
-        actionError?.message === "manual_payroll_item_reason_required"
-          ? "سبب الإضافة أو الخصم مطلوب."
-          : actionError?.message === "manual_payroll_item_amount_required"
-            ? "المبلغ مطلوب ويجب أن يكون أكبر من صفر."
-            : String(actionError?.message || "تعذر حفظ البند اليدوي.")
+        payrollActionErrorMessage(actionError, "تعذر حفظ البند اليدوي.")
       );
     } finally {
       setBusy("");
