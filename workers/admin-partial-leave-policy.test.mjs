@@ -46,15 +46,15 @@ class LeaveFakeD1 {
           },
           async run() {
             if (normalized.startsWith("INSERT INTO employee_leaves")) {
-              const keys = [
-                "id", "salon_id", "employee_id", "employee_uid", "employee_name", "employee_email",
-                "status", "leave_type", "start_date", "end_date", "days_count", "duration_kind",
-                "partial_start_time", "partial_end_time", "request_id",
-                "deduct_from_balance", "affects_payroll", "balance_adjustment_id",
-                "employee_note", "hr_note",
-                "decided_at", "decided_by_uid", "decided_by_email", "decided_by_name",
-                "created_at", "updated_at",
-              ];
+              const insert = normalized.match(/^INSERT INTO employee_leaves\s*\(([^)]+)\)\s*VALUES\s*\(([^)]+)\)/i);
+              assert.ok(insert, "Expected explicit employee leave INSERT columns");
+              const keys = insert[1].split(",").map((key) => key.trim());
+              const placeholders = insert[2].split(",").map((value) => value.trim());
+              assert.ok(placeholders.every((value) => value === "?"));
+              assert.equal(keys.length, params.length);
+              assert.equal(placeholders.length, params.length);
+              assert.equal(new Set(keys).size, keys.length);
+
               db.leaves.set(
                 params[0],
                 Object.fromEntries(keys.map((key, index) => [key, params[index]]))
