@@ -405,7 +405,7 @@ test("D4-C2-B2 strict payroll constraint boundaries", async (t) => {
   const { classifyPayrollConstraintError: classify, normalizeError } = await import("./core/errors.js");
   t.mock.method(console, "error", () => {});
   const known = "payroll_approval_snapshot_immutable";
-  for (const raw of [known, `D1_ERROR: ${known}: SQLITE_CONSTRAINT`, `SQLITE_CONSTRAINT_TRIGGER: ${known}`, `D1_ERROR: ${known}: SQLITE_CONSTRAINT_TRIGGER`]) {
+  for (const raw of [known, `D1_ERROR: ${known}: SQLITE_CONSTRAINT`, `SQLITE_CONSTRAINT_TRIGGER: ${known}`, `D1_ERROR: ${known}: SQLITE_CONSTRAINT_TRIGGER`, `D1_ERROR: ${known}: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_TRIGGER)`, `D1_ERROR: ${known}: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)`]) {
     assert.equal(classify(new Error(raw)), "core_payroll:approval_snapshot_immutable");
     assert.equal(normalizeError(new Error(raw)).status, 409);
   }

@@ -84,6 +84,8 @@ export const CORE_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.free
   "core_api:idempotency_in_progress": "العملية نفسها ما زالت قيد التنفيذ. انتظر لحظة ثم حدّث البيانات قبل إعادة المحاولة.",
   "core_api:invalid_idempotency_key": "معرّف العملية غير صالح. أعد المحاولة.",
   "core_api:invalid_response": "تعذر التحقق من استجابة الخدمة الأساسية. حاولي مرة أخرى.",
+  "core_payroll:settlement_operation_evidence_mismatch": "تعذر تنفيذ التسوية لعدم تطابق أدلة العملية المالية.",
+  "core_payroll:settlement_operation_immutable": "لا يمكن تعديل سجل عملية التسوية المالية المحمي.",
   "core_auth:tenant_mismatch": "الطلب يحاول الوصول إلى مساحة مؤسسة مختلفة. تم رفض العملية.",
   "core_auth:tenant_context_required": "الطلب يحاول الوصول إلى مساحة مؤسسة مختلفة. تم رفض العملية.",
   "core_hr:employee_changed": "تغيرت بيانات الموظفة من جهاز أو جلسة أخرى. تم إيقاف الحفظ لمنع الكتابة فوق التعديل الأحدث. أعد تحميل البيانات ثم راجع تعديلك.",

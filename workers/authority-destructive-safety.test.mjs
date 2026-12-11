@@ -117,6 +117,8 @@ test("Employee Workspace keeps termination separate from ordinary save", () => {
 
 test("client exposes explicit tenant-boundary errors instead of generic validation", () => {
   const client = read("src/services/coreApiClient.ts");
-  assert.match(client, /core_auth:tenant_mismatch/);
-  assert.match(client, /core_auth:tenant_context_required/);
+  const messages = read("src/services/coreErrorMessages.ts");
+  assert.match(client, /localizedCoreApiMessage/);
+  assert.match(messages, /core_auth:tenant_mismatch/);
+  assert.match(messages, /core_auth:tenant_context_required/);
 });

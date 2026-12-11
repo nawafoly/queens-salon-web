@@ -30,6 +30,8 @@ const PAYROLL_CONSTRAINT_CODES = new Set([
   "payroll_judicial_deduction_cap_exceeded",
   "payroll_employer_loan_deduction_cap_exceeded",
   "payroll_aggregate_deduction_cap_exceeded",
+  "payroll_settlement_operation_evidence_mismatch",
+  "payroll_settlement_operation_immutable",
   "payroll_approval_snapshot_immutable",
   "payroll_approval_snapshot_duplicate",
   "payroll_carryover_authority_mismatch",
@@ -46,7 +48,7 @@ export function classifyPayrollConstraintError(error) {
   const payload = message.trim()
     .replace(/^D1_ERROR:\s*/, "")
     .replace(/^SQLITE_CONSTRAINT(?:_CHECK|_TRIGGER)?:\s*/, "")
-    .replace(/:\s*SQLITE_CONSTRAINT(?:_CHECK|_TRIGGER)?$/, "");
+    .replace(/:\s*SQLITE_CONSTRAINT(?:_CHECK|_TRIGGER)?(?: \(extended: SQLITE_CONSTRAINT_(?:CHECK|TRIGGER)\))?$/, "");
   if (/^CHECK constraint failed:\s*(?:transition_matches\s*=\s*1|payroll_approval_transaction_guards\.transition_matches)$/.test(payload)) {
     return "core_payroll:transaction_guard_conflict";
   }

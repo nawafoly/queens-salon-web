@@ -8,6 +8,12 @@ import { proposePaymentCorrection } from './core/repositories/payment-correction
 import { createRefund } from './core/repositories/refunds.js';
 import { applyPaymentMethodCorrection } from './core/repositories/payment-correction-apply.js';
 
+async function riyadhAccountingDate(db, timestamp) {
+  const row = await db.prepare("SELECT date(?, '+3 hours') AS audit_date").bind(timestamp).first();
+  assert.match(row.audit_date, /^\d{4}-\d{2}-\d{2}$/);
+  return row.audit_date;
+}
+
 async function fixture(t) {
   const mf = new Miniflare({
     workers: [{
@@ -284,7 +290,7 @@ test('closed accounting day blocks APPLY', async t => {
       cash_diff_halalas,closed_at,created_at)
      VALUES ('closed-a','main',?,7000,0,7000,0,0,0,?,?)`
   ).bind(
-    String(row.occurred_at).slice(0, 10),
+    await riyadhAccountingDate(db, row.occurred_at),
     when,
     when
   ).run();
@@ -458,7 +464,7 @@ test('correction day totals preserve net revenue', async t => {
     "SELECT occurred_at FROM income_entries WHERE payment_id='payment-a'"
   ).first();
 
-  const date = income.occurred_at.slice(0, 10);
+  const date = await riyadhAccountingDate(db, income.occurred_at);
 
   const before = await getAppliedCorrectionDayTotals(db, 'main', date);
 
@@ -555,7 +561,7 @@ test('day audit includes applied method corrections without increasing revenue',
     "SELECT occurred_at FROM income_entries WHERE payment_id='payment-a'"
   ).first();
 
-  const date = income.occurred_at.slice(0, 10);
+  const date = await riyadhAccountingDate(db, income.occurred_at);
 
   const before = await computeDayAuditSnapshot(db, 'main', date);
 
@@ -666,7 +672,7 @@ test('day close rejects a correction committed after snapshot', async t => {
     "SELECT occurred_at FROM income_entries WHERE payment_id='payment-a'"
   ).first();
 
-  const date = income.occurred_at.slice(0, 10);
+  const date = await riyadhAccountingDate(db, income.occurred_at);
   let injected = false;
 
   const racingDb = {
@@ -749,7 +755,7 @@ test('day closing committed first prevents later APPLY', async t => {
     "SELECT occurred_at FROM income_entries WHERE payment_id='payment-a'"
   ).first();
 
-  const date = income.occurred_at.slice(0, 10);
+  const date = await riyadhAccountingDate(db, income.occurred_at);
 
   const closing = await closeDayAudit(
     db,
@@ -792,7 +798,7 @@ test('day audit scans more than 500 income rows without truncation', async t => 
     "SELECT occurred_at FROM income_entries WHERE payment_id='payment-a'"
   ).first();
 
-  const date = income.occurred_at.slice(0, 10);
+  const date = await riyadhAccountingDate(db, income.occurred_at);
 
   // Seed 510 additional invoice-source income rows.
   // One original payment + 510 additional entries = 511 rows.
