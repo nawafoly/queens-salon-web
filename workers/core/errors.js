@@ -30,6 +30,8 @@ const PAYROLL_CONSTRAINT_CODES = new Set([
   "payroll_judicial_deduction_cap_exceeded",
   "payroll_employer_loan_deduction_cap_exceeded",
   "payroll_aggregate_deduction_cap_exceeded",
+  "payroll_settlement_operation_evidence_mismatch",
+  "payroll_settlement_operation_immutable",
   "payroll_approval_snapshot_immutable",
   "payroll_approval_snapshot_duplicate",
   "payroll_carryover_authority_mismatch",
