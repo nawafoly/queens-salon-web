@@ -48,7 +48,7 @@ export function classifyPayrollConstraintError(error) {
   const payload = message.trim()
     .replace(/^D1_ERROR:\s*/, "")
     .replace(/^SQLITE_CONSTRAINT(?:_CHECK|_TRIGGER)?:\s*/, "")
-    .replace(/:\s*SQLITE_CONSTRAINT(?:_CHECK|_TRIGGER)?$/, "");
+    .replace(/:\s*SQLITE_CONSTRAINT(?:_CHECK|_TRIGGER)?(?: \(extended: SQLITE_CONSTRAINT_(?:CHECK|TRIGGER)\))?$/, "");
   if (/^CHECK constraint failed:\s*(?:transition_matches\s*=\s*1|payroll_approval_transaction_guards\.transition_matches)$/.test(payload)) {
     return "core_payroll:transaction_guard_conflict";
   }
