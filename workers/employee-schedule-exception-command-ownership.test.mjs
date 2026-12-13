@@ -127,7 +127,7 @@ test("a real concurrent employee master edit still returns 409", async () => {
 test("Dashboard routes independent schedule commands around employee master ownership", () => {
   const source = read("src/pages/DashboardEmployees.tsx");
   const masterGuard = source.indexOf("if (employeeSavePlan.writeEmployeeMaster)");
-  const masterWrite = source.indexOf("await CoreHrService.saveEmployee({", masterGuard);
+  const masterWrite = source.indexOf("await saveEmployeeWithOnboarding({", masterGuard);
   const exceptionGuard = source.indexOf("if (employeeSavePlan.syncWorkingHourExceptions)");
   const exceptionWrite = source.indexOf(".syncWorkingHourScheduleExceptions({", exceptionGuard);
 

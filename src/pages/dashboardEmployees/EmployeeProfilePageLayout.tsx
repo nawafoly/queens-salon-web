@@ -57,7 +57,8 @@ export default function EmployeeProfilePageLayout(props: EmployeeEditorModalProp
           </div>
         </div>
 
-        <div className="dsv2-ew-savebar__actions">
+        {props.actionError ? <div role="alert" style={{ color: "#b91c1c", fontWeight: 600 }}>{props.actionError}</div> : null}
+<div className="dsv2-ew-savebar__actions">
           <button
             className="dsv2-btn dsv2-btn--secondary"
             type="button"

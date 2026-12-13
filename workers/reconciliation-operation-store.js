@@ -12,11 +12,16 @@ export async function processReconciliationOperation(db, id, reconcile, table = 
   if (!op || op.status !== 'pending') return op;
   const now = new Date().toISOString();
   const token = crypto.randomUUID();
+  // A login can be linked between the original write and financial recovery.
+  // Keep the HR table's existing contract independent of Attendance D1.
+  const sameEmployee = table === "attendance_operations"
+    ? "other.salon_id=attendance_operations.salon_id AND other.employee_id=attendance_operations.employee_id"
+    : "other.employee_uid=hr_payroll_operations.employee_uid";
   const claimed = await db.prepare(`UPDATE ${table}
     SET lease_token=?,lease_until=?,attempts=attempts+1,updated_at=?
     WHERE id=? AND status='pending' AND next_attempt_at<=?
       AND (lease_until IS NULL OR lease_until<=?)
-      AND NOT EXISTS (SELECT 1 FROM ${table} other WHERE other.employee_uid=${table}.employee_uid
+      AND NOT EXISTS (SELECT 1 FROM ${table} other WHERE ${sameEmployee}
         AND other.id<>${table}.id AND other.lease_until>?)`)
     .bind(token,new Date(Date.now()+300000).toISOString(),now,id,now,now,now).run();
   if (!claimed.meta?.changes) return readReconciliationOperation(db,id,table);

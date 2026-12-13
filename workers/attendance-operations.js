@@ -4,11 +4,13 @@ export {processReconciliationOperation as processAttendanceOperation,
 // Durable recovery on Attendance D1. No transaction spans Attendance and Core.
 // Replays only invoke Core's canonical residual reconciliation, never a delta
 // supplied by the client. A lost acknowledgement therefore cannot add money twice.
+// Core-only records use their document key in the required legacy key column.
+export const attendanceOwnerSql = "(employee_uid IN (?, ?) AND employee_doc_id = ?)";
 const snapshotSql = `SELECT json_group_array(json_object(
   'id',id,'employee_uid',employee_uid,'employee_doc_id',employee_doc_id,
   'type',type,'server_time',server_time,'work_date',work_date,'result',result,
   'source',source,'updated_at',updated_at)) AS records
-  FROM (SELECT * FROM attendance_records WHERE employee_uid = ?
+  FROM (SELECT * FROM attendance_records WHERE ${attendanceOwnerSql}
     AND COALESCE(work_date,date(server_time,'+3 hours')) = ? ORDER BY id)`;
 
 function stable(value) {
@@ -29,7 +31,7 @@ export async function readAttendanceOperation(db, id) {
 }
 
 export async function prepareAttendanceOperation(db, data) {
-  const before = await db.prepare(snapshotSql).bind(data.employeeUid, data.date).first();
+  const before = await db.prepare(snapshotSql).bind(data.employeeUid, data.employeeId, data.employeeId, data.date).first();
   return { ...data, before: before.records, createdAt: new Date().toISOString() };
 }
 
@@ -49,16 +51,22 @@ export async function commitAttendanceOperation(
   const insert = db.prepare(`INSERT INTO attendance_operations
     (id,salon_id,employee_uid,employee_id,work_date,request_hash,actor_json,
      required_permissions,reason,before_records,response_json,next_attempt_at,created_at,updated_at,snapshot_matches)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT CASE WHEN records = ? THEN 1 ELSE 0 END FROM (${snapshotSql})))`)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT CASE WHEN records = ? AND NOT EXISTS (
+      SELECT 1 FROM attendance_records
+      WHERE employee_doc_id = ? AND employee_uid NOT IN (?, ?)
+        AND COALESCE(work_date,date(server_time,'+3 hours')) = ?
+    ) THEN 1 ELSE 0 END FROM (${snapshotSql})))`)
     .bind(op.id,op.salonId,op.employeeUid,op.employeeId,op.date,op.requestHash,
       JSON.stringify(op.actor),JSON.stringify(op.permissions),op.reason || null,op.before,
-      JSON.stringify(response),op.createdAt,op.createdAt,op.createdAt,op.before,op.employeeUid,op.date);
+      JSON.stringify(response),op.createdAt,op.createdAt,op.createdAt,op.before,
+      op.employeeId,op.employeeUid,op.employeeId,op.date,
+      op.employeeUid,op.employeeId,op.employeeId,op.date);
   const after = db.prepare(`UPDATE attendance_operations SET after_records = (${snapshotSql}) WHERE id = ?`)
-    .bind(op.employeeUid,op.date,op.id);
+    .bind(op.employeeUid,op.employeeId,op.employeeId,op.date,op.id);
   // The CHECK rejects stale reads; the partial unique index serializes pending
   // admin corrections for an employee, including corrections in another month.
-  const invalidate = db.prepare('DELETE FROM attendance_monthly_summaries WHERE employee_uid=? AND year_month=?')
-    .bind(op.employeeUid,op.date.slice(0,7));
+  const invalidate = db.prepare(`DELETE FROM attendance_monthly_summaries WHERE ${attendanceOwnerSql} AND year_month=?`)
+    .bind(op.employeeUid,op.employeeId,op.employeeId,op.date.slice(0,7));
   const batch = [insert];
 
   if (requireSingleMutation) {

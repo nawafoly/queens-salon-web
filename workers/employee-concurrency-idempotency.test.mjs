@@ -27,7 +27,8 @@ test("Dashboard employee save sends and rebases the canonical employee revision"
 
   assert.match(source, /coreEmployeeUpdatedAtBaselineRef/);
   assert.match(source, /EMPLOYEE_CANONICAL_REVISION_BASELINE_V1/);
-  assert.match(source, /enforceConcurrency:\s*Boolean\(editId\)/);
+  assert.match(source, /await saveEmployeeWithOnboarding\(\{\s*id: targetEmployeeId,\s*enforceConcurrency: true,\s*expectedUpdatedAt:/);
+  assert.match(source, /const expectedUpdatedAt = editId \|\| coreScheduleLoadedEmployeeId === targetEmployeeId/);
   assert.match(
     source,
     /expectedUpdatedAt:[\s\S]*coreEmployeeUpdatedAtBaselineRef\.current/

@@ -38,6 +38,8 @@ import type {
   CoreShiftTemplate,
 } from "../../types/hrCoreApi";
 
+export const SHIFT_TEMPLATES_CHANGED_EVENT = "malikat:shift-templates-changed";
+
 const SHIFT_CONTROL_HELP_TOPICS = {
   overview: {
     title: "قوالب الشفتات والاستثناءات",
@@ -203,6 +205,7 @@ const SHIFT_CONTROL_HELP_TOPICS = {
 type ShiftControlSectionProps = {
   isVisible: boolean;
   employeeId: string;
+  templatesOnly?: boolean;
   employeeUid?: string;
   employeeIds?: string[];
   employeeName?: string;
@@ -332,7 +335,7 @@ function readNumber(value: unknown) {
 }
 
 function validTime(value: string) {
-  const match = /^(\\d{2}):(\\d{2})$/.exec(cleanText(value));
+  const match = /^(\d{2}):(\d{2})$/.exec(cleanText(value));
   if (!match) return false;
   const hour = Number(match[1]);
   const minute = Number(match[2]);
@@ -517,6 +520,7 @@ function emptyExceptionForm(): ExceptionForm {
 export default function ShiftControlSection({
   isVisible,
   employeeId,
+  templatesOnly = false,
   employeeUid = "",
   employeeIds = [],
   employeeName,
@@ -616,7 +620,7 @@ export default function ShiftControlSection({
   const load = useCallback(async () => {
     const requestId = ++loadRequestRef.current;
     if (!isVisible) return;
-    if (!shiftEmployeeIds.length) {
+    if (!templatesOnly && !shiftEmployeeIds.length) {
       setTemplates([]);
       setAssignments([]);
       setExceptions([]);
@@ -649,8 +653,8 @@ export default function ShiftControlSection({
 
       const [templateRows, assignmentGroups, exceptionGroups] = await Promise.all([
         CoreHrService.listShiftTemplates({ active: "all" }),
-        loadAcrossEmployeeIds((id) => CoreHrService.listShiftAssignments({ employeeId: id })),
-        loadAcrossEmployeeIds((id) => CoreHrService.listScheduleExceptions({ employeeId: id })),
+        templatesOnly ? Promise.resolve([] as CoreShiftAssignment[][]) : loadAcrossEmployeeIds((id) => CoreHrService.listShiftAssignments({ employeeId: id })),
+        templatesOnly ? Promise.resolve([] as CoreScheduleException[][]) : loadAcrossEmployeeIds((id) => CoreHrService.listScheduleExceptions({ employeeId: id })),
       ]);
 
       const mergeById = <T extends { id: string }>(groups: T[][]) => Array.from(
@@ -672,11 +676,11 @@ export default function ShiftControlSection({
     } finally {
       if (requestId === loadRequestRef.current) setLoading(false);
     }
-  }, [isVisible, shiftEmployeeIds]);
+  }, [isVisible, shiftEmployeeIds, templatesOnly]);
 
   const loadResolvedShift = useCallback(async () => {
     const requestId = ++resolvedRequestRef.current;
-    if (!isVisible || !shiftEmployeeIds.length) {
+    if (!isVisible || templatesOnly || !shiftEmployeeIds.length) {
       setResolvedShift(null);
       return;
     }
@@ -694,7 +698,7 @@ export default function ShiftControlSection({
       setResolvedShift(null);
       setError("تعذر تحميل الشفت المطبق من Core.");
     }
-  }, [isVisible, resolvedDate, shiftEmployeeIds]);
+  }, [isVisible, resolvedDate, shiftEmployeeIds, templatesOnly]);
 
   const refreshAll = useCallback(async () => {
     await load();
@@ -843,7 +847,7 @@ export default function ShiftControlSection({
   };
 
   const saveTemplate = async () => {
-    if (!canManage) return;
+    if (!canManage || saving || loading) return;
     if (!templateForm.name.trim()) {
       setError("اسم الشفت مطلوب.");
       return;
@@ -902,12 +906,13 @@ export default function ShiftControlSection({
         attendanceLockAfterMinutes,
         overtimeAfterMinutes,
         active: templateForm.active,
-        reason: "تحديث قالب شفت من مساحة الموظفة V2",
+        reason: "تحديث قالب شفت V2",
       });
       setTemplateForm(emptyTemplateForm());
       setPreview(null);
       setPreviewKind(null);
       setMessage("تم حفظ قالب الشفت.");
+      window.dispatchEvent(new Event(SHIFT_TEMPLATES_CHANGED_EVENT));
       await refreshAll();
     } catch (err) {
       console.warn("save shift template failed", err);
@@ -1281,10 +1286,10 @@ export default function ShiftControlSection({
   };
 
   return (
-    <div className="dsv2-ew-tab-panel dsv2-ew-live-shifts">
+    <div className={`dsv2-ew-tab-panel dsv2-ew-live-shifts${templatesOnly ? " dsv2-shift-templates-only" : ""}`}>
       <WorkspaceTabHeaderV2
-        title={t("قوالب الشفتات والاستثناءات")}
-        description={t("أنشئ القوالب وسياسات الحضور هنا، ثم وزّعها على أيام الأسبوع من جدول الدوام الموجود في نفس الصفحة.")}
+        title={templatesOnly ? t("قوالب الشفتات") : t("قوالب الشفتات والاستثناءات")}
+        description={templatesOnly ? tr("إدارة قوالب المنشأة دون الحاجة إلى موظفة موجودة.", "Manage salon shift templates without an existing employee.") : t("أنشئ القوالب وسياسات الحضور هنا، ثم وزّعها على أيام الأسبوع من جدول الدوام الموجود في نفس الصفحة.")}
         badge={
           <div className="dsv2-cluster">
             <WorkspaceStatusBadgeV2 tone={canManage ? "success" : "gold"}>{canManage ? tr("قابل للتعديل", "Editable") : t("عرض فقط")}</WorkspaceStatusBadgeV2>
@@ -1296,6 +1301,10 @@ export default function ShiftControlSection({
       {error ? <WorkspaceNoticeV2 title={t("تعذر تنفيذ العملية")} description={t(error)} tone="danger" /> : null}
       {message ? <WorkspaceNoticeV2 title={t("تم التحديث")} description={t(message)} tone="success" /> : null}
 
+      {templatesOnly ? (
+        <button type="button" className="dsv2-btn dsv2-btn--secondary" onClick={() => void refreshAll()} disabled={loading || saving}>{t("تحديث")}</button>
+      ) : null}
+      {!templatesOnly && <>
       {canManage ? (
         <WorkspaceCardV2
           title={t("تغييرات تمس فترة رواتب مقفلة")}
@@ -1465,9 +1474,10 @@ export default function ShiftControlSection({
       </WorkspaceCardV2>
       </details>
 
+      </>}
       <details className="dsv2-details-block" open>
-        <summary>{t("إدارة قوالب الشفتات والاستثناءات")}</summary>
-        <div className="dsv2-grid dsv2-grid--two">
+        <summary>{templatesOnly ? t("قوالب الشفتات") : t("إدارة قوالب الشفتات والاستثناءات")}</summary>
+        <div className={templatesOnly ? "dsv2-grid" : "dsv2-grid dsv2-grid--two"}>
           <WorkspaceCardV2
             title={templateForm.id ? tr("تعديل قالب شفت", "Edit shift template") : tr("إنشاء قالب شفت", "Create shift template")}
             description={t("القالب عام ويؤثر على أي موظفة تستخدمه. لا تعدله إلا إذا تريد تغيير القالب نفسه للجميع.")}
@@ -1519,11 +1529,11 @@ export default function ShiftControlSection({
             <WorkspaceSwitchV2 checked={templateForm.active} onChange={(value) => setTemplateForm((current) => ({ ...current, active: value }))} disabled={!canManage || saving} label={t("القالب نشط")} />
             <div className="dsv2-cluster">
               <button type="button" className="dsv2-btn dsv2-btn--secondary" onClick={() => { setTemplateForm(emptyTemplateForm()); setError(""); setMessage(""); setPreview(null); }} disabled={saving}>{t("تفريغ")}</button>
-              <button type="button" className="dsv2-btn dsv2-btn--primary" onClick={() => void saveTemplate()} disabled={!canManage || saving}>{t("حفظ القالب")}</button>
+              <button type="button" className="dsv2-btn dsv2-btn--primary" onClick={() => void saveTemplate()} disabled={!canManage || saving || loading}>{t("حفظ القالب")}</button>
             </div>
           </WorkspaceCardV2>
 
-          <WorkspaceCardV2
+          {!templatesOnly && <WorkspaceCardV2
             title={t("استثناء شفت")}
             description={t("استخدمه لراحة يوم، شفت بديل، أو وقت مخصص لفترة محددة.")}
             actions={<WorkspaceHelpButtonV2 label={t("شرح استثناء الشفت")} onClick={() => setHelpTopic(SHIFT_CONTROL_HELP_TOPICS.shiftException)} />}
@@ -1577,10 +1587,10 @@ export default function ShiftControlSection({
               <button type="button" className="dsv2-btn dsv2-btn--secondary" onClick={() => void previewException().catch(() => undefined)} disabled={!canManage || saving || previewing}>{previewing && previewKind !== "assignment" ? tr("جاري الفحص...", "Checking...") : tr("فحص الاستثناء", "Check exception")}</button>
               <button type="button" className="dsv2-btn dsv2-btn--primary" onClick={() => void createException()} disabled={!canManage || saving}>{t("حفظ الاستثناء")}</button>
             </div>
-          </WorkspaceCardV2>
+          </WorkspaceCardV2>}
         </div>
 
-        <div className="dsv2-grid dsv2-grid--two">
+        <div className={templatesOnly ? "dsv2-grid" : "dsv2-grid dsv2-grid--two"}>
           <WorkspaceCardV2
             title={t("قوالب الشفتات")}
             description={t("القوالب الفعلية المحملة من Core.")}
@@ -1596,11 +1606,11 @@ export default function ShiftControlSection({
                 <WorkspaceStatusBadgeV2 key="status" tone={boolish(template.active) ? "success" : "danger"}>{boolish(template.active) ? t("نشط") : tr("متوقف", "Inactive")}</WorkspaceStatusBadgeV2>,
                 <button key="edit" type="button" className="dsv2-btn dsv2-btn--secondary dsv2-btn--sm" onClick={() => editTemplate(template)} disabled={!canManage || saving}>{t("تعديل القالب")}</button>,
               ])}
-              emptyText={t("لا توجد قوالب شفتات.")}
+              emptyText={loading ? tr("جاري تحميل القوالب...", "Loading templates...") : error ? tr("تعذر التحقق من القوالب.", "Could not verify templates.") : t("لا توجد قوالب شفتات.")}
             />
           </WorkspaceCardV2>
 
-          <WorkspaceCardV2
+          {!templatesOnly && <WorkspaceCardV2
             title={t("استثناءات الموظفة")}
             description={t("الأولوية للاستثناء قبل الشفت الأساسي.")}
             actions={
@@ -1640,7 +1650,7 @@ export default function ShiftControlSection({
               })}
               emptyText={t("لا توجد استثناءات شفت لهذه الموظفة.")}
             />
-          </WorkspaceCardV2>
+          </WorkspaceCardV2>}
         </div>
       </details>
 

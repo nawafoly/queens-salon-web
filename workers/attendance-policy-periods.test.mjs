@@ -2145,3 +2145,37 @@ test('HR05G: canonical policy state lifecycle', async t => {
 
   console.log('HR05G_CANONICAL_LIFECYCLE_VERIFIED');
 });
+
+
+test('ARC-105: policy reads canonical Arabic identity and preserves physical history', async t => {
+  const database = fixture(t);
+  database.exec(readFileSync(new URL('../migrations/core/0108_attendance_policy_revision.sql', import.meta.url), 'utf8'));
+  const db = hr05CommandDb(database);
+  const { getEmployeeAttendancePolicyState } = await import('./core/repositories/attendance-policy.js');
+  const canonical = 'موظفة_اختبار_01';
+  const encoded = encodeURIComponent(canonical);
+  const legacy = 'موظفة_اختبار_02';
+  const legacyStorage = encodeURIComponent(legacy);
+  const insertEmployment = database.prepare('INSERT INTO employee_employment (salon_id, employee_id) VALUES (?, ?)');
+  insertEmployment.run('main', canonical);
+  insertEmployment.run('main', legacyStorage);
+  insertEmployment.run('other', canonical);
+  insertPolicy(database, { id: 'arc105-canonical', employee: canonical });
+  insertPolicy(database, { id: 'arc105-legacy', employee: legacyStorage });
+  const range = { dateFrom: '2026-11-15', dateTo: '2026-11-16' };
+  for (const id of [canonical, encoded, encodeURIComponent(encoded)]) {
+    const state = await getEmployeeAttendancePolicyState(db, 'main', id, range);
+    assert.equal(state.employeeId, canonical);
+    assert.equal(state.snapshot.days[0].mode, 'exempt');
+    assert.equal(state.periods[0].id, 'arc105-canonical');
+  }
+  const legacyState = await getEmployeeAttendancePolicyState(db, 'main', legacy, range);
+  assert.equal(legacyState.employeeId, legacy);
+  assert.equal(legacyState.snapshot.days[0].mode, 'exempt');
+  assert.equal(legacyState.periods[0].id, 'arc105-legacy');
+  const other = await getEmployeeAttendancePolicyState(db, 'other', encoded, range);
+  assert.equal(other.snapshot.days[0].mode, 'required');
+  await assert.rejects(getEmployeeAttendancePolicyState(db, 'missing', encoded, range), error => error.code === 'core_attendance_policy:employee_not_found');
+  insertEmployment.run('main', encoded);
+  await assert.rejects(getEmployeeAttendancePolicyState(db, 'main', encoded, range), error => error.code === 'core_attendance_policy:employee_identity_ambiguous');
+});

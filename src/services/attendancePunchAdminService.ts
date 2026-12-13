@@ -94,7 +94,7 @@ export async function clearAttendancePunchTimeFromWorker(input: {
     new Set((input.serverTimes || []).map(cleanText).filter(Boolean))
   );
 
-  if (!cleanText(input.employeeUid) || !cleanText(input.employeeId) || !cleanText(input.date)) {
+  if (!cleanText(input.employeeId) || !cleanText(input.date)) {
     throw new Error("تعذر تحديد الموظفة أو تاريخ البصمة.");
   }
   if (!recordIds.length && !serverTimes.length) {
@@ -102,7 +102,7 @@ export async function clearAttendancePunchTimeFromWorker(input: {
   }
 
   return postSelectiveClear({
-    employeeUid: cleanText(input.employeeUid),
+    ...(cleanText(input.employeeUid) ? { employeeUid: cleanText(input.employeeUid) } : {}),
     employeeDocId: cleanText(input.employeeId),
     date: cleanText(input.date),
     action: "clear",

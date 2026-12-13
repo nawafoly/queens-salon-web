@@ -644,3 +644,35 @@ test("invalid attendance identity cannot create an administrative punch", async 
     before
   );
 });
+
+test("Core-only corrections keep the actor, record and replay identity across account linking", async () => {
+  const { coreDb, coreSqlite, attendanceDb, attendanceSqlite: sql } = createFixture();
+  coreSqlite.prepare("UPDATE employee_profiles SET firebase_uid=NULL WHERE id=?").run(CORE_ID);
+  const run = async (permission, fields, expected = 200) => {
+    const response = await adjustAttendanceRecords(
+      adjustmentRequest({ employeeDocId: CORE_ID, date: "2026-08-22", ...fields }),
+      attendanceDb, coreDb, "main", requester(["attendance.records." + permission])
+    );
+    assert.equal(response.status, expected, await response.text());
+  };
+  const create = { checkInTime: "08:00", operationId: "core-only-create" };
+  await run("update", create, 403);
+  await run("create", create);
+  const rows = () => sql.prepare("SELECT * FROM attendance_records").all();
+  const [original] = rows();
+  assert.equal(original.employee_doc_id, CORE_ID);
+  assert.equal(original.created_by_uid, "admin-user");
+  await run("update", { checkOutTime: "16:00" });
+  await run("delete", { clearCheckOut: true });
+  coreSqlite.prepare("UPDATE employee_profiles SET firebase_uid=? WHERE id=?").run(CANONICAL_UID, CORE_ID);
+  await run("create", create);
+  await run("create", { employeeUid: CANONICAL_UID, checkInTime: "09:00" }, 403);
+  await run("update", { employeeUid: CANONICAL_UID, checkInTime: "09:00" });
+  assert.deepEqual(rows().map(row => row.id), [original.id]);
+  const audit = sql.prepare("SELECT before_records, after_records FROM attendance_operations WHERE employee_uid=?").get(CANONICAL_UID);
+  assert.equal(JSON.parse(audit.before_records)[0].id, original.id);
+  assert.equal(JSON.parse(audit.after_records)[0].id, original.id);
+  await run("delete", { clear: true });
+  assert.equal(rows().length, 0);
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM attendance_state").get().n, 0);
+});

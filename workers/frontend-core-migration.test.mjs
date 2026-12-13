@@ -75,7 +75,9 @@ test("orphan Firestore staff facades stay absent without changing Core onboardin
   );
   const editor = readFileSync("src/pages/dashboardEmployees/EmployeeEditorModal.tsx", "utf8");
   const coordinator = readFileSync("src/services/employeeOnboardingCoordinator.ts", "utf8");
-  assert.match(editor, /queueEmployeeOnboarding/);
+  assert.match(editor, /onboarding: createLogin/);
+  assert.doesNotMatch(coordinator, /CoreHrService\.saveEmployee\s*=/);
+  assert.match(coordinator, /saveEmployeeWithOnboarding/);
   assert.match(coordinator, /CoreAccountService\.create/);
   assert.match(coordinator, /CoreHrService\.saveEmployee/);
 });

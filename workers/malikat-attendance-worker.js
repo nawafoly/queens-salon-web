@@ -914,6 +914,9 @@ function decodeJwtPayload(token) {
 }
 
 function getExpectedProjectId(env) {
+  if (getSalonId(env) === "staging" && !cleanText(env?.FIREBASE_PROJECT_ID)) {
+    throw new Error("staging_firebase_project_required");
+  }
   return (
     cleanText(env?.FIREBASE_PROJECT_ID) ||
     DEFAULT_FIREBASE_PROJECT_ID
@@ -930,6 +933,7 @@ function getAllowedOrigins(env) {
     .map(value => value.trim())
     .filter(Boolean);
 
+  if (getSalonId(env) === "staging") return new Set(configured);
   return new Set([
     ...DEFAULT_ALLOWED_ORIGINS,
     ...configured,
@@ -944,6 +948,7 @@ function resolveCorsOrigin(request, env) {
   if (getAllowedOrigins(env).has(origin)) {
     return origin;
   }
+  if (getSalonId(env) === "staging") return "";
 
   return DEFAULT_ALLOWED_ORIGIN_PATTERNS.some(pattern =>
     pattern.test(origin)

@@ -1,4 +1,4 @@
-import { getAuthSessionGeneration } from "../services/firebase";
+import { auth, getAuthSessionGeneration } from "../services/firebase";
 import AttendancePolicySection from "./dashboardEmployees/AttendancePolicySection";
 import { DashboardTimeInputV2 } from "../components/dashboard-v2/DashboardNativeControlBridgeV2";
 import { attendanceReconciliationMessage } from "../services/attendanceOperationClient";
@@ -75,7 +75,9 @@ import AttendanceSection from "./dashboardEmployees/AttendanceSection";
 import BasicInfoSection from "./dashboardEmployees/BasicInfoSection";
 import BookingSettingsSection from "./dashboardEmployees/BookingSettingsSection";
 import EmployeeDetailShell from "./dashboardEmployees/EmployeeDetailShell";
-import EmployeeEditorModal from "./dashboardEmployees/EmployeeEditorModal";
+import { readEmployeeOnboardingDraft } from "../services/employeeOnboardingDraft";
+import { saveEmployeeWithOnboarding } from "../services/employeeOnboardingCoordinator";
+import EmployeeEditorModal, { type EmployeeSaveOptions } from "./dashboardEmployees/EmployeeEditorModal";
 import EmployeeProfilePageLayout from "./dashboardEmployees/EmployeeProfilePageLayout";
 import EmployeeListPanel from "./dashboardEmployees/EmployeeListPanel";
 import EmployeeFilesSection from "./dashboardEmployees/EmployeeFilesSection";
@@ -215,7 +217,7 @@ import {
   type WorkingHourOverrideQuickMode,
 } from "./dashboardEmployees/shared";
 import { resolveEmployeeSaveCommandPlan } from "./dashboardEmployees/employeeSaveCommandOwnership";
-import { employeeWorkState } from "./dashboardEmployees/employeeDirectoryStatus";
+import { employeeSection, employeeWorkState } from "./dashboardEmployees/employeeDirectoryStatus";
 import {
   isCanonicalEmployeeIdentityId,
   normalizeEmployeeIdentityId,
@@ -1140,6 +1142,7 @@ function overlayCoreEmployeeMasterFields(
   return {
     ...row,
 
+    profileIncomplete: !cleanText(core.id) || !cleanText(core.name),
     // Stage 4A.1: Malikat Core is canonical for Employee Master fields.
     // Booking/UI-only fields such as showOnBooking and specialties stay on row.
     name: hasCoreField("name") ? cleanText(core.name) : cleanText(row.name),
@@ -1760,8 +1763,7 @@ function DashboardEmployeesContent() {
 
   const canDisplayEmployeeTab = useCallback(
     (tab: EmployeeSplitTab) => {
-      const normalized =
-        tab === "shifts" ? "booking" : tab === "files" ? "profile" : tab;
+      const normalized = employeeSection(tab).section;
 
       if (
         !isEmployeeProfileTabAllowed(
@@ -3417,9 +3419,29 @@ function DashboardEmployeesContent() {
     selectedEmployeeLeaveRequests,
   ]);
 
+  const selectEmployeeSection = useCallback((tab: EmployeeSplitTab) => {
+    const { section, modal, stats } = employeeSection(tab);
+    setActiveTab(section);
+    setModalTab(modal);
+    if (stats) setActiveStatsSubTab(stats);
+  }, []);
+
+  const createIdentity = useRef("");
+  const draftScope = useRef({ actor: "", applicationId: "" });
+  useEffect(() => auth.onAuthStateChanged(user => {
+    if (draftScope.current.actor && draftScope.current.actor !== user?.uid) {
+      setIsOpen(false);
+      draftScope.current = { actor: "", applicationId: "" };
+      createIdentity.current = "";
+    }
+  }), []);
+  const provisioningAttempt = useRef({});
+  const employeeWriteInFlight = useRef(false);
   const resetForm = () => {
     payrollSaveContextVersionRef.current += 1;
     setPayrollSaveNotice(null);
+    createIdentity.current = "";
+    provisioningAttempt.current = {};
     setEditId(null);
     setModalTab("basic");
     setName("");
@@ -3923,12 +3945,7 @@ function DashboardEmployeesContent() {
       matched.id
     );
     if (editId !== matchedCanonicalEmployeeId) openEdit(matched, false);
-    const resolvedRouteSection: EmployeeSplitTab =
-      routeSection === "shifts"
-        ? "booking"
-        : routeSection === "files"
-          ? "profile"
-          : routeSection;
+    const resolvedRouteSection = employeeSection(routeSection).section;
 
     const allowedRouteSection = canDisplayEmployeeTab(resolvedRouteSection)
       ? resolvedRouteSection
@@ -3939,22 +3956,16 @@ function DashboardEmployeesContent() {
       return;
     }
 
-    if (
-      routeSection === "shifts" ||
-      routeSection === "files" ||
-      allowedRouteSection !== resolvedRouteSection
-    ) {
+    if (allowedRouteSection !== routeSection) {
       navigate(
         `/dashboard/employees/${encodeURIComponent(matchedCanonicalEmployeeId)}/${allowedRouteSection}`,
         { replace: true },
       );
     }
 
-    setActiveTab(allowedRouteSection);
-    if (["basic", "profile", "services", "booking"].includes(allowedRouteSection)) {
-      setModalTab(allowedRouteSection as EmployeeModalTab);
-    }
+    selectEmployeeSection(allowedRouteSection);
   }, [
+    selectEmployeeSection,
     canDisplayEmployeeTab,
     editId,
     firstAllowedEmployeeTab,
@@ -4189,8 +4200,8 @@ function DashboardEmployeesContent() {
       try {
         void loadOptions; // Core APIs are always authoritative; no Firestore/server-cache mode exists.
         const linkedUserRoleByUid = new Map<string, string>();
-        const [coreAccounts, coreEmployees, coreStaff, coreApprovedLeaves] = await Promise.all([
-          CoreAccountService.list(false, "internal").catch(() => []),
+        const [coreAccountsResult, coreEmployees, coreStaff, coreApprovedLeaves] = await Promise.all([
+          CoreAccountService.list(false, "internal").then(accounts => ({ accounts, verified: true })).catch(() => ({ accounts: [], verified: false })),
           CoreHrService.listEmployees(),
           CoreStaffService.list({ activeOnly: false }),
           canManageLeaveBalance
@@ -4198,7 +4209,7 @@ function DashboardEmployeesContent() {
             : Promise.resolve([] as CoreLeave[]),
         ]);
 
-        const userByUid = new Map<string, any>();
+        const coreAccounts = coreAccountsResult.accounts; const userByUid = new Map<string, any>();
         coreAccounts.forEach((account) => {
           const uid = cleanText(account.firebaseUid || account.uid);
           const role = cleanText(account.role || account.primaryRole).toLowerCase();
@@ -4460,7 +4471,7 @@ function DashboardEmployeesContent() {
               phone: cleanText(account.phone),
 
               role,
-              active: account.status === "active",
+              active: false, // An account alone cannot establish employment.
               isActive: account.status === "active",
               accountStatus: cleanText(account.status),
 
@@ -4608,7 +4619,7 @@ function DashboardEmployeesContent() {
               : null;
 
             return {
-              ...coreCanonicalRow,
+              ...coreCanonicalRow, accountStatus: (() => { if (!coreAccountsResult.verified || !coreEmployee) return "unknown"; const matches = coreAccounts.filter(account => cleanText(account.employeeLink?.employeeId) === coreEmployee.id && account.employeeLink?.status === "active"); if (matches.length > 1) return "unknown"; return matches.length === 1 ? (cleanText(matches[0].status).toLowerCase() || "unknown") : "unlinked"; })(),
 
               // Never consume legacy Firestore leave mirrors at runtime.
               // When leave access is available, employee_leaves fully owns the UI state.
@@ -5601,10 +5612,14 @@ function DashboardEmployeesContent() {
     requestConfirmation,
   ]);
 
-  const save = async (options?: { createLogin?: boolean }) => {
+  const save = async (options?: EmployeeSaveOptions) => {
     if (!ensureCanManage()) return;
     const isCreatingEmployee = !editId;
-    const createdLogin = isCreatingEmployee && options?.createLogin === true;
+    if (isCreatingEmployee && (!draftScope.current.actor || draftScope.current.actor !== auth.currentUser?.uid)) {
+      setErrorMsg(t("تغيّرت جلسة المستخدم. أعيدي فتح ملف الموظفة."));
+      return;
+    }
+    const createdLogin = isCreatingEmployee && options?.onboarding?.createLogin === true;
     const cleanName = name.trim();
     // Send only active catalog selections. Core owns the canonical merge and
     // preserves pre-existing dormant staff_services links without re-adding
@@ -5808,12 +5823,7 @@ function DashboardEmployeesContent() {
     const normalizedEmploymentStartDate = normalizeLeaveUntil(employmentStartDate);
     const normalizedEmploymentEndDate = normalizeLeaveUntil(employmentEndDate);
     const normalizedAttendanceZoneId = String(selectedAttendanceZoneId || "").trim();
-    const generatedEmployeeId = !editId
-      ? cleanName
-          .replace(/\s+/g, "_")
-          .replace(/[^\w\u0600-\u06FF_]/g, "")
-          .slice(0, 40) || crypto.randomUUID()
-      : "";
+    const generatedEmployeeId = !editId ? (createIdentity.current ||= crypto.randomUUID()) : "";
     const targetEmployeeId = cleanText(
       editId
         ? employeeCanonicalUiId(editingStaff, editId)
@@ -5947,7 +5957,7 @@ function DashboardEmployeesContent() {
       workingHourOverridesChanged,
       scheduleChanged,
     });
-    const expectedUpdatedAt = editId
+    const expectedUpdatedAt = editId || coreScheduleLoadedEmployeeId === targetEmployeeId
       ? cleanText(coreEmployeeUpdatedAtBaselineRef.current)
       : undefined;
 
@@ -5973,6 +5983,8 @@ function DashboardEmployeesContent() {
       expectedUpdatedAt: expectedUpdatedAt || null,
     });
 
+    if (employeeWriteInFlight.current) return;
+    employeeWriteInFlight.current = true;
     setSaving(true);
     // EMPLOYEE_CONTROLLED_SAVE_V1
     // The UI save spans multiple Core commands. Track each committed stage so
@@ -5990,12 +6002,10 @@ function DashboardEmployeesContent() {
 
     try {
       if (employeeSavePlan.writeEmployeeMaster) {
-        await CoreHrService.saveEmployee({
-        id:
-          targetEmployeeId,
+        await saveEmployeeWithOnboarding({
+          id: targetEmployeeId,
 
-        enforceConcurrency:
-          Boolean(editId),
+        enforceConcurrency: true,
 
         expectedUpdatedAt:
           expectedUpdatedAt,
@@ -6148,7 +6158,7 @@ function DashboardEmployeesContent() {
           specialties: specialtiesFixed,
           avatarUrl: avatarUrl.trim(),
         },
-        });
+        }, isCreatingEmployee ? options?.onboarding : undefined, provisioningAttempt.current);
 
         employeeMasterCommitted = true;
         employeeSaveStage = "employee_master";
@@ -6431,6 +6441,7 @@ function DashboardEmployeesContent() {
         );
       }
       if (isCreatingEmployee) {
+        options?.onVerified?.();
         selectedEmployeeIdentityRef.current = null;
         setSelectedEmployeeId(null);
         setEditId(null);
@@ -6514,14 +6525,14 @@ function DashboardEmployeesContent() {
                 }),
               ]);
 
-                        // EMPLOYEE_PARTIAL_RECONCILIATION_REVISION_V1
+            // EMPLOYEE_PARTIAL_RECONCILIATION_REVISION_V1
             coreEmployeeUpdatedAtBaselineRef.current =
               cleanText(
                 (canonicalEmployee as any)?.updatedAt ||
                 (canonicalEmployee as any)?.updated_at
               );
 
-const canonicalSchedules =
+            const canonicalSchedules =
               Array.isArray(canonicalEmployee.schedules)
                 ? canonicalEmployee.schedules
                 : [];
@@ -6538,21 +6549,17 @@ const canonicalSchedules =
             setCoreScheduleVersionCount(
               countCoreScheduleVersions(canonicalSchedules)
             );
-            setModalUseCustomWorkingHours(true);
-            setModalCustomWorkingHours(canonicalWorkingRows);
-            setModalExceptionalLeaveWeekdays(
-              WEEKDAY_OPTIONS
-                .filter(
-                  (day) =>
-                    canonicalWorkingRows[day.key]?.enabled === false
-                )
-                .map((day) => day.key)
-            );
-            setModalCustomHourOverrides(
-              projectCoreScheduleExceptionsToOverrides(
-                canonicalExceptions
-              )
-            );
+            // Refresh committed baselines without discarding unsent editor values.
+            if (schedulesCommitted) {
+              setModalCustomWorkingHours(canonicalWorkingRows);
+              setModalExceptionalLeaveWeekdays(
+                WEEKDAY_OPTIONS.filter(day => canonicalWorkingRows[day.key]?.enabled === false)
+                  .map(day => day.key)
+              );
+            }
+            if (workingHourExceptionsCommitted) {
+              setModalCustomHourOverrides(projectCoreScheduleExceptionsToOverrides(canonicalExceptions));
+            }
             setCoreScheduleError("");
             setCoreScheduleLoading(false);
 
@@ -6595,6 +6602,7 @@ const canonicalSchedules =
         );
       }
     } finally {
+      employeeWriteInFlight.current = false;
       setSaving(false);
     }
   };
@@ -7051,19 +7059,12 @@ const canonicalSchedules =
         isEmployeeOnLeave(employee)
     ).length;
 
-  const inactiveEmployeeCount =
-    serviceEmployeeRows.filter(
-      (employee) => !employee.active
-    ).length;
-
-  const noServiceEmployeeCount =
-    serviceEmployeeRows.filter(
-      (employee) =>
-        normalizeSpecialties(
-          employee.specialties
-        ).length === 0
-    ).length;
-  const incompleteEmployeeCount = list.filter((employee) => employee.profileIncomplete).length;
+  const employeesNeedingReview = new Set([
+    ...serviceEmployeeRows.filter(employee =>
+      !employee.active || normalizeSpecialties(employee.specialties).length === 0
+    ),
+    ...list.filter(employee => employee.profileIncomplete),
+  ].map(employee => employee.id)).size;
   const showPayrollSubTab = selectedEmployeeId ? activeTab === "payroll" : activeStatsSubTab === "payroll";
   const showStatsSubTab = selectedEmployeeId ? activeTab === "leave" : activeStatsSubTab === "stats";
 
@@ -9140,26 +9141,7 @@ const canonicalSchedules =
       );
     }
   };
-  const copyModalWorkingDayToAll = (sourceDay: WeekdayKey) => {
-    setModalCustomWorkingHours((prev) => {
-      const sourceRaw = prev[sourceDay] || { enabled: true, start: "10:00", end: "22:00" };
-      const source: StaffWorkingDay = {
-        enabled: sourceRaw.enabled !== false,
-        start: normalizeTimeHHMM(sourceRaw.start) || "10:00",
-        end: normalizeTimeHHMM(sourceRaw.end) || "22:00",
-      };
-      const next = { ...prev };
-      WEEKDAY_OPTIONS.forEach((d) => {
-        next[d.key] = { ...source };
-      });
-      return next;
-    });
-    setModalExceptionalLeaveWeekdays(
-      sourceDay && modalCustomWorkingHours[sourceDay]?.enabled === false
-        ? WEEKDAY_OPTIONS.map((day) => day.key)
-        : []
-    );
-  };
+  const copyModalWorkingDayToAll = (sourceDay: WeekdayKey) => { setModalCustomWorkingHours((prev) => { const source = prev[sourceDay]; if (!source || source.enabled === false || !cleanText(source.shiftTemplateId)) return prev; const next = { ...prev }; WEEKDAY_OPTIONS.forEach((day) => { if (prev[day.key]?.enabled === true) next[day.key] = { ...source }; }); return next; }); };
 
   const toggleModalHourOverrideWeekday = (day: WeekdayKey) => {
     setModalHourOverrideApplyWeekdays((prev) =>
@@ -9936,51 +9918,38 @@ const canonicalSchedules =
     );
   }
 
-  const openCreateEmployee = () => {
+  const openCreateEmployee = (applicationId = "") => {
     if (!canCreateEmployees) {
       setErrorMsg(t("ليست لديك صلاحية لإضافة موظفات."));
       return;
     }
     setSaveMessage("");
     resetForm();
+    const actor = auth.currentUser?.uid;
+    if (!actor || actor !== cleanText(authUser?.uid)) {
+      setErrorMsg(t("تغيّرت جلسة المستخدم. أعيدي فتح ملف الموظفة."));
+      return;
+    }
+    const draft = readEmployeeOnboardingDraft(applicationId, actor);
+    if (applicationId && !draft) {
+      navigate("/dashboard/employees", { replace: true });
+      return;
+    }
+    draftScope.current = { actor, applicationId };
+    createIdentity.current = draft?.employeeId || crypto.randomUUID();
+    setName(draft?.displayName || "");
+    setBio(draft?.bio || "");
     setSelectedEmployeeId(null);
     setMode("edit");
     setIsOpen(true);
   };
   const handleSplitTabChange = (tab: EmployeeSplitTab) => {
-    const resolvedTab: EmployeeSplitTab = tab === "shifts" ? "booking" : tab === "files" ? "profile" : tab;
+    const resolvedTab = employeeSection(tab).section;
     if (!canDisplayEmployeeTab(resolvedTab)) return;
     if (selectedEmployeeId) {
       navigate(`/dashboard/employees/${encodeURIComponent(selectedEmployeeId)}/${resolvedTab}`);
     }
-    setActiveTab(resolvedTab);
-    if (resolvedTab === "payroll") {
-      setActiveStatsSubTab("payroll");
-      setModalTab("stats");
-      return;
-    }
-    if (resolvedTab === "leave") {
-      setActiveStatsSubTab("stats");
-      setModalTab("stats");
-      return;
-    }
-    if (resolvedTab === "basic") {
-      setModalTab("basic");
-      return;
-    }
-    if (resolvedTab === "booking") {
-      setModalTab("booking");
-      return;
-    }
-    if (resolvedTab === "profile") {
-      setModalTab("profile");
-      return;
-    }
-    if (resolvedTab === "services") {
-      setModalTab("services");
-      return;
-    }
-    setModalTab("basic");
+    selectEmployeeSection(resolvedTab);
   };
   const handleCancelEdit = () => {
     const currentTab = activeTab;
@@ -10083,7 +10052,7 @@ const canonicalSchedules =
 
               <div className="employees-v2-page-actions">
                 {canCreateEmployees ? (
-                  <button className="dsv2-btn dsv2-btn--primary" type="button" onClick={openCreateEmployee}>
+                  <button className="dsv2-btn dsv2-btn--primary" type="button" onClick={() => openCreateEmployee()}>
                     <FontAwesomeIcon icon={faPlus} />
                     {t("إضافة موظفة")}
                   </button>
@@ -10118,7 +10087,7 @@ const canonicalSchedules =
               </article>
               <article className="dsv2-metric-card dsv2-metric-card--danger">
                 <p className="dsv2-metric-card__label">{t("تحتاج متابعة")}</p>
-                <strong className="dsv2-metric-card__value">{inactiveEmployeeCount + noServiceEmployeeCount + incompleteEmployeeCount}</strong>
+                <strong className="dsv2-metric-card__value">{employeesNeedingReview}</strong>
                 <p className="dsv2-metric-card__meta">{t("غير نشطة أو بدون خدمات أو ملف غير مكتمل")}</p>
               </article>
             </section>
@@ -10182,6 +10151,10 @@ const canonicalSchedules =
               editId={editId}
               editingStaff={editingStaff}
               name={name}
+              draftBio={bio}
+              draftActor={draftScope.current.actor}
+              draftApplication={draftScope.current.applicationId}
+              draftId={createIdentity.current}
               modalTab={modalTab}
               modalTabs={modalTabs}
               activeTab={activeTab}
@@ -10572,7 +10545,7 @@ const canonicalSchedules =
               <BasicInfoSection
                 isVisible={(!editingStaff && modalTab === "basic") || (!!editingStaff && activeTab === "basic")}
                 name={name}
-                active={active}
+                active={active} accountStatus={editingStaff ? (editingStaff.accountStatus || undefined) : "unlinked"}
                 showOnAbout={showOnAbout}
                 showOnBooking={showOnBooking}
                 includeInEmployeeManagement={includeInEmployeeManagement}
@@ -10615,12 +10588,13 @@ const canonicalSchedules =
                 onCopyModalWorkingDayToAll={copyModalWorkingDayToAll}
               />
               <ShiftControlSection
-                isVisible={!!editingStaff && activeTab === "booking" && canManageSchedule}
-                employeeId={selectedEmployeeId || (editingStaff as any)?.id || ""}
-                employeeUid={selectedAttendanceIdentity.employeeUid || ""}
-                employeeIds={selectedAttendanceIdentity.allIds}
+                isVisible={editingStaff ? activeTab === "booking" && canManageSchedule : modalTab === "booking" && (canManageSchedule || canManageAttendanceSettings)}
+                templatesOnly={!editingStaff}
+                employeeId={editingStaff ? selectedEmployeeId || (editingStaff as any)?.id || "" : ""}
+                employeeUid={editingStaff ? selectedAttendanceIdentity.employeeUid || "" : ""}
+                employeeIds={editingStaff ? selectedAttendanceIdentity.allIds : []}
                 employeeName={name || (editingStaff as any)?.name || ""}
-                canManage={canManageSchedule}
+                canManage={editingStaff ? canManageSchedule : canManageSchedule || canManageAttendanceSettings}
               />
               <ProfileSection
                 isVisible={(!editingStaff && modalTab === "profile") || (!!editingStaff && activeTab === "profile")}

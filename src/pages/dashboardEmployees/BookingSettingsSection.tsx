@@ -7,6 +7,7 @@ import TemporaryWeeklyOffPeriodCard from "./TemporaryWeeklyOffPeriodCard";
 import { WEEKDAY_OPTIONS, normalizeTimeHHMM, type StaffWorkingDay, type WeekdayKey } from "./shared";
 import type { WorkZone } from "../../services/attendanceSettingsService";
 import { CoreHrService } from "../../services/CoreHrService";
+import { SHIFT_TEMPLATES_CHANGED_EVENT } from "./ShiftControlSection";
 import type { CoreShiftTemplate } from "../../types/hrCoreApi";
 import { useEmployeeLanguage } from "./employeeLanguage";
 
@@ -147,10 +148,12 @@ export default function BookingSettingsSection({
 
     window.addEventListener("online", retry);
     window.addEventListener("focus", retry);
+    window.addEventListener(SHIFT_TEMPLATES_CHANGED_EVENT, retry);
 
     return () => {
       window.removeEventListener("online", retry);
       window.removeEventListener("focus", retry);
+      window.removeEventListener(SHIFT_TEMPLATES_CHANGED_EVENT, retry);
       shiftTemplatesRequestRef.current += 1;
     };
   }, [isVisible, loadShiftTemplates]);

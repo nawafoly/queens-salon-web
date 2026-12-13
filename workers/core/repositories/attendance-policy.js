@@ -1,4 +1,4 @@
-import { dbAll, dbFirst } from '../d1.js';
+import { canonicalIdCandidates, dbAll, dbFirst, requiredId } from '../d1.js';
 import { AppError } from '../errors.js';
 
 export function attendancePolicyDate(value) {
@@ -1142,7 +1142,12 @@ export async function getEmployeeAttendancePolicyState(
   employeeId,
   query = {}
 ) {
-  const employment = await dbFirst(
+  // URL path parameters may still be percent-encoded. Resolve the physical
+  // employment row once, so all policy reads use the same identity and the
+  // response exposes the canonical Core ID (never a Firebase UID).
+  const canonicalEmployeeId = requiredId(employeeId, 'employeeId');
+  const candidates = canonicalIdCandidates(canonicalEmployeeId);
+  const employmentRows = await dbAll(
     db,
     `SELECT employee_id,
             attendance_policy_authority,
@@ -1151,17 +1156,22 @@ export async function getEmployeeAttendancePolicyState(
             attendance_payroll_exemption_reason
        FROM employee_employment
       WHERE salon_id = ?
-        AND employee_id = ?
-      LIMIT 1`,
-    [salonId, employeeId]
+        AND employee_id IN (${candidates.map(() => "?").join(", ")})`,
+    [salonId, ...candidates]
   );
 
-  if (!employment) {
+  if (!employmentRows.length) {
     throw new AppError(
       404,
       'core_attendance_policy:employee_not_found'
     );
   }
+
+  if (employmentRows.length !== 1) {
+    throw new AppError(409, 'core_attendance_policy:employee_identity_ambiguous');
+  }
+  const employment = employmentRows[0];
+  const storageEmployeeId = employment.employee_id;
 
   const revision = validateAttendancePolicyRevision(
     employment.attendance_policy_revision
@@ -1170,7 +1180,7 @@ export async function getEmployeeAttendancePolicyState(
   const periods = await loadAttendancePolicyPeriods(
     db,
     salonId,
-    employeeId
+    storageEmployeeId
   );
 
   const from = query.dateFrom ?? query.date_from;
@@ -1195,7 +1205,7 @@ export async function getEmployeeAttendancePolicyState(
   const finalRevision = await readAttendancePolicyRevision(
     db,
     salonId,
-    employeeId
+    storageEmployeeId
   );
 
   if (revision !== finalRevision) {
@@ -1206,7 +1216,7 @@ export async function getEmployeeAttendancePolicyState(
   }
 
   return {
-    employeeId,
+    employeeId: canonicalEmployeeId,
     authority: employment.attendance_policy_authority,
     revision,
     legacyMode: employment.attendance_payroll_mode,

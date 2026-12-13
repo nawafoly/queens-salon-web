@@ -2886,3 +2886,27 @@
   background: #64748b !important;
   border-color: #64748b !important;
 }
+
+/* Standalone shift templates: the generic V2 grid has twelve columns. */
+.dashboard-v2 .dsv2-shift-templates-only {
+  width: 100%;
+  min-width: 0;
+}
+.dashboard-v2 .dsv2-shift-templates-only .dsv2-details-block > .dsv2-grid {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  margin-block: 16px;
+}
+.dashboard-v2 .dsv2-shift-templates-only .dsv2-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--dsv2-field-gap, 16px);
+  align-items: end;
+}
+.dashboard-v2 .dsv2-shift-templates-only .dsv2-ew-card,
+.dashboard-v2 .dsv2-shift-templates-only .dsv2-field {
+  min-width: 0;
+}
+.dashboard-v2 .dsv2-shift-templates-only .dsv2-ew-table-wrap {
+  overflow-x: auto;
+}

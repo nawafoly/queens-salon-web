@@ -124,9 +124,9 @@ export function EmployeeBasicTabLiveV2({
               label="الظهور في صفحة الحجز"
               description="إتاحة اختيار الموظفة للخدمات المسندة."
               onChange={(value) => {
-                const status = String(accountStatus || "").toLowerCase();
-                if (value && ["inactive","disabled","offboarded","archived","suspended"].includes(status)) {
-                  setBookingVisibilityError(t("الحساب غير نشط. فعّل حالة الحساب أولاً ثم أعد تفعيل الظهور في صفحة الحجز."));
+
+                if (value && !active) {
+                  setBookingVisibilityError(t("الموظفة غير نشطة تشغيليًا. فعّل حالة التوظيف أولاً."));
                   return;
                 }
                 setBookingVisibilityError("");
@@ -156,7 +156,7 @@ export function EmployeeBasicTabLiveV2({
       </div>
 
       <div className="dsv2-ew-metrics">
-        <WorkspaceMetricV2 label="الحساب" value={active ? t("نشطة") : t("غير نشطة")} tone={active ? "success" : "danger"} />
+        <WorkspaceMetricV2 label={tr("حالة التوظيف","Employment status")} value={active ? t("نشطة") : t("غير نشطة")} tone={active ? "success" : "danger"} /><WorkspaceMetricV2 label={tr("حساب الدخول","Login account")} value={accountStatus === "active" ? tr("نشط","Active") : accountStatus === "unlinked" ? tr("غير مرتبط","Unlinked") : (!accountStatus || accountStatus === "unknown") ? tr("غير مؤكد","Unverified") : tr("غير نشط","Inactive")} tone={accountStatus === "active" ? "success" : "neutral"} />
         <WorkspaceMetricV2
           label="دليل الموظفات"
           value={includeInEmployeeManagement ? t("ظاهرة") : t("مخفية")}

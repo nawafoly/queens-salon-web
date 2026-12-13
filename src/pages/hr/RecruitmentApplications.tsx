@@ -32,7 +32,7 @@ import {
 } from "../../services/employeeHub";
 import { cleanText, type HrSession } from "./shared";
 import { usePermissions } from "../../security/PermissionContext";
-import { writeEmployeeOnboardingDraft, type EmployeeOnboardingDraft } from "../../services/employeeOnboardingDraft";
+import { readEmployeeOnboardingDraft, writeEmployeeOnboardingDraft, type EmployeeOnboardingDraft } from "../../services/employeeOnboardingDraft";
 
 type Props = {
   session: HrSession;
@@ -253,7 +253,14 @@ export default function RecruitmentApplicationsPage({ session }: Props) {
       bio: selected.notes || selected.message || "",
       source: "recruitment",
     };
-    writeEmployeeOnboardingDraft(draft);
+    try {
+      if (!readEmployeeOnboardingDraft(draft.applicationId, session.uid)) {
+        writeEmployeeOnboardingDraft(draft, session.uid);
+      }
+    } catch {
+      setNotice("تعذر حفظ المسودة. أبقي النافذة مفتوحة وحاولي مجددًا.");
+      return;
+    }
     navigate(`/dashboard/employees?create=1&applicationId=${encodeURIComponent(selected.id)}`);
   };
 

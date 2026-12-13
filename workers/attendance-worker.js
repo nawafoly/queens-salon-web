@@ -8,7 +8,7 @@ import {
   recoverAssignedWeeklyRestWork,
 } from "./core/repositories/weekly-rest-recovery.js";
 import {
-  attendanceRequestHash, readAttendanceOperation, prepareAttendanceOperation,
+  attendanceOwnerSql, attendanceRequestHash, readAttendanceOperation, prepareAttendanceOperation,
   commitAttendanceOperation, processAttendanceOperation, attendanceOperationPayload,
   retryAttendanceOperations,
   punchReconciliationStatement,
@@ -156,6 +156,9 @@ async function readEffectiveAttendanceState({
     .bind(employeeUid)
     .first();
 
+  if (state && employeeDocId && state.employee_doc_id !== employeeDocId) {
+    throw new Error("attendance_state_owner_conflict");
+  }
   if (!state || normalizeText(state.status) !== "checked_in") {
     return state || null;
   }
@@ -503,6 +506,7 @@ export async function resolveCanonicalAttendanceIdentity(directoryDb, salonId, i
       const candidate = await resolveCanonicalAttendanceIdentity(directoryDb, salonId, {
         employeeUid, employeeDocId,
       });
+      if (!candidate.ok && input.requireUnambiguousUid) return candidate;
       if (!candidate.ok) employeeUid = "";
     }
     return {
@@ -1460,7 +1464,7 @@ async function listAttendanceRecords(
     : [...cursorBindings, limit + 1, offset];
   const today = getRiyadhDayBounds();
   const stateEmployeeUid = normalizeText(
-    identity?.employeeUid || requestedEmployeeUid
+    identity?.employeeUid || requestedEmployeeUid || identity?.employeeDocId
   );
   const stateEmployeeDocId = normalizeText(
     identity?.employeeDocId || requestedEmployeeDocId
@@ -1760,12 +1764,12 @@ export async function generateAttendanceMonthlySummary(db, employeeUid, yearMont
           id, employee_uid, employee_doc_id, type, result, server_time,
           work_date, device_info, zone_id
         FROM attendance_records
-        WHERE employee_uid = ? AND (? IS NULL OR employee_doc_id = ?)
+        WHERE employee_uid IN (?, ?) AND (? IS NULL OR employee_doc_id = ?)
           AND substr(COALESCE(work_date, date(server_time, '+3 hours')), 1, 7) = ?
         ORDER BY server_time ASC, id ASC
       `
     )
-    .bind(uid, employeeDocId, employeeDocId, month)
+    .bind(uid, employeeDocId, employeeDocId, employeeDocId, month)
     .all();
 
   const rows = result.results || [];
@@ -2246,13 +2250,25 @@ async function reconcileAdminAttendancePayroll({
   );
 }
 
+
+
 async function recoverAttendanceOperation(db, directoryDb, op) {
-  if (op.origin !== "punch") await rebuildAttendanceState(db, op.employee_uid);
-  const checkIn = await db.prepare(`SELECT id FROM attendance_records WHERE employee_uid=?
+  if (!directoryDb) throw new Error("attendance_core_reconciliation_unavailable");
+  let storageKey = op.employee_uid;
+  if (op.origin !== "punch") {
+    if (storageKey === op.employee_id) {
+      const current = await resolveCanonicalAttendanceIdentity(directoryDb, op.salon_id, {
+        employeeDocId: op.employee_id, requireUnambiguousUid: true,
+      });
+      if (!current.ok) throw new Error(current.message);
+      storageKey = current.employeeUid || op.employee_id;
+    }
+    await rebuildAttendanceState(db, storageKey, op.employee_id);
+  }
+  const checkIn = await db.prepare(`SELECT id FROM attendance_records WHERE ${attendanceOwnerSql}
     AND result='allowed' AND type='check_in'
     AND COALESCE(work_date,date(server_time,'+3 hours'))=? LIMIT 1`)
-    .bind(op.employee_uid,op.work_date).first();
-  if (!directoryDb) throw new Error("attendance_core_reconciliation_unavailable");
+    .bind(storageKey,op.employee_id,op.employee_id,op.work_date).first();
   if (checkIn) await clearAutomaticLockAbsence(directoryDb,op.salon_id,op.employee_id,op.work_date);
   const actor = JSON.parse(op.actor_json);
   const payrollResult = await reconcileAdminAttendancePayroll({
@@ -2333,13 +2349,14 @@ export async function finishAttendanceOperation(db, directoryDb, id) {
 async function attendanceMutationError(db,directoryDb,operation,message,error) {
   const committed = operation && await readAttendanceOperation(db,operation.id).catch(() => null);
   if (committed) {
-    if (committed.request_hash !== operation.requestHash || JSON.parse(committed.actor_json).uid !== operation.actor.uid) {
+    if (committed.salon_id !== operation.salonId || committed.employee_id !== operation.employeeId ||
+        committed.request_hash !== operation.requestHash || JSON.parse(committed.actor_json).uid !== operation.actor.uid) {
       return json(409,{ok:false,message:"attendance_operation_key_conflict"});
     }
     return finishAttendanceOperation(db,directoryDb,operation.id);
   }
   const active = operation && await db.prepare(`SELECT id FROM attendance_operations
-    WHERE employee_uid=? AND status<>'completed' LIMIT 1`).bind(operation.employeeUid).first().catch(() => null);
+    WHERE salon_id=? AND employee_id=? AND status<>'completed' LIMIT 1`).bind(operation.salonId,operation.employeeId).first().catch(() => null);
   if (active) return json(409,{ok:false,attendanceApplied:false,message:"attendance_employee_reconciliation_pending",operation:{id:active.id}});
   if (String(error?.message).includes('snapshot_matches')) return json(409,{
     ok:false,attendanceApplied:false,message:"attendance_changed_reload_required",
@@ -2393,7 +2410,7 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
   const clearServerTimes = normalizeTextList(input.data?.serverTimes);
   const note = clampText(input.data?.note, 500);
 
-  if (!requestedEmployeeUid || !requestedEmployeeDocId) {
+  if (!requestedEmployeeDocId) {
     return json(400, { ok: false, message: "invalid_employee" });
   }
   if (!parseRiyadhDateBoundary(date, false)) {
@@ -2401,6 +2418,7 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
   }
 
   const identity = await resolveCanonicalAttendanceIdentity(directoryDb, salonId, {
+    requireUnambiguousUid: true,
     employeeUid: requestedEmployeeUid,
     employeeDocId: requestedEmployeeDocId,
   });
@@ -2408,7 +2426,8 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
     return json(400, { ok: false, message: identity.message });
   }
 
-  const employeeUid = identity.employeeUid;
+  // Legacy D1 key column accepts a Core ID. Never use this storage key for authentication.
+  const employeeUid = identity.employeeUid || identity.employeeDocId;
   const employeeDocId = identity.employeeDocId;
   if (!employeeUid || !employeeDocId) {
     return json(400, { ok: false, message: "invalid_employee" });
@@ -2424,7 +2443,7 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
   try {
     const replay = await readAttendanceOperation(db,operationId);
     if (replay) {
-      if (replay.request_hash !== requestHash || replay.employee_uid !== employeeUid ||
+      if (replay.request_hash !== requestHash || replay.employee_id !== employeeDocId ||
           JSON.parse(replay.actor_json).uid !== requester.uid || replay.salon_id !== salonId) {
         return json(409,{ok:false,message:"attendance_operation_key_conflict"});
       }
@@ -2475,11 +2494,11 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
       .prepare(
         `SELECT id, type, server_time, work_date
          FROM attendance_records
-         WHERE employee_uid = ? AND result = 'allowed'
+         WHERE ${attendanceOwnerSql} AND result = 'allowed'
            AND COALESCE(work_date, date(server_time, '+3 hours')) = ?
          ORDER BY server_time ASC, id ASC`
       )
-      .bind(employeeUid, date)
+      .bind(employeeUid, employeeDocId, employeeDocId, date)
       .all();
     const existingRows = existingResult.results || [];
     const dayExists = existingRows.length > 0;
@@ -2560,7 +2579,7 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
       adjustedByUid: requester.uid,
       adjustedByEmail: requester.email || null,
       adjustedAt: new Date().toISOString(),
-      canonicalEmployeeUid: employeeUid,
+      canonicalEmployeeUid: identity.employeeUid || null,
       canonicalEmployeeId: employeeDocId,
     });
     const now = new Date().toISOString();
@@ -2573,24 +2592,12 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
           db
             .prepare(
               `UPDATE attendance_records
-               SET employee_uid = ?, employee_doc_id = ?,
-                   server_time = ?, client_time = ?, source = ?,
-                   updated_at = ?, created_by_uid = ?, created_by_email = ?,
-                   created_by_role = ?, work_date = ?
-               WHERE id = ?`
+               SET server_time = ?, client_time = ?, source = ?, updated_at = ?, work_date = ?
+               WHERE id = ? AND ${attendanceOwnerSql}`
             )
             .bind(
-              employeeUid,
-              employeeDocId,
-              operation.serverTime,
-              operation.serverTime,
-              source,
-              now,
-              requester.uid,
-              requester.email || null,
-              normalizeText(requester.runtime?.role) || "hr",
-              date,
-              operation.existingId
+              operation.serverTime, operation.serverTime, source, now, date,
+              operation.existingId, employeeUid, employeeDocId, employeeDocId
             )
         );
         changed.push({
@@ -2668,18 +2675,18 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
                  checkout_deadline_at = NULL,
                  expired_incomplete = 0,
                  updated_at = ?
-             WHERE employee_uid = ? AND last_record_id IN (${placeholders})`
+             WHERE ${attendanceOwnerSql} AND last_record_id IN (${placeholders})`
           )
-          .bind(now, employeeUid, ...clearIds)
+          .bind(now, employeeUid, employeeDocId, employeeDocId, ...clearIds)
       );
       statements.push(
         db
           .prepare(
             `DELETE FROM attendance_records
-             WHERE employee_uid = ? AND id IN (${placeholders})
+             WHERE ${attendanceOwnerSql} AND id IN (${placeholders})
                AND COALESCE(work_date, date(server_time, '+3 hours')) = ?`
           )
-          .bind(employeeUid, ...clearIds, date)
+          .bind(employeeUid, employeeDocId, employeeDocId, ...clearIds, date)
       );
     }
 
@@ -2743,11 +2750,11 @@ export async function clearAttendanceRecordsForDay({
         .prepare(
           `SELECT id
            FROM attendance_records
-           WHERE employee_uid = ?
+           WHERE ${attendanceOwnerSql}
              AND id IN (${placeholders})
              AND COALESCE(work_date, date(server_time, '+3 hours')) = ?`
         )
-        .bind(employeeUid, ...normalizedRecordIds, date)
+        .bind(employeeUid, employeeDocId, employeeDocId, ...normalizedRecordIds, date)
         .all();
       idsToClear = (result.results || [])
         .map((row) => normalizeText(row.id))
@@ -2760,11 +2767,11 @@ export async function clearAttendanceRecordsForDay({
         .prepare(
           `SELECT id
            FROM attendance_records
-           WHERE employee_uid = ?
+           WHERE ${attendanceOwnerSql}
              AND server_time IN (${placeholders})
              AND COALESCE(work_date, date(server_time, '+3 hours')) = ?`
         )
-        .bind(employeeUid, ...normalizedServerTimes, date)
+        .bind(employeeUid, employeeDocId, employeeDocId, ...normalizedServerTimes, date)
         .all();
       idsToClear = (result.results || [])
         .map((row) => normalizeText(row.id))
@@ -2776,10 +2783,10 @@ export async function clearAttendanceRecordsForDay({
         .prepare(
           `SELECT id
            FROM attendance_records
-           WHERE employee_uid = ?
+           WHERE ${attendanceOwnerSql}
              AND COALESCE(work_date, date(server_time, '+3 hours')) = ?`
         )
-        .bind(employeeUid, date)
+        .bind(employeeUid, employeeDocId, employeeDocId, date)
         .all();
       idsToClear = (result.results || [])
         .map((row) => normalizeText(row.id))
@@ -2812,16 +2819,16 @@ export async function clearAttendanceRecordsForDay({
                checkout_deadline_at = NULL,
                expired_incomplete = 0,
                updated_at = ?
-           WHERE employee_uid = ? AND last_record_id IN (${idPlaceholders})`
+           WHERE ${attendanceOwnerSql} AND last_record_id IN (${idPlaceholders})`
         )
-        .bind(now, employeeUid, ...idsToClear),
+        .bind(now, employeeUid, employeeDocId, employeeDocId, ...idsToClear),
       db
         .prepare(
           `DELETE FROM attendance_records
-           WHERE employee_uid = ? AND id IN (${idPlaceholders})
+           WHERE ${attendanceOwnerSql} AND id IN (${idPlaceholders})
              AND COALESCE(work_date, date(server_time, '+3 hours')) = ?`
         )
-        .bind(employeeUid, ...idsToClear, date),
+        .bind(employeeUid, employeeDocId, employeeDocId, ...idsToClear, date),
       ...attendanceDeviceAssignmentReconcileStatements(employeeUid, now).map(({ sql, params }) =>
         db.prepare(sql).bind(...params)
       ),
@@ -3162,6 +3169,8 @@ async function recordAttendance({
     type,
     now,
   });
+  // Carry an open administrative shift into the first authenticated punch.
+  await adoptCoreAttendanceState(db, requester.uid, employeeDocId);
   const effectiveState = await readEffectiveAttendanceState({
     db,
     directoryDb,
@@ -3257,7 +3266,7 @@ async function recordAttendance({
         previousDeviceId,
         deviceContext,
       });
-      const existingAllowedCheckIn = initialReason === "check_in_window_closed" ? await db.prepare(`SELECT id FROM attendance_records WHERE employee_uid = ? AND employee_doc_id = ? AND type = 'check_in' AND result = 'allowed' AND COALESCE(work_date, date(server_time, '+3 hours')) = ? LIMIT 1`).bind(requester.uid, employeeDocId, policyDecision.dateKey).first() : null;
+      const existingAllowedCheckIn = initialReason === "check_in_window_closed" ? await db.prepare(`SELECT id FROM attendance_records WHERE employee_uid IN (?, employee_doc_id) AND employee_doc_id = ? AND type = 'check_in' AND result = 'allowed' AND COALESCE(work_date, date(server_time, '+3 hours')) = ? LIMIT 1`).bind(requester.uid, employeeDocId, policyDecision.dateKey).first() : null;
       if (initialReason === "check_in_window_closed" && !existingAllowedCheckIn) {
         await markAutomaticLockAbsence(
           directoryDb,
@@ -3337,7 +3346,7 @@ async function recordAttendance({
             last_location_accuracy = ?, last_zone_id = ?, updated_at = ?,
             work_date = ?, shift_end_at = ?, checkout_deadline_at = ?,
             expired_incomplete = 0
-        WHERE employee_uid = ? AND ${stateUpdateWhere} AND last_record_id IS ? AND (? <> 'check_in' OR NOT EXISTS (SELECT 1 FROM attendance_records r WHERE r.employee_uid = attendance_state.employee_uid AND r.type = 'check_in' AND r.result = 'allowed' AND COALESCE(r.work_date, date(r.server_time, '+3 hours')) = ?))
+        WHERE employee_uid = ? AND employee_doc_id = ? AND ${stateUpdateWhere} AND last_record_id IS ? AND (? <> 'check_in' OR NOT EXISTS (SELECT 1 FROM attendance_records r WHERE r.employee_doc_id = attendance_state.employee_doc_id AND r.type = 'check_in' AND r.result = 'allowed' AND COALESCE(r.work_date, date(r.server_time, '+3 hours')) = ?))
       `
         )
         .bind(
@@ -3354,7 +3363,7 @@ async function recordAttendance({
           stateWorkDate || null,
           stateShiftEndAt,
           stateCheckoutDeadlineAt,
-          requester.uid, effectiveState?.last_record_id || null, type, stateWorkDate
+          requester.uid, employeeDocId, effectiveState?.last_record_id || null, type, stateWorkDate
         ),
       db
         .prepare(
@@ -3520,25 +3529,35 @@ async function readAttendanceState(db, uid) {
     .first();
 }
 
-async function rebuildAttendanceState(db, employeeUid) {
+async function adoptCoreAttendanceState(db, employeeUid, employeeId) {
+  if (employeeId && employeeUid !== employeeId) {
+    await db.prepare("UPDATE OR IGNORE attendance_state SET employee_uid = ? WHERE employee_uid = ? AND employee_doc_id = ?")
+      .bind(employeeUid, employeeId, employeeId).run();
+  }
+}
+
+async function rebuildAttendanceState(db, employeeUid, employeeId) {
+  await adoptCoreAttendanceState(db, employeeUid, employeeId);
+  const state = await readAttendanceState(db, employeeUid);
+  if (state && state.employee_doc_id !== employeeId) throw new Error("attendance_state_owner_conflict");
   const latest = await db
     .prepare(
       `
       SELECT employee_uid, employee_doc_id, type, id, server_time, work_date,
              location_lat, location_lng, location_accuracy, zone_id, shift_end_at, checkout_deadline_at
       FROM attendance_records
-      WHERE employee_uid = ? AND result = 'allowed'
+      WHERE ${attendanceOwnerSql} AND result = 'allowed'
       ORDER BY server_time DESC, id DESC
       LIMIT 1
     `
     )
-    .bind(employeeUid)
+    .bind(employeeUid, employeeId, employeeId)
     .first();
 
   if (!latest) {
     await db
-      .prepare("DELETE FROM attendance_state WHERE employee_uid = ?")
-      .bind(employeeUid)
+      .prepare("DELETE FROM attendance_state WHERE employee_uid = ? AND employee_doc_id = ?")
+      .bind(employeeUid, employeeId)
       .run();
     return;
   }
@@ -3567,10 +3586,11 @@ async function rebuildAttendanceState(db, employeeUid) {
         shift_end_at = excluded.shift_end_at,
         checkout_deadline_at = excluded.checkout_deadline_at,
         expired_incomplete = excluded.expired_incomplete
+      WHERE attendance_state.employee_doc_id = excluded.employee_doc_id
     `
     )
     .bind(
-      latest.employee_uid,
+      employeeUid,
       latest.employee_doc_id,
       latest.type === "check_in" ? "checked_in" : "checked_out",
       latest.type,

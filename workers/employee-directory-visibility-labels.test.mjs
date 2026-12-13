@@ -7,7 +7,7 @@ const helperSource = readFileSync("src/pages/dashboardEmployees/employeeDirector
 const transpiled = ts.transpileModule(helperSource, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
 }).outputText;
-const { employeeWorkState, employeeDirectoryVisibility, employeeLoginState } =
+const { employeeSection, employeeWorkState, employeeDirectoryVisibility, employeeLoginState } =
   await import("data:text/javascript;base64," + Buffer.from(transpiled).toString("base64"));
 
 const panel = readFileSync("src/pages/dashboardEmployees/EmployeeListPanel.tsx", "utf8");
@@ -67,4 +67,12 @@ test("employee directory labels have translations", () => {
     "الحالة الوظيفية", "على رأس العمل", "متوقفة عن العمل", "حالة الإجازة غير متاحة", "حساب الدخول", "مفعل", "معطل"]) {
     assert.ok(translations.includes('"'+label+'":'), label);
   }
+});
+
+test("direct links and clicks resolve the same editor sections and stats", () => {
+  assert.deepEqual(employeeSection("files"), employeeSection("profile"));
+  assert.deepEqual(employeeSection("shifts"), employeeSection("booking"));
+  assert.deepEqual(employeeSection("payroll"), { section: "payroll", modal: "stats", stats: "payroll" });
+  assert.deepEqual(employeeSection("leave"), { section: "leave", modal: "stats", stats: "stats" });
+  assert.equal(employeeSection("attendance").section, "attendance");
 });

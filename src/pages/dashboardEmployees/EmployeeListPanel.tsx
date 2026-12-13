@@ -26,10 +26,7 @@ import {
 import { useEmployeeLanguage } from "./employeeLanguage";
 import { employeeDirectoryVisibility, employeeLoginState, employeeWorkState } from "./employeeDirectoryStatus";
 import { useLocation, useNavigate } from "react-router-dom";
-import {
-  clearEmployeeOnboardingDraft,
-  readEmployeeOnboardingDraft,
-} from "../../services/employeeOnboardingDraft";
+
 
 type EmployeeListPanelProps = {
   qText: string;
@@ -48,7 +45,7 @@ type EmployeeListPanelProps = {
   onEmploymentFilterChange: (value: "all" | "working" | "leave" | "ended" | "inactive" | "unknown") => void;
   onDirectoryVisibilityChange: (value: "visible" | "hidden" | "all") => void;
   onSpecialtyFilterChange: (value: string) => void;
-  onCreateEmployee: () => void;
+  onCreateEmployee: (applicationId?: string) => void;
   onOpenEmployee: (staff: StaffPublicUi) => void;
 };
 
@@ -139,20 +136,21 @@ export default function EmployeeListPanel({
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get("create") !== "1") return;
+    if (params.get("create") !== "1") {
+      recruitmentHandoffRef.current = "";
+      return;
+    }
 
     const applicationId = cleanText(params.get("applicationId"));
     if (!applicationId || recruitmentHandoffRef.current === applicationId) return;
 
-    const draft = readEmployeeOnboardingDraft(applicationId);
-    if (!draft || !canManage) {
-      clearEmployeeOnboardingDraft();
+    if (!canManage) {
       navigate("/dashboard/employees", { replace: true });
       return;
     }
 
     recruitmentHandoffRef.current = applicationId;
-    onCreateEmployee();
+    onCreateEmployee(applicationId);
   }, [canManage, location.search, navigate, onCreateEmployee]);
 
   const hasActiveFilters =
@@ -378,7 +376,7 @@ export default function EmployeeListPanel({
                 {t("إعادة ضبط الفلاتر")}
               </button>
             ) : canManage ? (
-              <button className="dsv2-btn dsv2-btn--primary" type="button" onClick={onCreateEmployee}>
+              <button className="dsv2-btn dsv2-btn--primary" type="button" onClick={() => onCreateEmployee()}>
                 {t("إضافة موظفة")}
               </button>
             ) : null

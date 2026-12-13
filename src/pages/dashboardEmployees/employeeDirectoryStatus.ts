@@ -1,4 +1,13 @@
-import type { StaffPublicUi } from "./shared";
+import type { EmployeeModalTab, EmployeeSplitTab, StaffPublicUi } from "./shared";
+
+/** Direct links, tab clicks and permission checks must resolve to the same section. */
+export function employeeSection(tab: EmployeeSplitTab) {
+  const section = tab === "shifts" ? "booking" : tab === "files" ? "profile" : tab;
+  const stats = section === "payroll" ? "payroll" : section === "leave" ? "stats" : null;
+  const modal: EmployeeModalTab = stats ? "stats" :
+    section === "booking" || section === "profile" || section === "services" ? section : "basic";
+  return { section, modal, stats } as const;
+}
 
 export type EmployeeWorkState = "working" | "leave" | "ended" | "inactive" | "unknown";
 

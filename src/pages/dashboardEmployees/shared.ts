@@ -1,8 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { type BookingStatus } from "../../types/bookingRecord";
-import {
-  type StaffOvertimeHoursBasis,
-  type StaffPayrollMethod,
+import type { BookingStatus } from "../../types/bookingRecord";
+import type {
+  StaffOvertimeHoursBasis,
+  StaffPayrollMethod,
 } from "../../helpers/hr/payrollProfileConfig";
 
 export type UiRole = "owner" | "admin" | "hr" | "reception" | "staff" | "client" | "guest";

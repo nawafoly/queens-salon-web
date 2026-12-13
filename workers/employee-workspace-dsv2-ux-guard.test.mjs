@@ -234,7 +234,7 @@ test("Staff Management tab visibility is account-controlled and route-enforced",
   );
   assert.match(
     employees,
-    /allowedRouteSection !== resolvedRouteSection/
+    /allowedRouteSection !== routeSection[\s\S]*?navigate\([\s\S]*?replace: true[\s\S]*?selectEmployeeSection\(allowedRouteSection\)/
   );
 
   assert.match(accounts, /Allowed Staff Management tabs/);

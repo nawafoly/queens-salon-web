@@ -1,3 +1,5 @@
+import ShiftControlSection from "../dashboardEmployees/ShiftControlSection";
+import { EmployeeLanguageProvider } from "../dashboardEmployees/employeeLanguage";
 import DashboardNumberInputV2 from "../../components/dashboard-v2/DashboardNumberInputV2";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -609,6 +611,12 @@ export default function SettingsAttendance({ hasAdminPower, language = "ar" }: P
           </div>
         </div>
       </section>
+
+      {hasAdminPower && (
+        <EmployeeLanguageProvider language={language}>
+          <ShiftControlSection isVisible templatesOnly employeeId="" canManage={hasAdminPower} />
+        </EmployeeLanguageProvider>
+      )}
 
       <section className="settings-attendance-v2-metrics" aria-label={t("ملخص إعدادات الحضور")}>
         {stats.map((item) => (

@@ -9,7 +9,9 @@ export type EmployeeOnboardingDraft = {
   phone: string;
   role: EmployeeOnboardingRole;
   bio: string;
-  source: "recruitment";
+  source: "recruitment" | "manual";
+  createLogin?: boolean;
+  employeeId?: string;
 };
 
 function cleanText(value: unknown) {
@@ -24,46 +26,49 @@ function normalizeRole(value: unknown): EmployeeOnboardingRole {
   return "staff";
 }
 
-export function writeEmployeeOnboardingDraft(input: EmployeeOnboardingDraft) {
-  if (typeof window === "undefined") return;
-  const draft: EmployeeOnboardingDraft = {
-    applicationId: cleanText(input.applicationId),
-    displayName: cleanText(input.displayName),
-    email: cleanText(input.email).toLowerCase(),
-    phone: cleanText(input.phone),
-    role: normalizeRole(input.role),
-    bio: cleanText(input.bio),
-    source: "recruitment",
-  };
-  window.sessionStorage.setItem(EMPLOYEE_ONBOARDING_DRAFT_KEY, JSON.stringify(draft));
+
+function draftKey(actor: string, applicationId: string) {
+  if (!cleanText(actor)) throw new Error("employee_draft_session_required");
+  return EMPLOYEE_ONBOARDING_DRAFT_KEY + ".v2." + JSON.stringify([actor, applicationId]);
 }
 
-export function readEmployeeOnboardingDraft(expectedApplicationId = "") {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(EMPLOYEE_ONBOARDING_DRAFT_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<EmployeeOnboardingDraft> | null;
-    if (!parsed || parsed.source !== "recruitment") return null;
+// Explicit allowlist. Never persist passwords, authentication state or payroll fields.
+function normalizeDraft(value: Partial<EmployeeOnboardingDraft>): EmployeeOnboardingDraft {
+  const applicationId = cleanText(value.applicationId);
+  const id = cleanText(value.employeeId);
+  return {
+    applicationId,
+    displayName: cleanText(value.displayName),
+    email: cleanText(value.email).toLowerCase(),
+    phone: cleanText(value.phone),
+    role: normalizeRole(value.role),
+    bio: cleanText(value.bio),
+    source: applicationId ? "recruitment" : "manual",
+    createLogin: typeof value.createLogin === "boolean" ? value.createLogin : undefined,
+    employeeId: /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id) ? id : undefined,
+  };
+}
 
-    const draft: EmployeeOnboardingDraft = {
-      applicationId: cleanText(parsed.applicationId),
-      displayName: cleanText(parsed.displayName),
-      email: cleanText(parsed.email).toLowerCase(),
-      phone: cleanText(parsed.phone),
-      role: normalizeRole(parsed.role),
-      bio: cleanText(parsed.bio),
-      source: "recruitment",
-    };
-    const expected = cleanText(expectedApplicationId);
-    if (!draft.applicationId || (expected && draft.applicationId !== expected)) return null;
-    return draft;
+export function writeEmployeeOnboardingDraft(input: EmployeeOnboardingDraft, actor: string) {
+  const draft = normalizeDraft(input);
+  window.sessionStorage.setItem(draftKey(actor, draft.applicationId), JSON.stringify(draft));
+}
+
+export function readEmployeeOnboardingDraft(applicationId: string, actor: string) {
+  try {
+    const raw = window.sessionStorage.getItem(draftKey(actor, applicationId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.applicationId !== applicationId ||
+        parsed.source !== (applicationId ? "recruitment" : "manual")) return null;
+    return normalizeDraft(parsed);
   } catch {
     return null;
   }
 }
 
-export function clearEmployeeOnboardingDraft() {
-  if (typeof window === "undefined") return;
-  window.sessionStorage.removeItem(EMPLOYEE_ONBOARDING_DRAFT_KEY);
+export function clearEmployeeOnboardingDraft(applicationId: string, actor: string, employeeId: string) {
+  if (employeeId && readEmployeeOnboardingDraft(applicationId, actor)?.employeeId === employeeId) {
+    window.sessionStorage.removeItem(draftKey(actor, applicationId));
+  }
 }

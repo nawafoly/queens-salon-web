@@ -60,6 +60,25 @@
   cursor: pointer;
 }
 
+/* The period is a V2 select wrapper, not a native select. */
+.dashboard-v2 .dsv2-time-v2--12h .dsv2-time-v2__period.dsv2-select-v2 {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.dashboard-v2 .dsv2-time-v2--12h .dsv2-time-v2__period .dsv2-select-v2__trigger {
+  width: 100%;
+  min-width: 0;
+  padding-inline: 6px;
+  gap: 4px;
+}
+.dashboard-v2 .dsv2-time-v2--12h .dsv2-time-v2__period .dsv2-select-v2__value {
+  flex: 1 1 auto;
+  min-width: 1em;
+  text-align: center;
+  overflow: visible;
+}
+
 .dashboard-v2 .dsv2-time-v2__period:focus-visible {
   outline: 2px solid rgba(var(--dsv2-gold-rgb), 0.28);
   outline-offset: 2px;

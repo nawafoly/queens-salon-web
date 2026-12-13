@@ -24,9 +24,11 @@ const request = value => new Request('https://test.invalid/attendance/admin-adju
 const adjust = (attendance,core,value) => adjustAttendanceRecords(request(body(value)),attendance,core,'main',actor);
 const due = attendance => attendance.prepare("UPDATE attendance_operations SET next_attempt_at='2000-01-01',lease_until=NULL WHERE status<>'completed'").run();
 
-async function lockedFixture(t,status='paid') {
+async function lockedFixture(t,status='paid',coreOnly=false) {
   const {attendance,core} = await fixture(t);
-  await adjust(attendance,core,{checkInTime:'09:00',checkOutTime:'16:00',operationId:'seed'});
+  if (coreOnly) await core.prepare("UPDATE employee_profiles SET firebase_uid=NULL WHERE id='test-employee'").run();
+  const seed = await adjust(attendance,core,{employeeUid:coreOnly ? undefined : 'test-uid',checkInTime:'09:00',checkOutTime:'16:00',operationId:'seed'});
+  assert.equal(seed.status,200);
   const options = {externalAttendanceDb:attendance};
   const entry = await upsertPayrollEntry(core,'main',{id:'test-payroll',employeeId:'test-employee',payrollMonth:'2026-08',skipTargetBonus:true},actor,options);
   await approvePayrollEntry(core,'main',entry.id,actor,options);
@@ -51,6 +53,27 @@ async function fixture(t,status='draft') {
   ]);
   return {attendance,core};
 }
+
+test('Core-only paid correction remains serialized and settles once after linking', async t => {
+  const {attendance,core,entry} = await lockedFixture(t,'paid',true);
+  const offline = {...core, prepare(sql) {
+    if (sql.includes('FROM payroll_entries')) throw new Error('ISOLATED_CORE_OFFLINE');
+    return core.prepare(sql);
+  }};
+  const correction = {employeeUid:undefined,checkInTime:'08:00',operationId:'before-link'};
+  assert.equal((await adjust(attendance,offline,correction)).status,202);
+  await core.prepare("UPDATE employee_profiles SET firebase_uid='test-uid' WHERE id='test-employee'").run();
+  const competing = await adjust(attendance,core,{checkInTime:'07:30',operationId:'after-link'});
+  assert.equal(competing.status,409);
+  assert.equal((await competing.json()).message,'attendance_employee_reconciliation_pending');
+  await due(attendance);
+  await recoverPendingAttendanceOperations(attendance,core);
+  assert.equal((await adjust(attendance,core,correction)).status,200);
+  assert.equal((await attendance.prepare("SELECT count(*) n FROM attendance_records").first()).n,2);
+  const adjustments = await core.prepare("SELECT amount_halalas FROM payroll_carryover_adjustments WHERE status='pending'").all();
+  assert.deepEqual(adjustments.results.map(row => row.amount_halalas),[1250]);
+  assert.deepEqual(await core.prepare('SELECT * FROM payroll_entries WHERE id=?').bind(entry.id).first(),entry);
+});
 
 test('real migrations support durable attendance operations and canonical payroll', async t => {
   const {attendance,core} = await fixture(t);

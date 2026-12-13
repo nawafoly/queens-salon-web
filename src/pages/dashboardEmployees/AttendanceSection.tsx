@@ -2172,8 +2172,7 @@ export default function AttendanceSection({
     loading ||
     Boolean(error) ||
     attendanceCoreBlocked ||
-    !isCoreEmployeeIdentifier(employeeId) ||
-    !cleanText(attendanceFirebaseUid);
+    !isCoreEmployeeIdentifier(employeeId);
 
   const restActionSelectedShift =
     coreResolvedShiftsByDate[cleanText(selectedDate)] || null;
@@ -2287,7 +2286,7 @@ export default function AttendanceSection({
     if (!recordIds.length && !serverTimes.length) serverTimes.push(currentTime);
 
     const employeeUid = cleanText(attendanceFirebaseUid);
-    if (!employeeUid || !isCoreEmployeeIdentifier(employeeId)) {
+    if (!isCoreEmployeeIdentifier(employeeId)) {
       setPunchClearError("Canonical attendance identity unavailable");
       return;
     }

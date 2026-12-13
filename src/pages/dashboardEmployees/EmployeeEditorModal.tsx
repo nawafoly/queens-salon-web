@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useCallback, useRef, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useNavigate } from "react-router-dom";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowsRotate, faUserSlash } from "@fortawesome/free-solid-svg-icons";
 import type { IconDefinition } from "@fortawesome/fontawesome-svg-core";
@@ -12,14 +12,14 @@ import {
 import { usePermissions } from "../../security/PermissionContext";
 import { useEmployeeLanguage } from "./employeeLanguage";
 import {
-  clearEmployeeOnboardingQueue,
+  type PendingEmployeeOnboarding,
   makeEmployeeTempPassword,
-  queueEmployeeOnboarding,
   type EmployeeOnboardingRole,
 } from "../../services/employeeOnboardingCoordinator";
 import {
   clearEmployeeOnboardingDraft,
   readEmployeeOnboardingDraft,
+  writeEmployeeOnboardingDraft,
 } from "../../services/employeeOnboardingDraft";
 import {
   normalizeSpecialties,
@@ -29,7 +29,8 @@ import {
 } from "./shared";
 
 export type EmployeeSaveOptions = {
-  createLogin?: boolean;
+  onboarding?: PendingEmployeeOnboarding;
+  onVerified?: () => void;
 };
 
 export type EmployeeEditorModalProps = {
@@ -41,6 +42,10 @@ export type EmployeeEditorModalProps = {
   editId: string | null;
   editingStaff: StaffPublicUi | null;
   name: string;
+  draftBio?: string;
+  draftActor?: string;
+  draftId?: string;
+  draftApplication?: string;
   modalTab: EmployeeModalTab;
   modalTabs: Array<{ key: EmployeeModalTab; label: string }>;
   activeTab?: EmployeeSplitTab;
@@ -75,6 +80,10 @@ export default function EmployeeEditorModal({
   editId,
   editingStaff,
   name,
+  draftBio = "",
+  draftActor = "",
+  draftId = "",
+  draftApplication = "",
   modalTab,
   modalTabs,
   activeTab = "basic",
@@ -91,7 +100,7 @@ export default function EmployeeEditorModal({
 }: EmployeeEditorModalProps) {
   const { t } = useEmployeeLanguage();
   const { hasAnyPermission } = usePermissions();
-  const location = useLocation();
+
   const navigate = useNavigate();
   const isCreateMode = !editId;
   const employeeName = String(editingStaff?.name || name || "").trim();
@@ -105,31 +114,54 @@ export default function EmployeeEditorModal({
   const [temporaryPassword, setTemporaryPassword] = useState(() => makeEmployeeTempPassword());
   const [accountError, setAccountError] = useState("");
 
+  const [hydrated, setHydrated] = useState("");
+  const verified = useRef(false);
   useEffect(() => {
-    if (!isOpen || !isCreateMode) return;
-    clearEmployeeOnboardingQueue();
-    const params = new URLSearchParams(location.search);
-    const recruitmentDraft =
-      params.get("create") === "1"
-        ? readEmployeeOnboardingDraft(String(params.get("applicationId") || "").trim())
-        : null;
-    setCreateLogin(canProvisionAccount);
-    setAccountEmail(recruitmentDraft?.email || "");
-    setAccountPhone(recruitmentDraft?.phone || "");
-    setAccountRole(recruitmentDraft?.role || "staff");
+    if (!isOpen || !isCreateMode || !draftId) {
+      setHydrated("");
+      return;
+    }
+    verified.current = false;
+    const draft = readEmployeeOnboardingDraft(draftApplication, draftActor);
+    setCreateLogin(canProvisionAccount && (draft?.createLogin ?? true));
+    setAccountEmail(draft?.email || "");
+    setAccountPhone(draft?.phone || "");
+    setAccountRole(draft?.role || "staff");
     setTemporaryPassword(makeEmployeeTempPassword());
     setAccountError("");
-  }, [canProvisionAccount, isCreateMode, isOpen, location.search]);
+    setHydrated(draftId);
+  }, [canProvisionAccount, isCreateMode, isOpen, draftId, draftActor, draftApplication]);
+
+  const persistDraft = useCallback(() => {
+    if (!isCreateMode || !isOpen || !draftId || hydrated !== draftId || verified.current) return true;
+    try {
+      writeEmployeeOnboardingDraft({
+        source: draftApplication ? "recruitment" : "manual",
+        applicationId: draftApplication, employeeId: draftId, createLogin,
+        displayName: name, bio: draftBio, email: accountEmail, phone: accountPhone, role: accountRole,
+      }, draftActor);
+      return true;
+    } catch {
+      setAccountError(t("تعذر حفظ المسودة. أبقي النافذة مفتوحة وحاولي مجددًا."));
+      return false;
+    }
+  }, [accountEmail, accountPhone, accountRole, createLogin, draftActor, draftApplication,
+    draftBio, draftId, hydrated, isCreateMode, isOpen, name, t]);
+
+  useEffect(() => { persistDraft(); }, [persistDraft]);
 
   const finishRecruitmentHandoff = () => {
-    const params = new URLSearchParams(location.search);
-    if (params.get("create") !== "1") return;
-    clearEmployeeOnboardingDraft();
-    navigate("/dashboard/employees", { replace: true });
+    verified.current = true;
+    try {
+      clearEmployeeOnboardingDraft(draftApplication, draftActor, draftId);
+    } catch {
+      // Storage may become unavailable after the verified server commit.
+    }
   };
 
   const handleClose = () => {
-    finishRecruitmentHandoff();
+    if (busy || !persistDraft()) return;
+    if (isCreateMode && draftApplication) navigate("/dashboard/employees", { replace: true });
     onClose();
   };
 
@@ -179,21 +211,12 @@ export default function EmployeeEditorModal({
       }
     }
 
-    queueEmployeeOnboarding({
-      createLogin,
-      displayName: name.trim(),
-      email,
-      phone,
-      role: accountRole,
-      password,
+    await onSave({
+      onboarding: createLogin ? {
+        createLogin, displayName: name.trim(), email, phone, role: accountRole, password,
+      } : undefined,
+      onVerified: finishRecruitmentHandoff,
     });
-
-    try {
-      await onSave({ createLogin });
-      finishRecruitmentHandoff();
-    } finally {
-      clearEmployeeOnboardingQueue();
-    }
   };
 
   const footer = (
@@ -246,7 +269,7 @@ export default function EmployeeEditorModal({
       eyebrow={isCreateMode ? t("إدارة الموظفات") : t("الملف الحالي")}
       description={
         isCreateMode
-          ? t("أكملي بيانات الموظفة، ثم أنشئي ملفها وحساب الدخول من نفس العملية.")
+          ? t("أكملي بيانات الموظفة. يمكنك إنشاء حساب دخول الآن أو ربطه لاحقًا.")
           : t("تعديل بيانات الموظفة من نافذة موحدة.")
       }
       size="xl"
@@ -262,13 +285,7 @@ export default function EmployeeEditorModal({
           <span className="dsv2-badge">{specialtiesCount > 0 ? `${specialtiesCount} ${t("الخدمات")}` : t("بدون خدمات")}</span>
         </div>
       ) : (
-        <section className="employees-v2-editor__create-intro" aria-label={t("عملية إضافة الموظفة")}>
-          <span className="dsv2-badge dsv2-badge--gold">{t("عملية موحدة")}</span>
-          <div>
-            <strong>{t("ملف الموظفة وحساب الدخول في مكان واحد")}</strong>
-            <p>{t("أكملي الأقسام بالترتيب المناسب لك. النظام ينشئ ويربط حساب الدخول تلقائيًا بدون أي معرّفات أو خطوات تقنية يدوية.")}</p>
-          </div>
-        </section>
+        null
       )}
 
       <nav className="employees-v2-editor__tabs" role="tablist" aria-label={t("أقسام ملف الموظفة")}>
@@ -319,81 +336,83 @@ export default function EmployeeEditorModal({
               </p>
             ) : null}
 
-            <div className="employee-onboarding-account__grid">
-              <DashboardFieldV2
-                id="employee-onboarding-email"
-                label={t("البريد الإلكتروني")}
-                required={createLogin}
-                hint={createLogin ? t("سيستخدم لتسجيل الدخول واستعادة كلمة المرور.") : t("اختياري إذا لم يتم إنشاء حساب دخول.")}
-              >
-                <input
+            {createLogin && canProvisionAccount && (
+              <div className="employee-onboarding-account__grid">
+                <DashboardFieldV2
                   id="employee-onboarding-email"
-                  className="dsv2-input"
-                  type="email"
-                  autoComplete="off"
-                  value={accountEmail}
-                  onChange={(event) => {
-                    setAccountEmail(event.target.value);
-                    setAccountError("");
-                  }}
-                  disabled={busy}
-                  placeholder="name@example.com"
-                />
-              </DashboardFieldV2>
-
-              <DashboardFieldV2 id="employee-onboarding-phone" label={t("رقم الجوال")}>
-                <input
-                  id="employee-onboarding-phone"
-                  className="dsv2-input"
-                  type="tel"
-                  autoComplete="off"
-                  value={accountPhone}
-                  onChange={(event) => setAccountPhone(event.target.value)}
-                  disabled={busy}
-                  placeholder="+9665XXXXXXXX"
-                />
-              </DashboardFieldV2>
-
-              <DashboardFieldV2 id="employee-onboarding-role" label={t("الدور")} required={createLogin}>
-                <DashboardSelectV2
-                  value={accountRole}
-                  options={ACCOUNT_ROLE_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))}
-                  onChange={(value) => setAccountRole(value as EmployeeOnboardingRole)}
-                  disabled={!createLogin || busy}
-                />
-              </DashboardFieldV2>
-
-              <DashboardFieldV2
-                id="employee-onboarding-password"
-                label={t("كلمة المرور المؤقتة")}
-                required={createLogin}
-                hint={t("يمكن للموظفة تغييرها لاحقًا.")}
-              >
-                <div className="employee-onboarding-account__password">
+                  label={t("البريد الإلكتروني")}
+                  required={createLogin}
+                  hint={createLogin ? t("سيستخدم لتسجيل الدخول واستعادة كلمة المرور.") : t("اختياري إذا لم يتم إنشاء حساب دخول.")}
+                >
                   <input
-                    id="employee-onboarding-password"
+                    id="employee-onboarding-email"
                     className="dsv2-input"
-                    type="text"
-                    autoComplete="new-password"
-                    value={temporaryPassword}
+                    type="email"
+                    autoComplete="off"
+                    value={accountEmail}
                     onChange={(event) => {
-                      setTemporaryPassword(event.target.value);
+                      setAccountEmail(event.target.value);
                       setAccountError("");
                     }}
+                    disabled={busy}
+                    placeholder="name@example.com"
+                  />
+                </DashboardFieldV2>
+
+                <DashboardFieldV2 id="employee-onboarding-phone" label={t("رقم الجوال")}>
+                  <input
+                    id="employee-onboarding-phone"
+                    className="dsv2-input"
+                    type="tel"
+                    autoComplete="off"
+                    value={accountPhone}
+                    onChange={(event) => setAccountPhone(event.target.value)}
+                    disabled={busy}
+                    placeholder="+9665XXXXXXXX"
+                  />
+                </DashboardFieldV2>
+
+                <DashboardFieldV2 id="employee-onboarding-role" label={t("الدور")} required={createLogin}>
+                  <DashboardSelectV2
+                    value={accountRole}
+                    options={ACCOUNT_ROLE_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))}
+                    onChange={(value) => setAccountRole(value as EmployeeOnboardingRole)}
                     disabled={!createLogin || busy}
                   />
-                  <button
-                    className="dsv2-btn dsv2-btn--secondary"
-                    type="button"
-                    disabled={!createLogin || busy}
-                    onClick={() => setTemporaryPassword(makeEmployeeTempPassword())}
-                  >
-                    <FontAwesomeIcon icon={faArrowsRotate} />
-                    {t("توليد")}
-                  </button>
-                </div>
-              </DashboardFieldV2>
-            </div>
+                </DashboardFieldV2>
+
+                <DashboardFieldV2
+                  id="employee-onboarding-password"
+                  label={t("كلمة المرور المؤقتة")}
+                  required={createLogin}
+                  hint={t("يمكن للموظفة تغييرها لاحقًا.")}
+                >
+                  <div className="employee-onboarding-account__password">
+                    <input
+                      id="employee-onboarding-password"
+                      className="dsv2-input"
+                      type="password"
+                      autoComplete="new-password"
+                      value={temporaryPassword}
+                      onChange={(event) => {
+                        setTemporaryPassword(event.target.value);
+                        setAccountError("");
+                      }}
+                      disabled={!createLogin || busy}
+                    />
+                    <button
+                      className="dsv2-btn dsv2-btn--secondary"
+                      type="button"
+                      disabled={!createLogin || busy}
+                      onClick={() => setTemporaryPassword(makeEmployeeTempPassword())}
+                    >
+                      <FontAwesomeIcon icon={faArrowsRotate} />
+                      {t("توليد")}
+                    </button>
+                  </div>
+                </DashboardFieldV2>
+              </div>
+            )}
 
             {accountError ? <p className="employee-onboarding-account__error">{accountError}</p> : null}
           </section>
