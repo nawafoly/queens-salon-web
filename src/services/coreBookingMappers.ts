@@ -355,7 +355,6 @@ export function coreStaffToLegacy(
     active: staff.active,
     isActive: staff.active,
     status:
-      staff.hrAccountStatus ||
       staff.hrProfileStatus ||
       staff.hrEmploymentStatus ||
       staff.employmentStatus ||

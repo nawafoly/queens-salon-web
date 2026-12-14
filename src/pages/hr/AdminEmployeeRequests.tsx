@@ -44,6 +44,9 @@ import {
 } from "../../components/dashboard-v2";
 import {
   addEmployeeRequestComment,
+  getOvertimeBookingRevocation,
+  revokeOvertimeBooking,
+  type OvertimeBookingRevocation,
   employeeRequestAction,
   employeeRequestEventLabel,
   employeeRequestErrorMessage,
@@ -71,7 +74,8 @@ type ActionDialogKind =
   | "reject"
   | "execute"
   | "cancel"
-  | "reopen";
+  | "reopen"
+  | "revoke-overtime-booking";
 
 type DialogState = {
   kind: ActionDialogKind;
@@ -82,7 +86,8 @@ type DialogState = {
   financialReference: string;
   firstDeductionMonth: string;
   payrollMonth: string;
-  approvedMinutes: string;
+  approvedStartTime: string;
+  approvedEndTime: string;
   finalWorkingDay: string;
   confirmClearance: boolean;
   documentationVerified: boolean;
@@ -195,6 +200,12 @@ const ACTION_DIALOG_COPY: Record<ActionDialogKind, { title: string; description:
     confirm: "تأكيد الإلغاء",
     tone: "danger",
   },
+  "revoke-overtime-booking": {
+    title: "سحب تصريح العمل الإضافي",
+    description: "سيتم إغلاق الفترة الإضافية أمام الحجوزات الجديدة. لن يتم إلغاء الحجوزات السابقة أو حذف سجل الحضور أو المستحقات المالية تلقائياً. لا يمكن التراجع عن السحب بإعادة تنفيذ الطلب نفسه.",
+    confirm: "تأكيد سحب التصريح",
+    tone: "danger",
+  },
   reopen: {
     title: "إعادة فتح الطلب",
     description: "اكتب سبب إعادة الفتح ليعود الطلب إلى المراجعة.",
@@ -244,6 +255,77 @@ function payloadEntries(payload: Record<string, unknown>) {
   return Object.entries(payload || {}).filter(([key, value]) => !hidden.has(key) && value !== "" && value !== null && value !== undefined);
 }
 
+function overtimeExecutionMinutes(
+  payload: Record<string, unknown>,
+  approvedStartTime: string,
+  approvedEndTime: string
+): number | null {
+  const clock = (value: unknown): number | null => {
+    const time = String(value ?? "");
+
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      return null;
+    }
+
+    const [hours, minutes] = time.split(":").map(Number);
+    return hours * 60 + minutes;
+  };
+
+  const requestedStart = clock(payload.startTime);
+  const requestedEnd = clock(payload.endTime);
+  const approvedStart = clock(approvedStartTime);
+  const approvedEnd = clock(approvedEndTime);
+
+  if (
+    requestedStart === null ||
+    requestedEnd === null ||
+    approvedStart === null ||
+    approvedEnd === null ||
+    requestedStart === requestedEnd ||
+    approvedStart === approvedEnd
+  ) {
+    return null;
+  }
+
+  const overnight = requestedEnd < requestedStart;
+
+  const requestedDuration =
+    requestedEnd - requestedStart + (overnight ? 1440 : 0);
+
+  const requestedMinutes =
+    Number(payload.requestedMinutes ?? requestedDuration);
+
+  if (requestedMinutes !== requestedDuration) return null;
+
+  if (overnight) {
+    // Overnight partial approval is not yet supported.
+    if (
+      approvedStart !== requestedStart ||
+      approvedEnd !== requestedEnd
+    ) {
+      return null;
+    }
+
+    return requestedDuration >= 15 && requestedDuration <= 960
+      ? requestedDuration
+      : null;
+  }
+
+  if (
+    approvedStart < requestedStart ||
+    approvedEnd > requestedEnd ||
+    approvedEnd <= approvedStart
+  ) {
+    return null;
+  }
+
+  const approvedMinutes = approvedEnd - approvedStart;
+
+  return approvedMinutes >= 15 && approvedMinutes <= 960
+    ? approvedMinutes
+    : null;
+}
+
 function emptyDialog(kind: ActionDialogKind): DialogState {
   return {
     kind,
@@ -254,7 +336,8 @@ function emptyDialog(kind: ActionDialogKind): DialogState {
     financialReference: "",
     firstDeductionMonth: new Date().toISOString().slice(0, 7),
     payrollMonth: new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Riyadh", year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7),
-    approvedMinutes: "",
+    approvedStartTime: "",
+    approvedEndTime: "",
     finalWorkingDay: "",
     confirmClearance: false,
     documentationVerified: false,
@@ -287,6 +370,86 @@ export default function AdminEmployeeRequestsPage({ session, initialType = "" }:
   const [internal, setInternal] = useState(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [dialogError, setDialogError] = useState("");
+
+  const [revocationState, setRevocationState] = useState<{
+    requestId: string;
+    version: number;
+    revocation: OvertimeBookingRevocation | null;
+    error?: string;
+  } | null>(null);
+
+  const [revocationReload, setRevocationReload] = useState(0);
+
+  const canReadOvertimeRevocation =
+    hasPermission("employee_requests.view");
+
+  const isExecutedOvertime =
+    selected?.id === selectedId &&
+    selected?.request_type === "overtime" &&
+    selected?.status === "completed" &&
+    selected?.execution_status === "completed" &&
+    selected?.source_reference_type === "overtime" &&
+    Boolean(selected?.source_reference_id);
+
+  const currentRevocation =
+    selected &&
+    revocationState?.requestId === selected.id &&
+    revocationState.version === selected.version
+      ? revocationState
+      : null;
+
+  const canRevokeOvertime =
+    isExecutedOvertime &&
+    canReadOvertimeRevocation &&
+    hasPermission("employee_requests.manage") &&
+    hasPermission("employee_requests.execute") &&
+    selected?.employee_uid !== session.uid;
+
+  useEffect(() => {
+    let live = true;
+
+    setRevocationState(null);
+
+    if (
+      !selected ||
+      !isExecutedOvertime ||
+      !canReadOvertimeRevocation
+    ) {
+      return () => { live = false; };
+    }
+
+    const requestId = selected.id;
+    const version = selected.version;
+
+    void getOvertimeBookingRevocation(requestId)
+      .then(result => {
+        if (!live) return;
+
+        setRevocationState({
+          requestId,
+          version,
+          revocation: result.revocation,
+        });
+      })
+      .catch(() => {
+        if (!live) return;
+
+        setRevocationState({
+          requestId,
+          version,
+          revocation: null,
+          error: "تعذر تحميل حالة تصريح العمل الإضافي.",
+        });
+      });
+
+    return () => { live = false; };
+  }, [
+    selected,
+    isExecutedOvertime,
+    canReadOvertimeRevocation,
+    revocationReload,
+  ]);
+
   const [assignees, setAssignees] = useState<EmployeeRequestAssignee[]>([]);
   const [assigneesLoading, setAssigneesLoading] = useState(false);
   const [leaveAuthority, setLeaveAuthority] = useState<LeaveFinalApprovalAuthority | null>(null);
@@ -415,6 +578,55 @@ export default function AdminEmployeeRequestsPage({ session, initialType = "" }:
 
   const submitDialog = async () => {
     if (!dialog || !selected || busy) return;
+    if (dialog.kind === "revoke-overtime-booking") {
+      if (
+        !canRevokeOvertime ||
+        !currentRevocation ||
+        currentRevocation.error ||
+        currentRevocation.revocation
+      ) {
+        setDialogError("لا يمكن سحب التصريح في حالته الحالية.");
+        return;
+      }
+
+      const reason = dialog.note.trim();
+
+      if (reason.length < 3 || reason.length > 1000) {
+        setDialogError("اكتب سبباً واضحاً لسحب التصريح، من 3 إلى 1000 حرف.");
+        return;
+      }
+
+      setBusy(true);
+      setError("");
+      setDialogError("");
+
+      try {
+        const result = await revokeOvertimeBooking(
+          selected.id,
+          reason
+        );
+
+        setRevocationState({
+          requestId: selected.id,
+          version: selected.version,
+          revocation: result.revocation,
+        });
+
+        setDialog(null);
+      } catch (cause) {
+        setDialogError(
+          employeeRequestErrorMessage(
+            cause,
+            "تعذر سحب تصريح العمل الإضافي."
+          )
+        );
+      } finally {
+        setBusy(false);
+      }
+
+      return;
+    }
+
     let action: Parameters<typeof employeeRequestAction>[1];
     const body: Record<string, unknown> = {};
     const standardDecisionSignature = ["leave", "exceptional_financial_payment"].includes(selected.request_type) && ["approve", "reject"].includes(dialog.kind);
@@ -530,12 +742,24 @@ export default function AdminEmployeeRequestsPage({ session, initialType = "" }:
         });
       }
       if (selected.request_type === "overtime") {
-        const minutes = Number(dialog.approvedMinutes);
-        if (!Number.isInteger(minutes) || minutes <= 0) {
-          setDialogError("أدخل عدد الدقائق المعتمدة بشكل صحيح.");
+        const minutes = overtimeExecutionMinutes(
+          selected.payload,
+          dialog.approvedStartTime,
+          dialog.approvedEndTime
+        );
+
+        if (minutes === null) {
+          setDialogError(
+            "حدد بداية ونهاية صحيحتين ضمن الفترة المطلوبة. الحد الأدنى 15 دقيقة، ولا يدعم النظام الاعتماد الجزئي لفترة عابرة لمنتصف الليل."
+          );
           return;
         }
-        body.approvedMinutes = minutes;
+
+        Object.assign(body, {
+          approvedMinutes: minutes,
+          approvedStartTime: dialog.approvedStartTime,
+          approvedEndTime: dialog.approvedEndTime,
+        });
       }
       if (selected.request_type === "resignation") {
         if (!dialog.finalWorkingDay) {
@@ -701,7 +925,9 @@ export default function AdminEmployeeRequestsPage({ session, initialType = "" }:
             {dialog.kind !== "assign" && dialog.kind !== "execute" ? (
               <label className="employee-request-action-field">
                 <span>
-                  {dialog.kind === "request-info"
+                  {dialog.kind === "revoke-overtime-booking"
+                    ? "سبب سحب تصريح العمل الإضافي"
+                    : dialog.kind === "request-info"
                     ? "المعلومات المطلوبة"
                     : dialog.kind === "reject"
                       ? "سبب الرفض"
@@ -817,10 +1043,77 @@ export default function AdminEmployeeRequestsPage({ session, initialType = "" }:
                   </>
                 ) : null}
                 {selected.request_type === "overtime" ? (
-                  <label className="employee-request-action-field">
-                    <span>عدد الدقائق المعتمدة</span>
-                    <DashboardNumberInputV2 min="1" step="1" value={dialog.approvedMinutes} onChange={(event) => setDialog({ ...dialog, approvedMinutes: event.target.value })} />
-                  </label>
+                  <>
+                    <label className="employee-request-action-field">
+                      <span>الفترة المطلوبة</span>
+                      <input
+                        readOnly
+                        dir="ltr"
+                        value={`${String(selected.payload.startTime ?? "")} - ${String(selected.payload.endTime ?? "")}`}
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      className="is-secondary"
+                      disabled={busy}
+                      onClick={() => setDialog({
+                        ...dialog,
+                        approvedStartTime: String(selected.payload.startTime ?? ""),
+                        approvedEndTime: String(selected.payload.endTime ?? ""),
+                      })}
+                    >
+                      اعتماد الفترة المطلوبة كاملة
+                    </button>
+
+                    <label className="employee-request-action-field">
+                      <span>بداية العمل الإضافي المعتمد</span>
+                      <input
+                        type="time"
+                        dir="ltr"
+                        required
+                        value={dialog.approvedStartTime}
+                        onChange={(event) => setDialog({
+                          ...dialog,
+                          approvedStartTime: event.target.value,
+                        })}
+                      />
+                    </label>
+
+                    <label className="employee-request-action-field">
+                      <span>نهاية العمل الإضافي المعتمد</span>
+                      <input
+                        type="time"
+                        dir="ltr"
+                        required
+                        value={dialog.approvedEndTime}
+                        onChange={(event) => setDialog({
+                          ...dialog,
+                          approvedEndTime: event.target.value,
+                        })}
+                      />
+                    </label>
+
+                    <label className="employee-request-action-field">
+                      <span>عدد الدقائق المعتمدة — محسوب تلقائياً</span>
+                      <input
+                        readOnly
+                        dir="ltr"
+                        value={overtimeExecutionMinutes(
+                          selected.payload,
+                          dialog.approvedStartTime,
+                          dialog.approvedEndTime
+                        ) ?? ""}
+                      />
+                    </label>
+
+                    <div className="employee-request-action-confirmation">
+                      <span>
+                        يتم تحديث التوافر التشغيلي وفق الفترة المعتمدة وسياسة الحجز.
+                        ولا ينشأ استحقاق مالي قبل تسوية الحضور الفعلي.
+                      </span>
+                    </div>
+                  </>
                 ) : null}
                 {selected.request_type === "resignation" ? (
                   <>
@@ -984,7 +1277,64 @@ export default function AdminEmployeeRequestsPage({ session, initialType = "" }:
 
           <article className="dsv2-card admin-employee-request-panel">
             <h2>الإجراءات</h2>
+            {isExecutedOvertime && canReadOvertimeRevocation ? (
+              <div className="admin-request-decision-v2">
+                <strong>حالة تصريح العمل الإضافي للحجوزات</strong>
+
+                {!currentRevocation ? (
+                  <p>جارٍ تحميل حالة التصريح...</p>
+                ) : currentRevocation.error ? (
+                  <>
+                    <p>{currentRevocation.error}</p>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setRevocationState(null);
+                        setRevocationReload(value => value + 1);
+                      }}
+                    >
+                      إعادة المحاولة
+                    </button>
+                  </>
+                ) : currentRevocation.revocation ? (
+                  <>
+                    <p>تم سحب التصريح التشغيلي.</p>
+                    <p>
+                      السبب: {currentRevocation.revocation.reason}
+                    </p>
+                    <p>
+                      تاريخ السحب: {formatDateTime(
+                        currentRevocation.revocation.revoked_at
+                      )}
+                    </p>
+                    <small>
+                      لا يؤدي سحب التصريح إلى إلغاء الطلب أو تعديل المستحقات المالية تلقائياً.
+                    </small>
+                  </>
+                ) : (
+                  <p>لم يتم سحب التصريح التشغيلي.</p>
+                )}
+              </div>
+            ) : null}
+
             <div className="admin-request-actions">
+              {canRevokeOvertime &&
+                currentRevocation &&
+                !currentRevocation.error &&
+                !currentRevocation.revocation ? (
+                  <button
+                    type="button"
+                    className="is-danger"
+                    disabled={busy}
+                    onClick={() =>
+                      void openDialog("revoke-overtime-booking")
+                    }
+                  >
+                    <FontAwesomeIcon icon={faXmark} />
+                    {" "}سحب تصريح العمل الإضافي
+                  </button>
+              ) : null}
               {can("employee_requests.assign") && !["completed", "rejected", "cancelled"].includes(selected.status) ? (
                 <button disabled={busy} onClick={() => void openDialog("assign")}>
                   <FontAwesomeIcon icon={faUserCheck} /> تعيين مسؤول

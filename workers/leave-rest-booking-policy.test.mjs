@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   resolveStaffBookingDay,
   resolveStaffBookingDaysBatch,
+  deriveBookingWorkingRanges,
 } from "./core/repositories/booking-staff-policy.js";
 
 const salonId = "main";
@@ -19,6 +20,7 @@ function fakeDb({
   recall = false,
   weeklyOff = false,
   weeklyRestAssignment = false,
+  overtimeFacts = [],
 } = {}) {
   const rows = {
     employee_leaves: leave
@@ -44,6 +46,8 @@ function fakeDb({
         }]
       : [],
     employee_absences: [],
+    employee_overtime_records: overtimeFacts.map(fact => fact.record),
+    employee_requests: overtimeFacts.map(fact => fact.request),
     employee_weekly_rest_work_assignments: weeklyRestAssignment
       ? [{
           id: "rest-work-1",
@@ -203,4 +207,313 @@ test("batch booking policy applies recall and weekly-rest authorization consiste
   );
   assert.equal(restBatch[0].day.available, true);
   assert.equal(restBatch[0].day.source, "weekly_rest_work_assignment");
+});
+
+test("ARC-104-113 regression: login status does not control operational booking", async () => { const date = "2026-08-31"; for (const status of ["disabled","pending","deleted",undefined]) { const employee = {...staff, hr_account_status: status}; const day = await resolveStaffBookingDay(fakeDb({date}),salonId,employee,date,"16:00","17:00"); assert.equal(day.available,true); } }); test("ARC-104-113 regression: inactive employment remains blocked", async () => { const date = "2026-08-31"; const day = await resolveStaffBookingDay(fakeDb({date}),salonId,{...staff,hr_employment_status:"inactive",hr_account_status:"active"},date); assert.equal(day.available,false); }); test("ARC-104-113 regression: rest assignment rejects booking outside authorized hours", async () => { const date = "2026-08-31"; const day = await resolveStaffBookingDay(fakeDb({date,weeklyOff:true,weeklyRestAssignment:true}),salonId,staff,date,"14:00","15:00"); assert.equal(day.available,false); assert.equal(day.reason,"outside_shift"); }); test("ARC-104-113 regression: rest assignment does not override approved leave", async () => { const date = "2026-08-31"; const day = await resolveStaffBookingDay(fakeDb({date,weeklyOff:true,weeklyRestAssignment:true,leave:true}),salonId,staff,date); assert.equal(day.available,false); assert.equal(day.reason,"approved_leave"); });
+
+
+const overtimeScope = {
+  salonId: 'main',
+  employeeId: 'emp-1',
+  date: '2026-08-31',
+};
+
+const normalBookingWindow = {
+  startTime: '15:00',
+  endTime: '20:00',
+};
+
+function overtimeBookingFact(
+  id,
+  start,
+  end,
+  minutes,
+  recordOverrides = {},
+  requestOverrides = {}
+) {
+  return {
+    record: {
+      id,
+      salon_id: 'main',
+      employee_id: 'emp-1',
+      request_id: `request-${id}`,
+      date_key: overtimeScope.date,
+      start_time: start,
+      end_time: end,
+      requested_minutes: minutes,
+      approved_minutes: minutes,
+      financial_status: 'pending_attendance',
+      payout_status: 'approved',
+      ...recordOverrides,
+    },
+    request: {
+      id: `request-${id}`,
+      salon_id: 'main',
+      employee_id: 'emp-1',
+      request_type: 'overtime',
+      status: 'completed',
+      execution_status: 'completed',
+      source_reference_type: 'overtime',
+      source_reference_id: id,
+      ...requestOverrides,
+    },
+  };
+}
+
+function overtimeWorkingRanges(facts) {
+  return deriveBookingWorkingRanges(
+    normalBookingWindow,
+    facts,
+    overtimeScope
+  );
+}
+
+test('ARC-113: authorized overtime before shift extends booking', () => {
+  assert.deepEqual(
+    overtimeWorkingRanges([
+      overtimeBookingFact('before', '13:00', '15:00', 120),
+    ]),
+    [{ startTime: '13:00', endTime: '20:00' }]
+  );
+});
+
+test('ARC-113: authorized overtime after shift extends booking', () => {
+  assert.deepEqual(
+    overtimeWorkingRanges([
+      overtimeBookingFact('after', '20:00', '22:00', 120),
+    ]),
+    [{ startTime: '15:00', endTime: '22:00' }]
+  );
+});
+
+test('ARC-113: overtime before and after shift merges correctly', () => {
+  assert.deepEqual(
+    overtimeWorkingRanges([
+      overtimeBookingFact('after', '20:00', '22:00', 120),
+      overtimeBookingFact('before', '13:00', '15:00', 120),
+    ]),
+    [{ startTime: '13:00', endTime: '22:00' }]
+  );
+});
+
+test('ARC-113: disconnected overtime does not open the gap', () => {
+  assert.deepEqual(
+    overtimeWorkingRanges([
+      overtimeBookingFact('later', '21:00', '23:00', 120),
+    ]),
+    [
+      { startTime: '15:00', endTime: '20:00' },
+      { startTime: '21:00', endTime: '23:00' },
+    ]
+  );
+});
+
+test('ARC-113: pending and cancelled requests cannot open booking', () => {
+  for (const status of ['submitted', 'approved', 'executing', 'cancelled', 'rejected']) {
+    assert.deepEqual(
+      overtimeWorkingRanges([
+        overtimeBookingFact('invalid', '20:00', '22:00', 120, {}, { status }),
+      ]),
+      [normalBookingWindow]
+    );
+  }
+});
+
+test('ARC-113: partial approval cannot authorize an ambiguous interval', () => {
+  assert.deepEqual(
+    overtimeWorkingRanges([
+      overtimeBookingFact('partial', '20:00', '22:00', 120, {
+        approved_minutes: 60,
+      }),
+    ]),
+    [normalBookingWindow]
+  );
+});
+
+test('ARC-113: financial settlement does not control operational authorization', () => {
+  for (const financial_status of [
+    'pending_attendance',
+    'ready_for_payroll',
+    'included',
+    'comp_time_credited',
+    'cancelled',
+  ]) {
+    assert.deepEqual(
+      overtimeWorkingRanges([
+        overtimeBookingFact('financial', '20:00', '22:00', 120, {
+          financial_status,
+        }),
+      ]),
+      [{ startTime: '15:00', endTime: '22:00' }]
+    );
+  }
+});
+
+test('ARC-113: mismatched scope and execution references are rejected', () => {
+  const facts = [
+    overtimeBookingFact('employee', '20:00', '22:00', 120, {
+      employee_id: 'another-employee',
+    }),
+    overtimeBookingFact('salon', '20:00', '22:00', 120, {
+      salon_id: 'another-salon',
+    }),
+    overtimeBookingFact('date', '20:00', '22:00', 120, {
+      date_key: '2026-09-01',
+    }),
+    overtimeBookingFact('reference', '20:00', '22:00', 120, {}, {
+      source_reference_id: 'unrelated-record',
+    }),
+  ];
+
+  assert.deepEqual(
+    overtimeWorkingRanges(facts),
+    [normalBookingWindow]
+  );
+});
+
+test('ARC-113: overtime cannot create a booking window without a base shift', () => {
+  assert.deepEqual(
+    deriveBookingWorkingRanges(
+      null,
+      [overtimeBookingFact('off', '20:00', '22:00', 120)],
+      overtimeScope
+    ),
+    []
+  );
+});
+
+test('ARC-113: invalid and cross-midnight overtime stays closed pending explicit support', () => {
+  assert.deepEqual(
+    overtimeWorkingRanges([
+      overtimeBookingFact('overnight', '23:00', '01:00', 120),
+      overtimeBookingFact('invalid', '25:00', '26:00', 60),
+      overtimeBookingFact('mismatch', '20:00', '22:00', 60),
+    ]),
+    [normalBookingWindow]
+  );
+});
+
+
+test('ARC-113 integration: single and batch booking policy use authorized overtime', async () => {
+  const date = overtimeScope.date;
+  const facts = [
+    overtimeBookingFact('early', '12:00', '14:00', 120),
+    overtimeBookingFact('late', '23:00', '23:50', 50),
+  ];
+
+  const db = fakeDb({ date, overtimeFacts: facts });
+
+  const day = await resolveStaffBookingDay(db, salonId, staff, date);
+  const batch = await resolveStaffBookingDaysBatch(db, salonId, [staff], date);
+
+  assert.deepEqual(day.workingRanges, [
+    { startTime: '12:00', endTime: '14:00' },
+    { startTime: '15:00', endTime: '23:50' },
+  ]);
+
+  assert.deepEqual(batch[0].day.workingRanges, day.workingRanges);
+
+  assert.equal(
+    (await resolveStaffBookingDay(db, salonId, staff, date, '12:00', '13:00')).available,
+    true
+  );
+
+  assert.equal(
+    (await resolveStaffBookingDay(db, salonId, staff, date, '14:00', '14:30')).available,
+    false
+  );
+
+  assert.equal(
+    (await resolveStaffBookingDay(db, salonId, staff, date, '13:30', '15:30')).available,
+    false
+  );
+
+  assert.equal(
+    (await resolveStaffBookingDay(db, salonId, staff, date, '23:00', '23:40')).available,
+    true
+  );
+
+  assert.equal(
+    (await resolveStaffBookingDay(db, salonId, staff, date, '23:30', '23:55')).available,
+    false
+  );
+
+  assert.ok(day.blockedRanges.some(range =>
+    range.startTime === '14:00' && range.endTime === '15:00'
+  ));
+});
+
+test('ARC-113 integration: overtime cannot override leave, absence or rest', async () => {
+  const date = overtimeScope.date;
+  const overtimeFacts = [
+    overtimeBookingFact('early', '13:00', '15:00', 120),
+  ];
+
+  for (const options of [
+    { leave: true },
+    { weeklyOff: true },
+  ]) {
+    const day = await resolveStaffBookingDay(
+      fakeDb({ date, overtimeFacts, ...options }),
+      salonId, staff, date
+    );
+    assert.equal(day.available, false);
+  }
+
+  const absentDb = fakeDb({ date, overtimeFacts });
+
+  absentDb.rows('employee_absences').push({
+    id: 'absence-test',
+    salon_id: salonId,
+    employee_id: staff.id,
+    date_key: date,
+  });
+
+  assert.equal(
+    (await resolveStaffBookingDay(absentDb, salonId, staff, date)).available,
+    false
+  );
+
+  const restDb = fakeDb({
+    date, weeklyOff: true, weeklyRestAssignment: true, overtimeFacts
+  });
+
+  assert.equal(
+    (await resolveStaffBookingDay(restDb, salonId, staff, date, '13:00', '14:00')).available,
+    false
+  );
+});
+
+test('ARC-113 integration: partial leave blocks overlapping overtime', async () => {
+  const date = overtimeScope.date;
+  const db = fakeDb({
+    date,
+    overtimeFacts: [
+      overtimeBookingFact('early', '13:00', '15:00', 120),
+    ],
+  });
+
+  db.rows('employee_leaves').push({
+    id: 'partial-leave-test',
+    salon_id: salonId,
+    employee_id: staff.id,
+    status: 'approved',
+    start_date: date,
+    end_date: date,
+    duration_kind: 'partial',
+    partial_start_time: '14:00',
+    partial_end_time: '14:30',
+  });
+
+  const blocked = await resolveStaffBookingDay(
+    db, salonId, staff, date, '14:00', '14:30'
+  );
+
+  assert.equal(blocked.available, false);
+  assert.equal(blocked.reason, 'partial_leave');
+
+  assert.equal(
+    (await resolveStaffBookingDay(db, salonId, staff, date, '13:00', '14:00')).available,
+    true
+  );
 });

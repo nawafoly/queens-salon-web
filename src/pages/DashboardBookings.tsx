@@ -38,6 +38,7 @@ import { resolveBookingDataSource } from "../services/bookingDataSource";
 import { coreD1BookingDataSource } from "../services/bookingDataSources/coreD1BookingDataSource";
 import { CoreBookingService } from "../services/CoreBookingService";
 import BookingItemStaffAttributionEditor from "../features/bookings/BookingItemStaffAttributionEditor";
+import BookingConflictReview from "../features/bookings/BookingConflictReview";
 import { coreBookingToLegacy } from "../services/coreBookingMappers";
 import { CoreAuditService } from "../services/CoreAuditService";
 import { CoreClientService } from "../services/CoreClientService";
@@ -8067,6 +8068,15 @@ function DashboardBookingsContent({ currentRole = "guest", language = "ar" }: Da
 
   return (
     <main className="dsv2-page bookings-v2-page" dir={language === "en" ? "ltr" : "rtl"} aria-labelledby="bookings-v2-title">
+
+      <DashboardBookingConflictSection
+        language={language}
+        role={uiRole}
+        onBookingChanged={() =>
+          setBookingsRefreshKey(value => value + 1)
+        }
+      />
+
       <div className="bookings-v2-layout">
         <header className="dsv2-card dsv2-card--padded dsv2-card--elevated bookings-v2-hero">
           <div className="bookings-v2-hero__content">
@@ -9943,6 +9953,83 @@ function DashboardBookingsContent({ currentRole = "guest", language = "ar" }: Da
         </Modal>
       </div>
     </main>
+  );
+}
+
+
+function DashboardBookingConflictSection({
+  language,
+  role,
+  onBookingChanged,
+}: {
+  language: "ar" | "en";
+  role: unknown;
+  onBookingChanged: () => void;
+}) {
+  const { hasPermission } = usePermissions();
+
+  const [date, setDate] = useState(() =>
+    new Intl.DateTimeFormat("sv-SE", {
+      timeZone: "Asia/Riyadh",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date())
+  );
+
+  if (!hasPermission("bookings.view")) {
+    return null;
+  }
+
+  const english = language === "en";
+
+  return (
+    <details className="bk-attribution">
+      <summary style={{ cursor: "pointer" }}>
+        <strong>
+          {english
+            ? "Booking conflict review"
+            : "?????? ??????? ????????"}
+        </strong>
+      </summary>
+
+      <div className="bk-attribution__fields">
+        <label className="bk-attribution__field">
+          <span className="bk-field-label">
+            {english
+              ? "Review date"
+              : "????? ??? ????????"}
+          </span>
+
+          <input
+            type="date"
+            className="bk-input"
+            value={date}
+            onChange={event => setDate(event.target.value)}
+            dir="ltr"
+          />
+        </label>
+
+        <small className="bk-helper-text">
+          {english
+            ? "Review existing appointments against current staff availability."
+            : "??? ???????? ??????? ??? ??????? ?????? ????????."}
+        </small>
+      </div>
+
+      {date && (
+        <BookingConflictReview
+          date={date}
+          language={language}
+          canCorrect={
+            (role === "owner" || role === "admin") &&
+            hasPermission("bookings.update") &&
+            hasPermission("employees.manage")
+          }
+          onBookingChanged={onBookingChanged}
+        />
+      )}
+    </details>
   );
 }
 

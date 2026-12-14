@@ -34,6 +34,12 @@ import {
   resolveStaffBookingDay,
   staffCanPerformService,
 } from './booking-staff-policy.js';
+import {
+  readBookingAvailabilityRevision,
+  bookingAvailabilityGuardStatements,
+  isBookingAvailabilityConflict,
+  bookingAvailabilityConflictError,
+} from './booking-availability-revision.js';
 import { discountUsageStatements, resolveBookingDiscount } from './discount-application.js';
 
 
@@ -58,6 +64,27 @@ async function reconcileBookingDerivedEffects(
     bookingId,
     actorUid || ""
   );
+}
+
+function bookingPromotionGuardStatements(db, salonId, facts) {
+  if (db.__fakeD1) return [];
+
+  return facts.map(fact => ({
+    sql: `INSERT INTO booking_availability_cas_guard (id)
+          SELECT NULL
+           WHERE (
+             SELECT id
+               FROM service_promo_prices
+              WHERE salon_id = ?
+                AND service_id = ?
+                AND is_active = 1
+                AND julianday(starts_at) <= julianday('now')
+                AND julianday(ends_at) >= julianday('now')
+              ORDER BY updated_at DESC
+              LIMIT 1
+           ) IS NOT ?`,
+    params: [salonId, fact.serviceId, fact.promotionId],
+  }));
 }
 
 function bookingDiscountSource(data = {}) {
@@ -1454,9 +1481,13 @@ export async function createBooking(db, salonId, data, actor = "", options = {})
   ) {
     throw new AppError(400, "core_booking:guest_package_not_allowed");
   }
+  const availabilityRevision =
+    await readBookingAvailabilityRevision(db, salonId);
+
   const rows = [];
   const lockRows = [];
   const localLocks = new Map();
+  const promotionFacts = [];
   let subtotal = 0;
   let cursorDate = parentDate;
   let cursorTime = parentStart;
@@ -1508,6 +1539,13 @@ export async function createBooking(db, salonId, data, actor = "", options = {})
       { min: 0, max: 10_000_000 }
     );
     const activePromo = await getActivePromoForService(db, salonId, service.id, now);
+
+    if (!packageCovered) {
+      promotionFacts.push({
+        serviceId: service.id,
+        promotionId: activePromo?.id ?? null,
+      });
+    }
     const effectiveCatalogUnit = activePromo
       ? integer(activePromo.promo_price_halalas, "promoPriceHalalas", {
           min: 0,
@@ -1829,6 +1867,13 @@ export async function createBooking(db, salonId, data, actor = "", options = {})
     );
   }
   const statements = [
+    ...bookingAvailabilityGuardStatements(
+      salonId,
+      availabilityRevision
+    ),
+    ...bookingPromotionGuardStatements(
+      db, salonId, promotionFacts
+    ),
     ...referenceAllocation.statements,
     ...packageStatements,
     {
@@ -2110,6 +2155,9 @@ export async function createBooking(db, salonId, data, actor = "", options = {})
     await dbBatch(db, statements);
     referenceAllocation.commitFakeReference();
   } catch (error) {
+    if (isBookingAvailabilityConflict(error)) {
+      throw bookingAvailabilityConflictError();
+    }
     if (/booking_lifecycle_cas_guard\.id/i.test(cleanText(error?.message))) {
       throw new AppError(409, "core_discount:usage_limit_reached");
     }
@@ -2236,6 +2284,10 @@ async function commitBookingLifecycle(db, salonId, booking, action, statements, 
       ...receipt,
     ]);
   } catch (error) {
+    if (isBookingAvailabilityConflict(error)) {
+      throw bookingAvailabilityConflictError();
+    }
+
     if (/booking_lifecycle_cas_guard\.id/i.test(cleanText(error?.message))) {
       throw new AppError(409, options.conflictCode ?? "core_booking:concurrent_modification");
     }
@@ -2273,6 +2325,9 @@ export async function rescheduleBooking(db, salonId, idValue, data, execution) {
     ? null
     : optionalText(data.staffId || data.staff_id);
 
+  const availabilityRevision =
+    await readBookingAvailabilityRevision(db, salonId);
+
   const nextItems = [];
   const lockRows = [];
   const localLocks = new Set();
@@ -2282,14 +2337,33 @@ export async function rescheduleBooking(db, salonId, idValue, data, execution) {
   for (let index = 0; index < booking.items.length; index += 1) {
     const current = booking.items[index];
     const patch = requestedById.get(current.id) || requestedItems[index] || {};
-    const service = await getService(db, salonId, patch.serviceId || patch.service_id || current.service_id);
+    const requestedServiceId =
+      requiredId(patch.serviceId || patch.service_id || current.service_id);
+
+    const quantity = integer(
+      patch.quantity ?? current.quantity,
+      "quantity",
+      { min: 1, max: 20, fallback: 1 }
+    );
+
+    if (
+      requestedServiceId !== current.service_id ||
+      quantity !== Number(current.quantity)
+    ) {
+      throw new AppError(
+        409,
+        Number(current.package_covered) === 1
+          ? "core_booking:package_reservation_review_required"
+          : "core_booking:reschedule_price_change_not_allowed"
+      );
+    }
+
+    const service = await getService(
+      db, salonId, current.service_id
+    );
+
     if (!serviceIsActive(service)) {
       throw new AppError(409, "core_booking:service_inactive");
-    }
-    const quantity = integer(patch.quantity ?? current.quantity, "quantity", { min: 1, max: 20, fallback: 1 });
-    if (Number(current.package_covered) === 1 &&
-        (service.id !== current.service_id || quantity !== Number(current.quantity))) {
-      throw new AppError(409, "core_booking:package_reservation_review_required");
     }
     const durationMinutes = integer(
       patch.durationMinutes ?? patch.duration_minutes ?? current.duration_minutes ?? Number(service.duration_minutes || 0) * quantity,
@@ -2351,7 +2425,7 @@ export async function rescheduleBooking(db, salonId, idValue, data, execution) {
     nextItems.push({
       id: current.id,
       service_id: service.id,
-      service_name_snapshot: service.name,
+      service_name_snapshot: current.service_name_snapshot,
       staff_id: staffId,
       quantity,
       duration_minutes: durationMinutes,
@@ -2401,7 +2475,15 @@ export async function rescheduleBooking(db, salonId, idValue, data, execution) {
     })),
   ];
   try {
-    await commitBookingLifecycle(db, salonId, booking, "reschedule", statements, execution);
+    await commitBookingLifecycle(
+      db, salonId, booking, "reschedule", statements, execution,
+      {
+        preconditions: bookingAvailabilityGuardStatements(
+          salonId,
+          availabilityRevision
+        ),
+      }
+    );
   } catch (error) {
     if (cleanText(error?.message).toUpperCase().includes("UNIQUE")) throw conflictError();
     throw error;
@@ -2636,6 +2718,9 @@ export async function patchBooking(
     data.serviceId || data.service_id || currentItem.service_id,
     "serviceId"
   );
+  const availabilityRevision =
+    await readBookingAvailabilityRevision(db, salonId);
+
   const service = await getService(db, salonId, serviceId);
   if (!serviceIsActive(service)) {
     throw new AppError(409, "core_booking:service_inactive");
@@ -3353,6 +3438,10 @@ export async function patchBooking(
   try {
     await commitBookingLifecycle(db, salonId, before, "patch", statements, options.execution, {
       // The financial branches below use the live invoice and settlement guards in the same batch.
+      preconditions: bookingAvailabilityGuardStatements(
+        salonId,
+        availabilityRevision
+      ),
       allowFinancialTimestampChange: !coveredLifecycle,
     });
   } catch (error) {

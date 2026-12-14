@@ -840,7 +840,8 @@ async function updateStatus(db, salonId, row, toStatus, input, actor) {
   const results = await dbBatch(db, [
     {
       sql: `UPDATE employee_requests SET ${entries.map(([key]) => `${key} = ?`).join(', ')}
-        WHERE salon_id = ? AND id = ? AND version = ?`,
+        WHERE salon_id = ? AND id = ? AND version = ?
+        RETURNING id, version`,
       params: [...entries.map(([, value]) => value), salonId, row.id, row.version],
     },
     {
@@ -860,7 +861,21 @@ async function updateStatus(db, salonId, row, toStatus, input, actor) {
       ],
     },
   ]);
-  if (changes(results?.[0]) !== 1) throw new AppError(409, 'core_employee_request:version_conflict');
+  // D1 mutation metadata may include availability trigger writes.
+  // Validate the authoritative request row, not aggregate changes.
+  const returnedRows = results?.[0]?.results;
+
+  if (
+    !Array.isArray(returnedRows) ||
+    returnedRows.length !== 1 ||
+    returnedRows[0]?.id !== row.id ||
+    Number(returnedRows[0]?.version) !== Number(row.version) + 1
+  ) {
+    throw new AppError(
+      409,
+      'core_employee_request:version_conflict'
+    );
+  }
   const updated = await getRow(db, salonId, row.id);
   return { updated, eventId };
 }
@@ -1955,107 +1970,52 @@ async function executeAttendanceCorrection(db, salonId, row, payload, actor, inp
   });
 }
 
-async function refreshPayrollFinancials(db, salonId, employeeId, payrollMonth) {
-  const entry = await dbFirst(
+async function refreshRequestPayrollDraft(
+  db,
+  salonId,
+  employeeId,
+  payrollMonth,
+  actor = {},
+  options = {}
+) {
+  const { refreshExistingPayrollDraftForRequest } = await import('./payroll.js');
+  return refreshExistingPayrollDraftForRequest(
     db,
-    `SELECT * FROM payroll_entries WHERE salon_id = ? AND employee_id = ? AND payroll_month = ?
-       AND COALESCE(status, 'draft') NOT IN ('approved', 'paid') LIMIT 1`,
-    [salonId, employeeId, payrollMonth]
+    salonId,
+    employeeId,
+    payrollMonth,
+    actor,
+    options
   );
-  if (!entry) return null;
-  const overtime = await dbFirst(
-    db,
-    `SELECT COALESCE(SUM(approved_minutes), 0) AS minutes FROM employee_overtime_records
-      WHERE salon_id = ? AND employee_id = ? AND payroll_month = ? AND payout_status IN ('approved', 'scheduled', 'included')`,
-    [salonId, employeeId, payrollMonth]
-  );
-  const advances = await dbFirst(
-    db,
-    `SELECT COALESCE(SUM(sai.amount_halalas), 0) AS halalas
-       FROM salary_advance_installments sai
-       JOIN salary_advances sa ON sa.salon_id = sai.salon_id AND sa.id = sai.advance_id
-      WHERE sai.salon_id = ? AND sa.employee_id = ? AND sai.payroll_month = ?
-        AND sai.status IN ('scheduled', 'deducted')`,
-    [salonId, employeeId, payrollMonth]
-  );
-  const overtimeHours = Number(overtime?.minutes || 0) / 60;
-  const financialHours = Number(entry.overtime_enabled || 0) === 1 ? overtimeHours : 0;
-  const overtimeValue = Math.max(0, Math.round(financialHours * Number(entry.hourly_rate_halalas || 0) * Number(entry.overtime_multiplier || 1.5)));
-  const advanceHalalas = Math.max(0, Number(advances?.halalas || 0));
-  const gross = Math.max(0,
-    Number(entry.base_salary_halalas || 0) + Number(entry.allowances_halalas || 0) +
-    Number(entry.manual_additions_halalas || 0) + overtimeValue
-  );
-  const deductions = Math.max(0,
-    Number(entry.absence_deduction_halalas || 0) + Number(entry.delay_deduction_halalas || 0) +
-    Number(entry.insurance_deduction_halalas || 0) + Number(entry.other_deductions_halalas || 0) +
-    Number(entry.missing_hours_deduction_halalas || 0) + Number(entry.manual_deductions_halalas || 0) +
-    advanceHalalas
-  );
-  const net = Math.max(0, gross - deductions);
-  await dbRun(
-    db,
-    `UPDATE payroll_entries SET overtime_hours = ?, detected_extra_hours = ?, financial_overtime_hours = ?,
-       overtime_value_halalas = ?, overtime_bonus_halalas = ?, advances_halalas = ?,
-       gross_salary_halalas = ?, total_deductions_halalas = ?, net_salary_halalas = ?,
-       final_salary_halalas = ?, updated_at = ? WHERE salon_id = ? AND id = ?`,
-    [overtimeHours, overtimeHours, financialHours, overtimeValue, overtimeValue, advanceHalalas,
-      gross, deductions, net, net, nowIso(), salonId, entry.id]
-  );
-  await dbRun(
-    db,
-    `UPDATE employee_overtime_records SET payroll_entry_id = ?, payout_status = 'included', updated_at = ?
-      WHERE salon_id = ? AND employee_id = ? AND payroll_month = ?`,
-    [entry.id, nowIso(), salonId, employeeId, payrollMonth]
-  );
-  await dbRun(
-    db,
-    `UPDATE salary_advance_installments SET payroll_entry_id = ?, updated_at = ?
-      WHERE salon_id = ? AND payroll_month = ? AND advance_id IN
-        (SELECT id FROM salary_advances WHERE salon_id = ? AND employee_id = ?)`,
-    [entry.id, nowIso(), salonId, payrollMonth, salonId, employeeId]
-  );
-  return entry.id;
 }
 
 async function executeOvertime(db, salonId, row, payload, actor, input) {
-  const existing = await dbFirst(db, `SELECT * FROM employee_overtime_records WHERE salon_id = ? AND request_id = ? LIMIT 1`, [salonId, row.id]);
-  if (existing) {
-    const payrollEntryId = await refreshPayrollFinancials(
-      db,
-      salonId,
-      row.employee_id,
-      existing.payroll_month
-    );
-    return {
-      sourceType: 'overtime',
-      sourceId: existing.id,
-      before: null,
-      after: { ...existing, payrollEntryId },
-    };
-  }
-  const sameDay = await dbAll(db, `SELECT start_time, end_time FROM employee_overtime_records WHERE salon_id = ? AND employee_id = ? AND date_key = ?`, [salonId, row.employee_id, payload.date]);
-  if (sameDay.some((item) => intervalsOverlap(payload.startTime, payload.endTime, item.start_time, item.end_time))) {
-    throw new AppError(409, 'core_employee_request:overtime_overlap');
-  }
-  const approvedMinutes = positiveInteger(input.approvedMinutes || payload.requestedMinutes, 'approved_minutes', 16 * 60);
-  const id = generatedId('overtime');
-  const now = nowIso();
-  await dbRun(
+  // Recovery only. New overtime execution belongs to the canonical runtime.
+  const existing = await dbFirst(
     db,
-    `INSERT OR IGNORE INTO employee_overtime_records
-      (id, salon_id, request_id, employee_id, date_key, start_time, end_time,
-       requested_minutes, approved_minutes, payroll_month, payroll_entry_id, payout_status,
-       reason, task_summary, location, approved_by_uid, approved_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'approved', ?, ?, ?, ?, ?, ?, ?)`,
-    [id, salonId, row.id, row.employee_id, payload.date, payload.startTime, payload.endTime,
-      payload.requestedMinutes, approvedMinutes, cleanText(input.payrollMonth) || payload.date.slice(0, 7),
-      payload.reason, payload.taskSummary, payload.location || null, cleanText(actor.uid) || null,
-      now, now, now]
+    `SELECT * FROM employee_overtime_records
+      WHERE salon_id = ? AND request_id = ? AND employee_id = ?
+      LIMIT 1`,
+    [salonId, row.id, row.employee_id]
   );
-  const payrollMonth = cleanText(input.payrollMonth) || payload.date.slice(0, 7);
-  const payrollEntryId = await refreshPayrollFinancials(db, salonId, row.employee_id, payrollMonth);
-  return { sourceType: 'overtime', sourceId: id, before: null, after: { approvedMinutes, payrollMonth, payrollEntryId } };
+
+  if (!existing) {
+    throw new AppError(
+      409,
+      'core_employee_request:execution_recovery_requires_review'
+    );
+  }
+
+  // Recover the existing operational reference without mutating payroll.
+  return {
+    sourceType: 'overtime',
+    sourceId: existing.id,
+    before: null,
+    after: {
+      ...existing,
+      payrollEntryId: existing.payroll_entry_id || null,
+    },
+  };
 }
 
 
@@ -2122,7 +2082,7 @@ async function executeExceptionalFinancialPayment(
       );
     }
 
-    await refreshPayrollFinancials(
+    await refreshRequestPayrollDraft(
       db,
       salonId,
       row.employee_id,
@@ -2868,7 +2828,7 @@ async function executeExceptionalFinancialPayment(
 
 
   const payrollEntryId =
-    await refreshPayrollFinancials(
+    await refreshRequestPayrollDraft(
       db,
       salonId,
       row.employee_id,
@@ -2921,7 +2881,7 @@ async function executeExceptionalFinancialPayment(
   };
 }
 
-async function executeSalaryAdvance(db, salonId, row, payload, actor, input) {
+async function executeSalaryAdvance(db, salonId, row, payload, actor, input, options = {}) {
   const existing = await dbFirst(db, `SELECT * FROM salary_advances WHERE salon_id = ? AND request_id = ? LIMIT 1`, [salonId, row.id]);
   if (existing) {
     const installments = await dbAll(
@@ -2986,11 +2946,13 @@ async function executeSalaryAdvance(db, salonId, row, payload, actor, input) {
       ) {
         throw new AppError(409, 'core_employee_request:salary_advance_installments_inconsistent');
       }
-      const entryId = await refreshPayrollFinancials(
+      const entryId = await refreshRequestPayrollDraft(
         db,
         salonId,
         row.employee_id,
-        installments[index].payroll_month
+        installments[index].payroll_month,
+        actor,
+        options
       );
       if (entryId) payrollEntryIds.push(entryId);
     }
@@ -3095,7 +3057,7 @@ async function executeSalaryAdvance(db, salonId, row, payload, actor, input) {
   if (!storedAdvance) {
     throw new AppError(409, 'core_employee_request:execution_reference_missing');
   }
-  return executeSalaryAdvance(db, salonId, row, payload, actor, input);
+  return executeSalaryAdvance(db, salonId, row, payload, actor, input, options);
 }
 
 async function executeResignation(db, salonId, row, payload, actor, input) {
@@ -3197,7 +3159,7 @@ async function executeEffects(db, salonId, row, actor, input, options = {}) {
       return { sourceType: 'employee_leave', sourceId: effect.leaveId, before: null, after: { status: 'approved', days: effect.days, permissionId: effect.permissionId, payrollReconciliation:effect.payrollReconciliation } };
     }
     case 'overtime': return executeOvertime(db, salonId, row, payload, actor, input);
-    case 'salary_advance': return executeSalaryAdvance(db, salonId, row, payload, actor, input);
+    case 'salary_advance': return executeSalaryAdvance(db, salonId, row, payload, actor, input, options);
     case 'exceptional_financial_payment': return executeExceptionalFinancialPayment(db, salonId, row, payload, actor, input);
     case 'resignation': return executeResignation(db, salonId, row, payload, actor, input);
     case 'exit_return': return { sourceType: 'exit_return', sourceId: row.id, before: null, after: { status: 'awaiting_exit' }, deferCompletion: true };

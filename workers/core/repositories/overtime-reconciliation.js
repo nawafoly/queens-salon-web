@@ -12,6 +12,7 @@ import {
   requiredId,
 } from '../d1.js';
 import { AppError } from '../errors.js';
+import { resolveOvertimeAuthorizedWindow } from './overtime-authorized-window.js';
 import {
   SA_LABOR_LIMITS,
   SA_LABOR_POLICY_VERSION,
@@ -57,6 +58,25 @@ export function overtimeAttendanceOverlapMinutes(
   return Math.max(0, Math.min(approvedMinutes, overlap));
 }
 
+export function overtimeRecordAttendanceOverlapMinutes(attendance, record) {
+  const window = resolveOvertimeAuthorizedWindow(record);
+
+  if (!window) {
+    throw new AppError(
+      409,
+      'core_overtime:authorized_window_requires_review'
+    );
+  }
+
+  return overtimeAttendanceOverlapMinutes(
+    attendance,
+    record.date_key,
+    window.startTime,
+    window.endTime,
+    window.minutes
+  );
+}
+
 function addDaysIso(dateKey, days) {
   const date = new Date(`${dateKey}T12:00:00.000Z`);
   date.setUTCDate(date.getUTCDate() + Number(days || 0));
@@ -100,13 +120,8 @@ export async function reconcileOvertimeAttendance(
     externalAttendanceDb
   );
   const attendance = attendanceWorkedMinutes(attendanceRows, record.date_key);
-  const actualWorkedMinutes = overtimeAttendanceOverlapMinutes(
-    attendance,
-    record.date_key,
-    record.start_time,
-    record.end_time,
-    record.approved_minutes
-  );
+  const actualWorkedMinutes =
+    overtimeRecordAttendanceOverlapMinutes(attendance, record);
 
   const evidence = {
     attendanceComplete: attendance.complete,

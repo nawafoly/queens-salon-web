@@ -988,6 +988,8 @@ export function EmployeeScheduleTabLiveV2({
 }
 
 export type EmployeeAttendanceShiftInfoLiveV2 = {
+  dateKey?: string;
+  lateGraceMinutes?: number | null;
   sourceLabel: string;
   sourceDetail?: string;
   timeLabel: string;
@@ -1183,6 +1185,10 @@ export function EmployeeAttendanceTabLiveV2({
 
   const selectedDay = calendarDays.find((day) => day.date === activeSelectedDate) || null;
   const selectedRow = selectedDay?.row || null;
+  const selectedGrace = selectedRow?.lateGraceMinutes ??
+    (effectiveShiftInfo?.dateKey === activeSelectedDate
+      ? effectiveShiftInfo?.lateGraceMinutes
+      : null);
   const selectedSpecialDay = selectedDay?.specialDay || null;
   const selectedStatus = selectedDay?.status && selectedDay.status !== "—"
     ? attendanceCalendarDisplayStatus(selectedDay)
@@ -1242,6 +1248,10 @@ export function EmployeeAttendanceTabLiveV2({
   const drawerDate = cleanText(detailDrawerDate) || activeSelectedDate;
   const drawerDay = calendarDays.find((day) => day.date === drawerDate) || null;
   const drawerRow = drawerDay?.row || null;
+  const drawerGrace = drawerRow?.lateGraceMinutes ??
+    (effectiveShiftInfo?.dateKey === drawerDate
+      ? effectiveShiftInfo?.lateGraceMinutes
+      : null);
   const drawerStatus = drawerDay?.status && drawerDay.status !== "—"
     ? attendanceCalendarDisplayStatus(drawerDay)
     : drawerRow
@@ -1540,7 +1550,7 @@ export function EmployeeAttendanceTabLiveV2({
                   </div>
                   <div>
                     <dt>{t("سماحية التأخير")}</dt>
-                    <dd>{Number(selectedRow?.lateGraceMinutes || 0) ? `${formatNumber(selectedRow?.lateGraceMinutes)} د` : "0 د"}</dd>
+                    <dd>{typeof selectedGrace === "number" && Number.isFinite(selectedGrace) ? `${formatNumber(selectedGrace)} \u062f` : "-"}</dd>
                   </div>
                   <div>
                     <dt>{t("الموقع")}</dt>
@@ -1652,7 +1662,7 @@ export function EmployeeAttendanceTabLiveV2({
                 </div>
                 <div>
                   <dt>{t("سماحية التأخير")}</dt>
-                  <dd>{Number(drawerRow?.lateGraceMinutes || 0) ? `${formatNumber(drawerRow?.lateGraceMinutes)} د` : "0 د"}</dd>
+                  <dd>{typeof drawerGrace === "number" && Number.isFinite(drawerGrace) ? `${formatNumber(drawerGrace)} \u062f` : "-"}</dd>
                 </div>
                 <div>
                   <dt>{t("الخروج المبكر")}</dt>

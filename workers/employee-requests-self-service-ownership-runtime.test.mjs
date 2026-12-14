@@ -2758,3 +2758,690 @@ test("salary certificate request, submitted event, and notifications roll back a
     1
   );
 });
+
+
+test("ARC-113 HTTP: overtime revocation enforces live authorization", async t => {
+  const { db, post } = await setup(t);
+
+  const { executeStatutoryOvertimeRequest } =
+    await import("./core/repositories/employee-request-overtime.js");
+
+  const now = new Date().toISOString();
+
+  const requestId = "arc113-http-overtime";
+  const pendingId = "arc113-http-pending-overtime";
+
+  const pathFor = id =>
+    `/api/core/hr/employee-requests/${id}/overtime-booking-revocation`;
+
+  async function seedApprovedRequest(id, date) {
+    await db.prepare(`
+      INSERT INTO employee_requests (
+        id,
+        request_number,
+        salon_id,
+        employee_id,
+        employee_uid,
+        employee_name_snapshot,
+        request_type,
+        status,
+        priority,
+        title,
+        payload_json,
+        execution_status,
+        execution_attempts,
+        idempotency_key,
+        version,
+        submitted_at,
+        approved_at,
+        created_at,
+        updated_at
+      ) VALUES (
+        ?, ?,
+        'main',
+        'employee-a',
+        'employee-a-uid',
+        'Synthetic Employee',
+        'overtime',
+        'approved',
+        'normal',
+        'ARC-113 HTTP authorization',
+        ?,
+        'not_started',
+        0,
+        ?,
+        3,
+        ?, ?, ?, ?
+      )
+    `).bind(
+      id,
+      `REQ-${id}`,
+      JSON.stringify({
+        date,
+        startTime: "20:00",
+        endTime: "22:00",
+        requestedMinutes: 120,
+        reason: "Synthetic overtime authorization",
+      }),
+      `key-${id}`,
+      now,
+      now,
+      now,
+      now
+    ).run();
+  }
+
+  await seedApprovedRequest(requestId, "2099-06-15");
+  await seedApprovedRequest(pendingId, "2099-06-16");
+
+  const executed = await executeStatutoryOvertimeRequest(
+    db,
+    "main",
+    requestId,
+    {
+      version: 3,
+      approvedMinutes: 120,
+      approvedStartTime: "20:00",
+      approvedEndTime: "22:00",
+      compensationMode: "cash_overtime",
+    },
+    {
+      uid: "owner-uid",
+      role: "owner",
+    }
+  );
+
+  assert.equal(executed.status, "completed");
+
+  const body = {
+    reason: "Operational schedule changed",
+    idempotencyKey: "arc113-http-revocation-key",
+  };
+
+  const headers = {
+    "Idempotency-Key": body.idempotencyKey,
+  };
+
+  async function readState() {
+    const requests = await db.prepare(`
+      SELECT *
+      FROM employee_requests
+      WHERE id IN (?, ?)
+      ORDER BY id
+    `).bind(requestId, pendingId).all();
+
+    const overtime = await db.prepare(`
+      SELECT *
+      FROM employee_overtime_records
+      WHERE request_id = ?
+    `).bind(requestId).all();
+
+    const revocations = await db.prepare(`
+      SELECT *
+      FROM employee_overtime_booking_revocations
+      WHERE request_id IN (?, ?)
+      ORDER BY request_id
+    `).bind(requestId, pendingId).all();
+
+    return {
+      requests: requests.results,
+      overtime: overtime.results,
+      revocations: revocations.results,
+    };
+  }
+
+  async function setRole(uid, role, salonId = "main") {
+    await db.prepare(`
+      UPDATE app_users
+      SET primary_role = ?, updated_at = ?
+      WHERE firebase_uid = ? AND salon_id = ?
+    `).bind(
+      role,
+      new Date().toISOString(),
+      uid,
+      salonId
+    ).run();
+
+    const user = await db.prepare(`
+      SELECT primary_role
+      FROM app_users
+      WHERE firebase_uid = ? AND salon_id = ?
+    `).bind(uid, salonId).first();
+
+    assert.equal(user?.primary_role, role);
+  }
+
+  async function expectRejected(
+    uid,
+    id,
+    input,
+    expectedStatus,
+    expectedError = null,
+    salonId = "main",
+    extraHeaders = {}
+  ) {
+    const before = await readState();
+
+    const response = await post(
+      uid,
+      pathFor(id),
+      input,
+      salonId,
+      extraHeaders
+    );
+
+    assert.equal(
+      response.status,
+      expectedStatus,
+      JSON.stringify(response.body)
+    );
+
+    if (expectedError) {
+      assert.equal(response.body.error, expectedError);
+    }
+
+    assert.deepEqual(
+      await readState(),
+      before,
+      "Rejected HTTP requests must not mutate overtime authority"
+    );
+  }
+
+  // Ordinary employee must not revoke overtime.
+
+  await expectRejected(
+    "employee-a-uid",
+    requestId,
+    body,
+    403,
+    null,
+    "main",
+    headers
+  );
+
+  // Even elevated administrative permissions must not
+  // allow an employee to revoke her own authorization.
+
+  const originalEmployee = await db.prepare(`
+    SELECT primary_role
+    FROM app_users
+    WHERE firebase_uid = 'employee-a-uid'
+      AND salon_id = 'main'
+  `).first();
+
+  assert.ok(originalEmployee);
+
+  await setRole("owner-uid", "staff");
+  await setRole("employee-a-uid", "owner");
+
+  await expectRejected(
+    "employee-a-uid",
+    requestId,
+    body,
+    403,
+    "core_overtime:self_booking_revocation_forbidden",
+    "main",
+    headers
+  );
+
+  await setRole(
+    "employee-a-uid",
+    originalEmployee.primary_role
+  );
+
+  await setRole("owner-uid", "owner");
+
+  // Missing reasons must be rejected without mutation.
+
+  await expectRejected(
+    "owner-uid",
+    requestId,
+    { reason: "" },
+    400,
+    "core_overtime:booking_revocation_reason_required"
+  );
+
+  // An approved but unexecuted request is not revocable.
+
+  await expectRejected(
+    "owner-uid",
+    pendingId,
+    { reason: "Synthetic pending request test" },
+    409,
+    "core_overtime:booking_revocation_requires_completed_request"
+  );
+
+  // An administrator from a different tenant cannot access
+  // the overtime request belonging to main.
+
+  await setRole("foreign-uid", "owner", "other-salon");
+
+  await expectRejected(
+    "foreign-uid",
+    requestId,
+    body,
+    404,
+    null,
+    "other-salon",
+    headers
+  );
+
+  const before = await readState();
+
+  // Authorized owner can revoke the operational window.
+
+  const first = await post(
+    "owner-uid",
+    pathFor(requestId),
+    body,
+    "main",
+    headers
+  );
+
+  assert.equal(
+    first.status,
+    200,
+    JSON.stringify(first.body)
+  );
+
+  assert.equal(first.body.data.idempotent, false);
+
+  assert.equal(
+    first.body.data.revocation.request_id,
+    requestId
+  );
+
+  assert.equal(
+    first.body.data.revocation.revoked_by_uid,
+    "owner-uid"
+  );
+
+  const after = await readState();
+
+  assert.deepEqual(after.requests, before.requests);
+  assert.deepEqual(after.overtime, before.overtime);
+  assert.equal(after.revocations.length, 1);
+
+  // A repeated request must return the original evidence.
+
+  const replay = await post(
+    "owner-uid",
+    pathFor(requestId),
+    body,
+    "main",
+    headers
+  );
+
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.equal(replay.body.data.idempotent, true);
+
+  assert.deepEqual(
+    replay.body.data.revocation,
+    first.body.data.revocation
+  );
+
+  assert.deepEqual(await readState(), after);
+
+  // Revoking the administrator's permissions must also
+  // block replay of a previously successful operation.
+
+  await setRole("owner-uid", "staff");
+
+  await expectRejected(
+    "owner-uid",
+    requestId,
+    body,
+    403,
+    null,
+    "main",
+    headers
+  );
+});
+
+test("ARC-113 HTTP: booking conflict report permissions and tenant scope", async t => {
+  const { db, request, get } = await setup(t);
+
+  const now = new Date().toISOString();
+  const date = "2099-06-15";
+
+  const path = `/api/core/booking-conflicts?date=${date}`;
+
+  async function seedConflict(salonId, suffix) {
+    const clientId = `conflict-http-client-${suffix}`;
+    const serviceId = `conflict-http-service-${suffix}`;
+    const bookingId = `conflict-http-booking-${suffix}`;
+
+    await db.prepare(`
+      INSERT INTO clients (
+        id, salon_id, name,
+        canonical_client_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `).bind(
+      clientId, salonId, "Synthetic client",
+      clientId, now, now
+    ).run();
+
+    await db.prepare(`
+      INSERT INTO services (
+        id, salon_id, name,
+        duration_minutes, price_halalas,
+        active, created_at, updated_at
+      ) VALUES (?, ?, ?, 30, 5000, 1, ?, ?)
+    `).bind(
+      serviceId, salonId, "Synthetic service",
+      now, now
+    ).run();
+
+    await db.prepare(`
+      INSERT INTO bookings (
+        id, salon_id, client_id,
+        staff_id, booking_date,
+        start_time, end_time,
+        status, source,
+        subtotal_halalas, discount_halalas,
+        total_halalas, payment_status,
+        package_sessions_used,
+        created_at, updated_at
+      ) VALUES (
+        ?, ?, ?, NULL, ?,
+        '10:00', '10:30',
+        'confirmed', 'test',
+        5000, 0, 5000, 'unpaid',
+        0, ?, ?
+      )
+    `).bind(
+      bookingId, salonId, clientId,
+      date, now, now
+    ).run();
+
+    await db.prepare(`
+      INSERT INTO booking_items (
+        id, booking_id, salon_id,
+        service_id, service_name_snapshot,
+        staff_id, quantity,
+        unit_price_halalas, total_halalas,
+        package_covered, duration_minutes,
+        created_at, booking_date,
+        start_time, end_time
+      ) VALUES (
+        ?, ?, ?, ?, 'Synthetic service',
+        NULL, 1, 5000, 5000, 0, 30,
+        ?, ?, '10:00', '10:30'
+      )
+    `).bind(
+      `item-${bookingId}`,
+      bookingId,
+      salonId,
+      serviceId,
+      now,
+      date
+    ).run();
+
+    return bookingId;
+  }
+
+  const localBooking = await seedConflict(
+    "main", "local"
+  );
+
+  const foreignBooking = await seedConflict(
+    "other-salon", "foreign"
+  );
+
+  async function bookingSnapshot() {
+    const snapshot = {};
+
+    for (const table of [
+      "bookings",
+      "booking_items",
+      "booking_slot_locks",
+      "booking_availability_revisions",
+    ]) {
+      const rows = await db.prepare(
+        `SELECT * FROM ${table} ORDER BY rowid`
+      ).all();
+
+      snapshot[table] = rows.results;
+    }
+
+    return snapshot;
+  }
+
+  async function setViewPermission(salonId, enabled) {
+    if (!enabled) {
+      await db.prepare(`
+        DELETE FROM role_permissions
+         WHERE salon_id = ?
+           AND role_key = 'staff'
+           AND permission_key = 'bookings.view'
+      `).bind(salonId).run();
+
+      return;
+    }
+
+    await db.prepare(`
+      INSERT OR IGNORE INTO role_permissions (
+        salon_id, role_key, permission_key, created_at
+      )
+      SELECT ?, 'staff', permission_key, ?
+        FROM permissions
+       WHERE permission_key = 'bookings.view'
+    `).bind(salonId, now).run();
+  }
+
+  await setViewPermission("main", false);
+  await setViewPermission("other-salon", true);
+
+  const before = await bookingSnapshot();
+
+  const owner = await get("owner-uid", path);
+
+  assert.equal(
+    owner.status,
+    200,
+    JSON.stringify(owner.body)
+  );
+
+  assert.equal(owner.body.data.scannedCount, 1);
+  assert.equal(owner.body.data.conflictCount, 1);
+
+  assert.equal(
+    owner.body.data.conflicts[0].bookingId,
+    localBooking
+  );
+
+  assert.equal(
+    owner.body.data.conflicts[0].reason,
+    "staff_unassigned"
+  );
+
+  console.log("PASS: owner can review local conflicts");
+
+  const denied = await get("employee-a-uid", path);
+
+  assert.equal(
+    denied.status,
+    403,
+    JSON.stringify(denied.body)
+  );
+
+  assert.equal(
+    JSON.stringify(denied.body).includes(localBooking),
+    false
+  );
+
+  console.log("PASS: staff without permission denied");
+
+  await setViewPermission("main", true);
+
+  const allowed = await get("employee-a-uid", path);
+
+  assert.equal(
+    allowed.status,
+    200,
+    JSON.stringify(allowed.body)
+  );
+
+  assert.equal(
+    allowed.body.data.conflicts[0].bookingId,
+    localBooking
+  );
+
+  console.log("PASS: explicit booking view permission");
+
+  await setViewPermission("main", false);
+
+  const revoked = await get("employee-a-uid", path);
+
+  assert.equal(
+    revoked.status,
+    403,
+    JSON.stringify(revoked.body)
+  );
+
+  console.log("PASS: permission removal takes effect");
+
+  const foreign = await request(
+    "GET",
+    "foreign-uid",
+    path,
+    undefined,
+    {
+      CORE_DB: db,
+      SALON_ID: "other-salon",
+      FIREBASE_PROJECT_ID: "synthetic-project",
+      PACKAGES_AUTH_TEST_MODE: "true",
+    }
+  );
+
+  assert.equal(
+    foreign.status,
+    200,
+    JSON.stringify(foreign.body)
+  );
+
+  assert.equal(foreign.body.data.conflictCount, 1);
+
+  assert.equal(
+    foreign.body.data.conflicts[0].bookingId,
+    foreignBooking
+  );
+
+  assert.equal(
+    JSON.stringify(foreign.body).includes(localBooking),
+    false
+  );
+
+  assert.equal(
+    JSON.stringify(owner.body).includes(foreignBooking),
+    false
+  );
+
+  console.log("PASS: authenticated tenant isolation");
+
+  const invalid = await get(
+    "owner-uid",
+    "/api/core/booking-conflicts?date=2099-02-30"
+  );
+
+  assert.equal(invalid.status, 400);
+
+  console.log("PASS: invalid calendar date rejected");
+
+  const unsupported = await request(
+    "POST",
+    "owner-uid",
+    path,
+    {},
+    undefined,
+    {
+      "Idempotency-Key": "arc113-conflict-http-method-test",
+    }
+  );
+
+  assert.ok(
+    unsupported.status >= 400 &&
+    unsupported.status < 500,
+    JSON.stringify(unsupported.body)
+  );
+
+  console.log("PASS: unsupported write method rejected");
+
+  assert.deepEqual(
+    await bookingSnapshot(),
+    before
+  );
+
+  console.log("PASS: HTTP review preserves booking records");
+  console.log("VERIFIED_BOOKING_CONFLICT_HTTP_CONTRACT");
+});
+
+test("ARC-111 HTTP: employee account projection", async t => {
+  const { db, get } = await setup(t);
+
+  const path = "/api/core/hr/employees";
+  const detail = `${path}/employee-a`;
+
+  async function assertState(expected) {
+    const list = await get("owner-uid", path);
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+
+    const row = list.body.data.find(
+      employee => employee.id === "employee-a"
+    );
+
+    assert.ok(row);
+    assert.equal(row.account_status, expected);
+    assert.equal(row.status, "active");
+
+    const single = await get("owner-uid", detail);
+
+    assert.equal(
+      single.status,
+      200,
+      JSON.stringify(single.body)
+    );
+
+    assert.equal(single.body.data.account_status, expected);
+
+    assert.ok(
+      !list.body.data.some(
+        employee => employee.id === "foreign-employee"
+      )
+    );
+  }
+
+  await assertState("active");
+
+  await db.prepare(`
+    UPDATE app_users
+       SET status = 'disabled'
+     WHERE salon_id = 'main'
+       AND id = 'employee-a-uid'
+  `).run();
+
+  await assertState("disabled");
+
+  await db.prepare(`
+    UPDATE user_employee_links
+       SET link_status = 'pending'
+     WHERE salon_id = 'main'
+       AND employee_id = 'employee-a'
+  `).run();
+
+  await assertState("pending");
+
+  await db.prepare(`
+    UPDATE user_employee_links
+       SET link_status = 'unlinked'
+     WHERE salon_id = 'main'
+       AND employee_id = 'employee-a'
+  `).run();
+
+  await assertState("unlinked");
+
+  console.log("PASS: list and detail account status parity");
+  console.log("PASS: employment remains independent");
+  console.log("PASS: tenant isolation");
+  console.log("VERIFIED_CENTRAL_ACCOUNT_HTTP_AUTHORITY");
+});

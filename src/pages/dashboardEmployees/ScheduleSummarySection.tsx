@@ -46,6 +46,70 @@ export default function ScheduleSummarySection({
   const { language, t, tr } = useEmployeeLanguage();
   if (!summary || !isVisible) return null;
 
+  if (summary.canonicalUnavailable) {
+    const loading = Boolean(summary.coreResolvedTodayLoading);
+
+    const stateLabel = loading
+      ? tr("جاري التحميل", "Loading")
+      : tr("غير متاح", "Unavailable");
+
+    return (
+      <div
+        className="dsv2-ew-tab-panel dsv2-ew-schedule-summary"
+        aria-busy={loading}
+      >
+        <WorkspaceTabHeaderV2
+          title="ساعات العمل الفعلية اليوم"
+          description={stateLabel}
+          badge={
+            <WorkspaceStatusBadgeV2 tone="default">
+              {stateLabel}
+            </WorkspaceStatusBadgeV2>
+          }
+        />
+
+        <div className="dsv2-ew-metrics">
+          <WorkspaceMetricV2
+            label={tr("حالة اليوم", "Today status")}
+            value={stateLabel}
+            tone="neutral"
+            note="-"
+          />
+          <WorkspaceMetricV2
+            label={tr("نافذة العمل", "Work window")}
+            value="-"
+            tone="neutral"
+            note="-"
+          />
+          <WorkspaceMetricV2
+            label={tr("الاستثناءات", "Exceptions")}
+            value="-"
+            note="-"
+          />
+          <WorkspaceMetricV2
+            label={tr("آخر تحديث", "Last updated")}
+            value="-"
+            note="-"
+          />
+        </div>
+
+        <WorkspaceCardV2
+          title={tr("استثناءات الدوام", "Schedule exceptions")}
+          description={stateLabel}
+        >
+          <div style={{ minHeight: 85 }} />
+        </WorkspaceCardV2>
+
+        <WorkspaceCardV2
+          title={tr("تفاصيل احتساب الدوام", "Schedule details")}
+          description={stateLabel}
+        >
+          <div style={{ minHeight: 240 }} />
+        </WorkspaceCardV2>
+      </div>
+    );
+  }
+
   const savedOverrideRows = Array.isArray(summary.savedOverrideRows)
     ? summary.savedOverrideRows.filter(Boolean)
     : [];

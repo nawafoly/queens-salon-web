@@ -341,12 +341,16 @@ export default function EmployeeRequestsSection({
             />
           </DashboardFieldV2>
         </WorkspaceCardV2>
-        <WorkspaceCardV2 title="سجل الإجراءات" description="تسلسل زمني لا يمكن تعديله.">
-          <ol className="dsv2-ew-timeline">
-            <li><span>{formatDateTime(rows[0]?.createdAt, language)}</span><strong>{tr("تم تقديم آخر طلب", "Latest request submitted")}</strong><small>{employeeName || t("بواسطة الموظفة")}</small></li>
-            <li><span>{formatDateTime(rows[0]?.updatedAt, language)}</span><strong>{tr("تم تحديث السجل", "Record updated")}</strong><small>{tr("بواسطة الموارد البشرية", "By Human Resources")}</small></li>
-            <li><span>{pendingCount ? t("بانتظار الإجراء") : t("مكتمل")}</span><strong>{tr("قرار الإدارة", "Management decision")}</strong><small>{pendingCount ? t("لم يُسجل بعد") : t("لا توجد طلبات معلقة")}</small></li>
-          </ol>
+        <WorkspaceCardV2 title={tr("ملخص الطلبات", "Request summary")}>
+          {loading ? (
+            <p>{tr("جاري التحميل", "Loading")}</p>
+          ) : error ? (
+            <p>{error}</p>
+          ) : rows.length === 0 ? (
+            <p>{tr("لا توجد طلبات مسجلة", "No recorded requests")}</p>
+          ) : (
+            <p>{tr("الطلبات المعلقة", "Pending requests")}: {pendingCount} / {rows.length}</p>
+          )}
         </WorkspaceCardV2>
       </div>
     </div>

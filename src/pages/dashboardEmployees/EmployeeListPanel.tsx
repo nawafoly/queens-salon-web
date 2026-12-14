@@ -331,9 +331,16 @@ export default function EmployeeListPanel({
                   </span>
                 </div>
 
-                {login !== "unlinked" ? (
+                {login ? (
                   <p className="employees-v2-card__login-status">
-                    {t("حساب الدخول")}: {t(login === "active" ? "مفعل" : "معطل")}
+                    {t("حساب الدخول")}: {t({
+    active: "مفعل",
+    disabled: "معطل",
+    pending: "معلق",
+    deleted: "محذوف",
+    unlinked: "غير مرتبط",
+    unknown: "غير معروف",
+  }[login])}
                   </p>
                 ) : null}
 

@@ -420,6 +420,15 @@ import {
   transitionEmployeeRequest,
 } from './repositories/employee-requests.js';
 
+import {
+  listBookingAvailabilityConflicts,
+} from './repositories/booking-conflicts.js';
+
+import {
+  getOvertimeBookingRevocation,
+  revokeOvertimeBookingAuthorization,
+} from './repositories/overtime-booking-revocations.js';
+
 const HR_MANAGEMENT_ROLES = new Set(["owner", "admin", "hr"]);
 const PAYROLL_MANAGEMENT_ROLES = new Set(["owner", "admin", "hr", "accountant"]);
 
@@ -729,6 +738,12 @@ function match(url, method) {
   if (path === "/api/core/bookings/mine" && method === "GET") {
     return { name: "bookings:mine" };
   }
+  if (path === "/api/core/booking-conflicts") {
+    return {
+      name: "booking:availability-conflicts",
+    };
+  }
+
   const operationalCandidates = /^\/api\/core\/bookings\/([^/]+)\/items\/([^/]+)\/staff-change\/candidates$/.exec(path);
   if (operationalCandidates && method === "GET") {
     return { name: "booking:item-staff-change-candidates", id: operationalCandidates[1], itemId: operationalCandidates[2] };
@@ -800,6 +815,19 @@ function match(url, method) {
   if (employeeRequestSubresource) {
     return { name: `employee-request:${employeeRequestSubresource[2]}`, id: employeeRequestSubresource[1] };
   }
+  const overtimeBookingRevocation =
+    /^\/api\/core\/hr\/employee-requests\/([^/]+)\/overtime-booking-revocation$/.exec(path);
+
+  if (
+    overtimeBookingRevocation &&
+    ["GET", "POST"].includes(method)
+  ) {
+    return {
+      name: "employee-request:overtime-booking-revocation",
+      id: overtimeBookingRevocation[1],
+    };
+  }
+
   const employeeRequestAction = /^\/api\/core\/hr\/employee-requests\/([^/]+)\/(receive|assign|start-review|request-info|answer-info|approve|reject|execute|complete|cancel|record-exit|record-return|reopen)$/.exec(path);
   if (employeeRequestAction && method === "POST") {
     return { name: "employee-request:action", id: employeeRequestAction[1], action: employeeRequestAction[2] };
@@ -2008,6 +2036,23 @@ async function dispatch(ctx, route, method, body, query, env) {
         ctx.employeeId,
         query
       );
+    case "booking:availability-conflicts": {
+      requirePermission(ctx, "bookings.view");
+
+      if (method !== "GET") {
+        throw new AppError(
+          405,
+          "core_booking:method_not_allowed"
+        );
+      }
+
+      return listBookingAvailabilityConflicts(
+        db,
+        ctx.salonId,
+        query
+      );
+    }
+
     case "booking:item-staff-change-candidates":
     case "booking:item-staff-change":
     case "booking:item-staff-candidates":
@@ -2578,6 +2623,70 @@ async function dispatch(ctx, route, method, body, query, env) {
       );
     }
 
+    case "employee-request:overtime-booking-revocation": {
+      requirePermission(ctx, "employee_requests.view");
+
+      if (method === "POST") {
+        requirePermission(ctx, "employee_requests.manage");
+        requirePermission(ctx, "employee_requests.execute");
+      }
+
+      const requestRow = await getEmployeeRequest(
+        db,
+        ctx.salonId,
+        route.id,
+        actorInfo
+      );
+
+      if (requestRow.request_type !== "overtime") {
+        throw new AppError(
+          409,
+          "core_overtime:booking_revocation_requires_overtime_request"
+        );
+      }
+
+      if (method === "GET") {
+        return {
+          requestId: requestRow.id,
+          revocation: await getOvertimeBookingRevocation(
+            db,
+            ctx.salonId,
+            requestRow.id
+          ),
+        };
+      }
+
+      if (method === "POST") {
+        if (
+          (
+            cleanText(actorInfo.employeeId) &&
+            cleanText(actorInfo.employeeId) ===
+              cleanText(requestRow.employee_id)
+          ) ||
+          (
+            cleanText(actorInfo.uid) &&
+            cleanText(actorInfo.uid) ===
+              cleanText(requestRow.employee_uid)
+          )
+        ) {
+          throw new AppError(
+            403,
+            "core_overtime:self_booking_revocation_forbidden"
+          );
+        }
+
+        return revokeOvertimeBookingAuthorization(
+          db,
+          ctx.salonId,
+          requestRow.id,
+          body,
+          actorInfo
+        );
+      }
+
+      break;
+    }
+
     case "employee-profile:mine": {
       requirePermission(ctx, "workspace.employee_portal.view");
       if (!ctx.employeeId) {
@@ -2622,8 +2731,39 @@ async function dispatch(ctx, route, method, body, query, env) {
           "attendance.view",
           "attendance.leaves.manage",
         ]);
-        if (route.id) return getHrEmployee(db, ctx.salonId, route.id);
-        return listHrEmployees(db, ctx.salonId, query);
+        const { attachEmployeeAccountStatus } =
+          await import("./repositories/employee-account-status.js");
+
+        const canViewAccountStatus =
+          ctx.permissions.includes("admin_accounts.view") ||
+          ctx.permissions.includes("admin_accounts.manage");
+
+        if (route.id) {
+          const employee = await getHrEmployee(
+            db, ctx.salonId, route.id
+          );
+
+          const [result] =
+            await attachEmployeeAccountStatus(
+              db,
+              ctx.salonId,
+              [employee],
+              canViewAccountStatus
+            );
+
+          return result;
+        }
+
+        const employees = await listHrEmployees(
+          db, ctx.salonId, query
+        );
+
+        return attachEmployeeAccountStatus(
+          db,
+          ctx.salonId,
+          employees,
+          canViewAccountStatus
+        );
       }
       if (method === "POST") {
         requireAnyPermission(ctx, ["employees.create", "employees.manage"]);

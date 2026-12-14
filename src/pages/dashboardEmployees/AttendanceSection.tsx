@@ -513,6 +513,8 @@ function resolveSelectedShiftInfo(input: {
         resolved.startTime,
         resolved.endTime
       ),
+    dateKey,
+    lateGraceMinutes: resolved.lateGraceMinutes ?? null,
     tone: "success",
   };
 }

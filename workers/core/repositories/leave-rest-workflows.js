@@ -3,7 +3,6 @@ import { reconcileCreditedWeeklyRest, WEEKLY_REST_CORRECTION_FROM_DATE } from '.
 // Keep original leave/rest facts immutable; exceptions are separate audited facts.
 
 import {
-  changes,
   cleanText,
   dbAll,
   dbBatch,
@@ -148,6 +147,39 @@ export async function listAnnualLeaveRecalls(db, salonId, query = {}) {
   );
 }
 
+
+async function recallMutationBatch(db, statements) {
+  const guarded = statements.flatMap(statement => [
+    statement,
+    {
+      sql: `INSERT INTO employee_leave_recall_cas_guard (id)
+             SELECT NULL
+              WHERE changes() <> 1`,
+      params: [],
+    },
+  ]);
+
+  try {
+    const results = await dbBatch(db, guarded);
+
+    return statements.map(
+      (_, index) => results[index * 2]
+    );
+  } catch (error) {
+    if (
+      /employee_leave_recall_cas_guard/i.test(
+        String(error?.message || '')
+      )
+    ) {
+      // D1 has rolled back the complete transaction.
+      // Preserve the existing domain conflict handling.
+      return [];
+    }
+
+    throw error;
+  }
+}
+
 export async function createAnnualLeaveRecall(
   db,
   salonId,
@@ -222,10 +254,6 @@ export async function createAnnualLeaveRecall(
     };
   }
 
-  const state = await getAnnualLeaveState(db, salonId, leave.employee_id, { asOfDate: today });
-  if (state.reviewRequired || !Number.isFinite(Number(state.availableDays))) {
-    throw new AppError(409, `core_annual_leave:${state.reviewReason || 'state_review_required'}`);
-  }
   const employment = await dbFirst(
     db,
     `SELECT leave_balance_last_entry_id FROM employee_employment
@@ -233,6 +261,11 @@ export async function createAnnualLeaveRecall(
     [salonId, leave.employee_id]
   );
   if (!employment) throw new AppError(404, 'core_annual_leave:employee_employment_not_found');
+
+  const state = await getAnnualLeaveState(db, salonId, leave.employee_id, { asOfDate: today });
+  if (state.reviewRequired || !Number.isFinite(Number(state.availableDays))) {
+    throw new AppError(409, `core_annual_leave:${state.reviewReason || 'state_review_required'}`);
+  }
 
   const recallId = requiredId(data.id || generatedId('annual_leave_recall'), 'recallId');
   const ledgerId = requiredId(generatedId('annual_leave_recall_balance'), 'ledgerId');
@@ -246,7 +279,7 @@ export async function createAnnualLeaveRecall(
   const actorName = actorField(actor, 'name') || actorField(actor, 'displayName');
   const metadata = JSON.stringify({ leaveId, recallId, recallDate, workflow: 'annual_leave_recall' });
 
-  const results = await dbBatch(db, [
+  const results = await recallMutationBatch(db, [
     {
       sql: `UPDATE employee_employment
               SET leave_balance = ?, leave_balance_last_entry_id = ?,
@@ -258,7 +291,7 @@ export async function createAnnualLeaveRecall(
                 SELECT 1 FROM employee_leave_recalls existing
                  WHERE existing.salon_id = ? AND existing.leave_id = ?
                    AND existing.recall_date = ? AND existing.status = 'active'
-              )`,
+              ) RETURNING 1 AS applied`,
       params: [
         after, ledgerId, now, actorUid, actorEmail, now,
         salonId, leave.employee_id, expectedLastEntryId, expectedLastEntryId,
@@ -279,7 +312,7 @@ export async function createAnnualLeaveRecall(
                 SELECT 1 FROM employee_leave_recalls existing
                  WHERE existing.salon_id = ? AND existing.leave_id = ?
                    AND existing.recall_date = ? AND existing.status = 'active'
-              )`,
+              ) RETURNING 1 AS applied`,
       params: [
         recallId, salonId, leaveId, leave.employee_id, recallDate, reason, ledgerId,
         actorUid, actorEmail, actorName, now, now,
@@ -297,7 +330,7 @@ export async function createAnnualLeaveRecall(
             SELECT ?, ?, recall.employee_id, 'add', 1, 1, ?, ?, ?, ?,
                    'leave_recall', recall.id, ?, ?, ?, ?, 'MANUAL_CORRECTION', ?, ?, ?, ?, ?
             FROM employee_leave_recalls recall
-            WHERE recall.salon_id = ? AND recall.id = ? AND recall.status = 'active'`,
+            WHERE recall.salon_id = ? AND recall.id = ? AND recall.status = 'active' RETURNING 1 AS applied`,
       params: [
         ledgerId, salonId, before, after, today, reason,
         actorUid, actorEmail, actorName, now, recallDate,
@@ -307,7 +340,13 @@ export async function createAnnualLeaveRecall(
     },
   ]);
 
-  if (changes(results?.[0]) !== 1 || changes(results?.[1]) !== 1 || changes(results?.[2]) !== 1) {
+  // ARC-113: direct workflow mutation evidence.
+  if (![0, 1, 2].every(index => {
+    const rows = results?.[index]?.results;
+    return Array.isArray(rows) &&
+      rows.length === 1 &&
+      rows[0]?.applied === 1;
+  })) {
     const raced = await dbFirst(
       db,
       `SELECT * FROM employee_leave_recalls
@@ -414,6 +453,13 @@ export async function cancelAnnualLeaveRecall(
     data.reason || data.cancelReason || data.cancel_reason,
     'core_annual_leave:recall_cancel_reason_required'
   );
+  const employment = await dbFirst(
+    db,
+    'SELECT leave_balance_last_entry_id FROM employee_employment WHERE salon_id = ? AND employee_id = ? LIMIT 1',
+    [salonId, recall.employee_id]
+  );
+  if (!employment) throw new AppError(404, 'core_annual_leave:employee_employment_not_found');
+
   const state = await getAnnualLeaveState(db, salonId, recall.employee_id, { asOfDate: today });
   if (state.reviewRequired || !Number.isFinite(Number(state.availableDays))) {
     throw new AppError(409, `core_annual_leave:${state.reviewReason || 'state_review_required'}`);
@@ -421,12 +467,6 @@ export async function cancelAnnualLeaveRecall(
   if (Number(state.availableDays) < 1) {
     throw new AppError(409, 'core_annual_leave:recall_cancel_insufficient_balance');
   }
-  const employment = await dbFirst(
-    db,
-    'SELECT leave_balance_last_entry_id FROM employee_employment WHERE salon_id = ? AND employee_id = ? LIMIT 1',
-    [salonId, recall.employee_id]
-  );
-  if (!employment) throw new AppError(404, 'core_annual_leave:employee_employment_not_found');
 
   const ledgerId = requiredId(generatedId('annual_leave_recall_reversal'), 'ledgerId');
   const before = roundDays(state.availableDays);
@@ -439,7 +479,7 @@ export async function cancelAnnualLeaveRecall(
   const actorName = actorField(actor, 'name') || actorField(actor, 'displayName');
   const metadata = JSON.stringify({ leaveId, recallId, recallDate: recall.recall_date, workflow: 'annual_leave_recall_cancel' });
 
-  const results = await dbBatch(db, [
+  const results = await recallMutationBatch(db, [
     {
       sql: `UPDATE employee_employment
               SET leave_balance = ?, leave_balance_last_entry_id = ?,
@@ -451,7 +491,7 @@ export async function cancelAnnualLeaveRecall(
                 SELECT 1 FROM employee_leave_recalls active
                  WHERE active.salon_id = ? AND active.id = ? AND active.leave_id = ?
                    AND active.status = 'active'
-              )`,
+              ) RETURNING 1 AS applied`,
       params: [
         after, ledgerId, now, actorUid, actorEmail, now,
         salonId, recall.employee_id, expectedLastEntryId, expectedLastEntryId,
@@ -471,7 +511,7 @@ export async function cancelAnnualLeaveRecall(
                    'MANUAL_CORRECTION', ?, ?, ?, ?, ?
             FROM employee_leave_recalls active
             WHERE active.salon_id = ? AND active.id = ? AND active.leave_id = ?
-              AND active.status = 'active'`,
+              AND active.status = 'active' RETURNING 1 AS applied`,
       params: [
         ledgerId, salonId, before, after, today, reason,
         actorUid, actorEmail, actorName, now, recall.recall_date,
@@ -489,7 +529,7 @@ export async function cancelAnnualLeaveRecall(
                 SELECT 1 FROM employee_leave_balance_ledger ledger
                  WHERE ledger.salon_id = ? AND ledger.id = ?
                    AND ledger.source_type = 'leave_recall_reversal'
-              )`,
+              ) RETURNING 1 AS applied`,
       params: [
         ledgerId, actorUid, actorEmail, actorName, now, reason, now,
         salonId, recallId, leaveId, salonId, ledgerId,
@@ -497,7 +537,13 @@ export async function cancelAnnualLeaveRecall(
     },
   ]);
 
-  if (changes(results?.[0]) !== 1 || changes(results?.[1]) !== 1 || changes(results?.[2]) !== 1) {
+  // ARC-113: direct workflow mutation evidence.
+  if (![0, 1, 2].every(index => {
+    const rows = results?.[index]?.results;
+    return Array.isArray(rows) &&
+      rows.length === 1 &&
+      rows[0]?.applied === 1;
+  })) {
     throw new AppError(409, 'core_annual_leave:recall_cancellation_concurrency_conflict');
   }
   const cancelledRecall = await dbFirst(
@@ -654,7 +700,7 @@ export async function createWeeklyRestWorkAssignment(db, salonId, data = {}, act
     shift?.attendance_lock_after_minutes ?? shift?.attendanceLockAfterMinutes ?? 0
   ) || 0);
 
-  const result = await dbRun(
+  const result = await dbAll(
     db,
     `INSERT OR IGNORE INTO employee_weekly_rest_work_assignments (
        id, salon_id, employee_id, rest_date, start_time, end_time,
@@ -670,7 +716,7 @@ export async function createWeeklyRestWorkAssignment(db, salonId, data = {}, act
            AND employee_id = ?
            AND rest_date = ?
            AND status IN ('assigned', 'completed')
-      )`,
+      ) RETURNING id`,
     [
       id, salonId, employeeId, restDate, startTime, endTime,
       lockEnabled, lockAfter, reason,
@@ -713,7 +759,21 @@ export async function createWeeklyRestWorkAssignment(db, salonId, data = {}, act
     reason
   );
 
-  return { assignment, idempotent: changes(result) !== 1 };
+  if (
+    !Array.isArray(result) ||
+    result.length > 1 ||
+    (result.length === 1 && result[0]?.id !== assignment.id)
+  ) {
+    throw new AppError(
+      409,
+      'core_weekly_rest_work:assignment_concurrency_conflict'
+    );
+  }
+
+  return {
+    assignment,
+    idempotent: result.length === 0,
+  };
 }
 
 export async function cancelWeeklyRestWorkAssignment(db, salonId, idValue, data = {}, actor = {}) {
@@ -733,19 +793,28 @@ export async function cancelWeeklyRestWorkAssignment(db, salonId, idValue, data 
     'core_weekly_rest_work:cancel_reason_required'
   );
   const now = nowIso();
-  const result = await dbRun(
+  const result = await dbAll(
     db,
     `UPDATE employee_weekly_rest_work_assignments
         SET status = 'cancelled', cancelled_by_uid = ?, cancelled_by_email = ?,
             cancelled_by_name = ?, cancelled_at = ?, cancel_reason = ?, updated_at = ?
-      WHERE salon_id = ? AND id = ? AND status = 'assigned'`,
+      WHERE salon_id = ? AND id = ? AND status = 'assigned' RETURNING id`,
     [
       actorField(actor, 'uid'), actorField(actor, 'email'),
       actorField(actor, 'name') || actorField(actor, 'displayName'),
       now, reason, now, salonId, id,
     ]
   );
-  if (changes(result) !== 1) throw new AppError(409, 'core_weekly_rest_work:cancellation_concurrency_conflict');
+  if (
+    !Array.isArray(result) ||
+    result.length !== 1 ||
+    result[0]?.id !== id
+  ) {
+    throw new AppError(
+      409,
+      'core_weekly_rest_work:cancellation_concurrency_conflict'
+    );
+  }
   return {
     assignment: await dbFirst(db, 'SELECT * FROM employee_weekly_rest_work_assignments WHERE salon_id = ? AND id = ? LIMIT 1', [salonId, id]),
     idempotent: false,

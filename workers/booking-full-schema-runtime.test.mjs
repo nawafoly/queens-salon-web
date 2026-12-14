@@ -6721,3 +6721,3638 @@ test("B08 D7 a stale worker cannot overwrite a projection after a newer generati
     { generation: old.generation + 1, outcome: "completed" },
   ]);
 });
+
+
+async function arc113SeedBookingAuthority(db, staffId, serviceId) {
+  const now = '2026-01-01T00:00:00.000Z';
+  const uid = `firebase-${staffId}`;
+
+  await db.prepare(`
+    INSERT INTO employee_profiles
+      (id, salon_id, firebase_uid, name, status, created_at, updated_at)
+    VALUES (?, 'main', ?, ?, 'active', ?, ?)
+  `).bind(staffId, uid, staffId, now, now).run();
+
+  await db.prepare(`
+    INSERT INTO employee_employment (
+      salon_id, employee_id, start_date, end_date,
+      base_salary_halalas, expected_work_days,
+      expected_work_hours, daily_scheduled_hours,
+      employment_status, attendance_payroll_mode,
+      attendance_payroll_exemption_reason,
+      social_insurance_category,
+      social_insurance_effective_from,
+      gosi_wage_mode, created_at, updated_at
+    ) VALUES (
+      'main', ?, '2026-01-01', NULL,
+      300000, 30, 240, 8, 'active', 'exempt',
+      'Documented test exemption', 'non_saudi',
+      '2026-01-01', 'derived', ?, ?
+    )
+  `).bind(staffId, now, now).run();
+
+  await db.prepare(`
+    INSERT INTO staff (
+      id, salon_id, firebase_uid, name,
+      active, employment_status, show_on_booking,
+      created_at, updated_at
+    ) VALUES (
+      ?, 'main', ?, ?, 1, 'active', 1, ?, ?
+    )
+  `).bind(staffId, uid, staffId, now, now).run();
+
+  await db.prepare(`
+    INSERT INTO staff_services (
+      salon_id, staff_id, service_id, active
+    ) VALUES ('main', ?, ?, 1)
+  `).bind(staffId, serviceId).run();
+
+  // Monday, 2099-06-15.
+  // Ordinary working hours end at 16:00.
+
+  await db.prepare(`
+    INSERT INTO hr_work_schedules (
+      id, salon_id, employee_id, weekday,
+      start_time, end_time, active,
+      effective_from, effective_to,
+      created_at, updated_at
+    ) VALUES (
+      ?, 'main', ?, 1,
+      '09:00', '16:00', 1,
+      '2026-01-01', NULL, ?, ?
+    )
+  `).bind(`schedule-${staffId}`, staffId, now, now).run();
+}
+
+async function arc113ExecuteBookingOvertime(
+  db, requestId, staffId, date
+) {
+  const { executeStatutoryOvertimeRequest } =
+    await import('./core/repositories/employee-request-overtime.js');
+
+  const now = new Date().toISOString();
+
+  await db.prepare(`
+    INSERT INTO employee_requests (
+      id, request_number, salon_id, employee_id,
+      employee_uid, employee_name_snapshot,
+      request_type, status, priority, title,
+      payload_json, execution_status, execution_attempts,
+      idempotency_key, version, submitted_at,
+      approved_at, created_at, updated_at
+    ) VALUES (
+      ?, ?, 'main', ?, ?, 'Synthetic employee',
+      'overtime', 'approved', 'normal', 'ARC-113 booking race',
+      ?, 'not_started', 0, ?, 3, ?, ?, ?, ?
+    )
+  `).bind(
+    requestId,
+    `REQ-${requestId}`,
+    staffId,
+    `firebase-${staffId}`,
+    JSON.stringify({
+      date,
+      startTime: '16:00',
+      endTime: '18:00',
+      requestedMinutes: 120,
+      reason: 'Synthetic operational overtime',
+    }),
+    `key-${requestId}`,
+    now, now, now, now
+  ).run();
+
+  const executed = await executeStatutoryOvertimeRequest(
+    db,
+    'main',
+    requestId,
+    {
+      version: 3,
+      approvedMinutes: 120,
+      approvedStartTime: '16:00',
+      approvedEndTime: '18:00',
+      compensationMode: 'cash_overtime',
+    },
+    { uid: 'owner1', role: 'owner' }
+  );
+
+  assert.equal(executed.status, 'completed');
+
+  return executed;
+}
+
+async function arc113BookingEffectsSnapshot(db) {
+  const snapshot = await guestContractSnapshot(db);
+
+  // Revocation is an independent, legitimate HR mutation.
+  // Every other database table must remain unchanged
+  // when the competing booking transaction fails.
+
+  delete snapshot.employee_overtime_booking_revocations;
+  delete snapshot.booking_availability_revisions;
+
+  return snapshot;
+}
+
+for (const operation of ['create', 'reschedule', 'patch']) {
+  for (const order of ['revoke-first', 'booking-first']) {
+    test(
+      `ARC-113 booking write revocation race: ${operation}/${order}`,
+      async t => {
+        const db = await setup(t);
+
+        await seedActualCoreBooking(db);
+
+        const repo = await e1BookingRepository();
+
+        const { revokeOvertimeBookingAuthorization } =
+          await import('./core/repositories/overtime-booking-revocations.js');
+
+        const { readBookingAvailabilityRevision } =
+          await import('./core/repositories/booking-availability-revision.js');
+
+        const suffix = `arc113-${operation}-${order}`;
+        const id = `booking-${suffix}`;
+        const staffId = `staff-${suffix}`;
+        const requestId = `overtime-${suffix}`;
+        const date = '2099-06-15';
+
+        const base = actualBookingPayload(id);
+
+        assert.equal(base.items.length, 1);
+
+        const serviceId =
+          base.items[0].serviceId ||
+          base.items[0].service_id;
+
+        assert.ok(serviceId);
+
+        await arc113SeedBookingAuthority(
+          db, staffId, serviceId
+        );
+
+        function payload(startTime, endTime) {
+          return {
+            ...base,
+            staffId,
+            staff_id: staffId,
+            bookingDate: date,
+            booking_date: date,
+            startTime,
+            start_time: startTime,
+            endTime,
+            end_time: endTime,
+            bufferMin: 0,
+            buffer_min: 0,
+            slotStepMin: 10,
+            slot_step_min: 10,
+            items: [{
+              ...base.items[0],
+              staffId,
+              staff_id: staffId,
+              bookingDate: date,
+              booking_date: date,
+              startTime,
+              start_time: startTime,
+              endTime,
+              end_time: endTime,
+            }],
+          };
+        }
+
+        // Seed an ordinary booking for modification scenarios.
+
+        if (operation !== 'create') {
+          const initial = await repo.createBooking(
+            db,
+            'main',
+            payload('15:00', '15:30'),
+            { uid: 'owner1' }
+          );
+
+          assert.equal(initial.start_time, '15:00');
+        }
+
+        async function run(targetDb) {
+          if (operation === 'create') {
+            return repo.createBooking(
+              targetDb,
+              'main',
+              payload('16:00', '16:30'),
+              { uid: 'owner1' }
+            );
+          }
+
+          if (operation === 'reschedule') {
+            return repo.rescheduleBooking(
+              targetDb,
+              'main',
+              id,
+              { startTime: '16:00' }
+            );
+          }
+
+          return repo.patchBooking(
+            targetDb,
+            'main',
+            id,
+            {
+              startTime: '16:00',
+              endTime: '16:30',
+            },
+            e1Actor
+          );
+        }
+
+        // Prove that overtime is necessary for this exact operation.
+
+        const unavailableBefore =
+          await guestContractSnapshot(db);
+
+        await assert.rejects(
+          () => run(db),
+          error => error?.code === 'core_booking:staff_unavailable'
+        );
+
+        assert.deepEqual(
+          await guestContractSnapshot(db),
+          unavailableBefore
+        );
+
+        await arc113ExecuteBookingOvertime(
+          db, requestId, staffId, date
+        );
+
+        const revisionBefore =
+          await readBookingAvailabilityRevision(db, 'main');
+
+        async function revoke() {
+          const result = await revokeOvertimeBookingAuthorization(
+            db,
+            'main',
+            requestId,
+            { reason: 'Synthetic operational authorization withdrawn' },
+            { uid: 'owner1', role: 'owner' }
+          );
+
+          assert.equal(result.idempotent, false);
+
+          assert.equal(
+            await readBookingAvailabilityRevision(db, 'main'),
+            revisionBefore + 1
+          );
+        }
+
+        if (order === 'revoke-first') {
+          const before =
+            await arc113BookingEffectsSnapshot(db);
+
+          let intercepted = false;
+
+          const racingDb = {
+            prepare: (...args) => db.prepare(...args),
+
+            batch: async statements => {
+              assert.equal(intercepted, false);
+              intercepted = true;
+
+              // HR wins after availability preflight
+              // but before the booking batch commits.
+
+              await revoke();
+
+              return db.batch(statements);
+            },
+          };
+
+          await assert.rejects(
+            () => run(racingDb),
+            error =>
+              error?.status === 409 &&
+              error?.code === 'core_booking:concurrent_modification'
+          );
+
+          assert.equal(intercepted, true);
+
+          assert.deepEqual(
+            await arc113BookingEffectsSnapshot(db),
+            before,
+            'Stale booking must leave no partial effects'
+          );
+
+          // The next attempt must use live authority.
+
+          await assert.rejects(
+            () => run(db),
+            error => error?.code === 'core_booking:staff_unavailable'
+          );
+
+          assert.deepEqual(
+            await arc113BookingEffectsSnapshot(db),
+            before
+          );
+
+        } else {
+          const result = await run(db);
+
+          assert.equal(result.start_time, '16:00');
+
+          const current = await e1BookingState(db, id);
+          const locks = await e1Locks(db, id);
+
+          assert.equal(current.start_time, '16:00');
+          assert.equal(locks.length, 6);
+
+          assert.ok(
+            locks.every(row =>
+              row.staff_id === staffId &&
+              row.slot_time >= '16:00' &&
+              row.slot_time < '16:30'
+            )
+          );
+
+          const committed =
+            await arc113BookingEffectsSnapshot(db);
+
+          // HR revocation must never reverse committed bookings.
+
+          await revoke();
+
+          assert.deepEqual(
+            await arc113BookingEffectsSnapshot(db),
+            committed
+          );
+        }
+
+        const evidence = await db.prepare(`
+          SELECT *
+            FROM employee_overtime_booking_revocations
+           WHERE salon_id = 'main'
+             AND request_id = ?
+        `).bind(requestId).first();
+
+        assert.ok(evidence);
+        assert.equal(evidence.employee_id, staffId);
+      }
+    );
+  }
+}
+
+
+for (const operation of ['create', 'reschedule', 'patch']) {
+  for (const cause of ['approved-leave', 'service-assignment', 'service-replacement']) {
+    test(
+      `ARC-113 HR authority race: ${operation}/${cause}`,
+      async t => {
+        const db = await setup(t);
+        await seedActualCoreBooking(db);
+
+        const repo = await e1BookingRepository();
+
+        const { readBookingAvailabilityRevision } =
+          await import('./core/repositories/booking-availability-revision.js');
+
+        const suffix = `hr-race-${operation}-${cause}`;
+        const id = `booking-${suffix}`;
+        const staffId = `staff-${suffix}`;
+        const date = '2099-06-15';
+
+        const base = actualBookingPayload(id);
+        const serviceId =
+          base.items[0].serviceId || base.items[0].service_id;
+
+        await arc113SeedBookingAuthority(
+          db, staffId, serviceId
+        );
+
+        function payload(startTime, endTime) {
+          return {
+            ...base,
+            staffId,
+            staff_id: staffId,
+            bookingDate: date,
+            booking_date: date,
+            startTime,
+            start_time: startTime,
+            endTime,
+            end_time: endTime,
+            bufferMin: 0,
+            buffer_min: 0,
+            slotStepMin: 10,
+            slot_step_min: 10,
+            items: [{
+              ...base.items[0],
+              staffId,
+              staff_id: staffId,
+              bookingDate: date,
+              booking_date: date,
+              startTime,
+              start_time: startTime,
+              endTime,
+              end_time: endTime,
+            }],
+          };
+        }
+
+        if (operation !== 'create') {
+          await repo.createBooking(
+            db, 'main',
+            payload('14:00', '14:30'),
+            { uid: 'owner1' }
+          );
+        }
+
+        async function run(targetDb) {
+          if (operation === 'create') {
+            return repo.createBooking(
+              targetDb,
+              'main',
+              payload('15:00', '15:30'),
+              { uid: 'owner1' }
+            );
+          }
+
+          if (operation === 'reschedule') {
+            return repo.rescheduleBooking(
+              targetDb,
+              'main',
+              id,
+              { startTime: '15:00' }
+            );
+          }
+
+          return repo.patchBooking(
+            targetDb,
+            'main',
+            id,
+            {
+              startTime: '15:00',
+              endTime: '15:30',
+            },
+            e1Actor
+          );
+        }
+
+        const revisionBefore =
+          await readBookingAvailabilityRevision(db, 'main');
+
+        const foreignRevision =
+          await readBookingAvailabilityRevision(
+            db, 'another-salon'
+          );
+
+        let committedHrSnapshot;
+        let intercepted = false;
+
+        const racingDb = {
+          prepare: (...args) => db.prepare(...args),
+
+          batch: async statements => {
+            assert.equal(intercepted, false);
+            intercepted = true;
+
+            if (cause === 'approved-leave') {
+              const now = new Date().toISOString();
+
+              await db.prepare(`
+                INSERT INTO employee_leaves (
+                  id, salon_id, employee_id,
+                  status, leave_type, start_date, end_date,
+                  days_count, duration_kind,
+                  created_at, updated_at
+                ) VALUES (
+                  ?, 'main', ?, 'approved', 'unpaid',
+                  ?, ?, 1, 'full_day', ?, ?
+                )
+              `).bind(
+                `leave-${suffix}`,
+                staffId,
+                date,
+                date,
+                now,
+                now
+              ).run();
+            } else if (cause === 'service-replacement') {
+              await db.prepare(`
+                INSERT OR REPLACE INTO staff_services
+                  (salon_id, staff_id, service_id, active)
+                VALUES ('main', ?, ?, 0)
+              `).bind(staffId, serviceId).run();
+            } else {
+              await db.prepare(`
+                UPDATE staff_services
+                   SET active = 0
+                 WHERE salon_id = 'main'
+                   AND staff_id = ?
+                   AND service_id = ?
+              `).bind(staffId, serviceId).run();
+            }
+
+            const currentRevision =
+              await readBookingAvailabilityRevision(db, 'main');
+
+            if (cause === 'service-replacement') {
+              assert.ok(currentRevision > revisionBefore);
+            } else {
+              assert.equal(currentRevision, revisionBefore + 1);
+            }
+
+            assert.equal(
+              await readBookingAvailabilityRevision(
+                db, 'another-salon'
+              ),
+              foreignRevision
+            );
+
+            committedHrSnapshot =
+              await guestContractSnapshot(db);
+
+            return db.batch(statements);
+          },
+        };
+
+        await assert.rejects(
+          () => run(racingDb),
+          error =>
+            error?.status === 409 &&
+            error?.code === 'core_booking:concurrent_modification'
+        );
+
+        assert.equal(intercepted, true);
+
+        assert.deepEqual(
+          await guestContractSnapshot(db),
+          committedHrSnapshot,
+          'A stale booking must not modify any database table'
+        );
+
+        const expectedCode =
+          cause === 'approved-leave'
+            ? 'core_booking:staff_unavailable'
+            : 'core_booking:staff_service_not_assigned';
+
+        await assert.rejects(
+          () => run(db),
+          error => error?.code === expectedCode
+        );
+
+        assert.deepEqual(
+          await guestContractSnapshot(db),
+          committedHrSnapshot
+        );
+      }
+    );
+  }
+}
+
+test('ARC-113 HR authority: financial and login updates are excluded', async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+
+  const base = actualBookingPayload('hr-authority-fixture');
+  const serviceId =
+    base.items[0].serviceId || base.items[0].service_id;
+
+  const staffId = 'arc113-authority-employee';
+
+  await arc113SeedBookingAuthority(
+    db, staffId, serviceId
+  );
+
+  const { readBookingAvailabilityRevision } =
+    await import('./core/repositories/booking-availability-revision.js');
+
+  const revision = () =>
+    readBookingAvailabilityRevision(db, 'main');
+
+  const before = await revision();
+
+  await db.prepare(`
+    UPDATE employee_employment
+       SET base_salary_halalas = base_salary_halalas + 100
+     WHERE salon_id = 'main'
+       AND employee_id = ?
+  `).bind(staffId).run();
+
+  assert.equal(await revision(), before);
+
+  await db.prepare(`
+    UPDATE employee_profiles
+       SET name = 'Updated employee name'
+     WHERE salon_id = 'main'
+       AND id = ?
+  `).bind(staffId).run();
+
+  assert.equal(await revision(), before);
+
+  await db.prepare(`
+    UPDATE app_users
+       SET status = 'disabled'
+     WHERE salon_id = 'main'
+       AND id = 'owner1'
+  `).run();
+
+  assert.equal(await revision(), before);
+
+  // A no-op authority update must not increment revision.
+
+  await db.prepare(`
+    UPDATE staff
+       SET active = active
+     WHERE salon_id = 'main'
+       AND id = ?
+  `).bind(staffId).run();
+
+  assert.equal(await revision(), before);
+
+  // A real schedule change must increment revision.
+
+  await db.prepare(`
+    UPDATE hr_work_schedules
+       SET end_time = '15:00'
+     WHERE salon_id = 'main'
+       AND employee_id = ?
+  `).bind(staffId).run();
+
+  assert.equal(await revision(), before + 1);
+
+  // Failed source transactions must also roll back
+  // their availability revision increments.
+
+  const beforeRollback =
+    await guestContractSnapshot(db);
+
+  await assert.rejects(
+    db.batch([
+      db.prepare(`
+        UPDATE staff
+           SET active = 0
+         WHERE salon_id = 'main'
+           AND id = ?
+      `).bind(staffId),
+
+      db.prepare(`
+        INSERT INTO booking_availability_cas_guard (id)
+        VALUES (NULL)
+      `),
+    ])
+  );
+
+  assert.deepEqual(
+    await guestContractSnapshot(db),
+    beforeRollback
+  );
+
+  await db.prepare(`
+    UPDATE staff
+       SET show_on_booking = 0
+     WHERE salon_id = 'main'
+       AND id = ?
+  `).bind(staffId).run();
+
+  assert.equal(await revision(), before + 2);
+
+  await db.prepare(`
+    UPDATE employee_employment
+       SET employment_status = 'inactive'
+     WHERE salon_id = 'main'
+       AND employee_id = ?
+  `).bind(staffId).run();
+
+  assert.equal(await revision(), before + 3);
+});
+
+
+for (const operation of ['create', 'reschedule', 'patch']) {
+  test(
+    'ARC-113 catalog authority: ' + operation + '/disabled-before-commit',
+    async t => {
+      const db = await setup(t);
+      await seedActualCoreBooking(db);
+
+      const repo = await e1BookingRepository();
+
+      const { patchService } = await import(
+        './core/repositories/services.js'
+      );
+
+      const { readBookingAvailabilityRevision } = await import(
+        './core/repositories/booking-availability-revision.js'
+      );
+
+      const id = 'arc113-catalog-' + operation;
+      const staffId = 'arc113-catalog-staff-' + operation;
+      const date = '2099-06-15';
+
+      const base = actualBookingPayload(id);
+
+      const serviceId =
+        base.items[0].serviceId ||
+        base.items[0].service_id;
+
+      await arc113SeedBookingAuthority(
+        db, staffId, serviceId
+      );
+
+      function payload(startTime, endTime) {
+        return {
+          ...base,
+          staffId,
+          staff_id: staffId,
+          bookingDate: date,
+          booking_date: date,
+          startTime,
+          start_time: startTime,
+          endTime,
+          end_time: endTime,
+          bufferMin: 0,
+          buffer_min: 0,
+          slotStepMin: 10,
+          slot_step_min: 10,
+          items: [{
+            ...base.items[0],
+            staffId,
+            staff_id: staffId,
+            bookingDate: date,
+            booking_date: date,
+            startTime,
+            start_time: startTime,
+            endTime,
+            end_time: endTime,
+          }],
+        };
+      }
+
+      if (operation !== 'create') {
+        await repo.createBooking(
+          db, 'main',
+          payload('14:00', '14:30'),
+          { uid: 'owner1' }
+        );
+      }
+
+      async function run(targetDb) {
+        if (operation === 'create') {
+          return repo.createBooking(
+            targetDb,
+            'main',
+            payload('15:00', '15:30'),
+            { uid: 'owner1' }
+          );
+        }
+
+        if (operation === 'reschedule') {
+          return repo.rescheduleBooking(
+            targetDb,
+            'main',
+            id,
+            { startTime: '15:00' }
+          );
+        }
+
+        return repo.patchBooking(
+          targetDb,
+          'main',
+          id,
+          {
+            startTime: '15:00',
+            endTime: '15:30',
+          },
+          e1Actor
+        );
+      }
+
+      const revisionBefore =
+        await readBookingAvailabilityRevision(db, 'main');
+
+      const foreignRevision =
+        await readBookingAvailabilityRevision(
+          db, 'foreign-salon'
+        );
+
+      let intercepted = false;
+      let committedSnapshot;
+
+      const racingDb = {
+        prepare: (...args) => db.prepare(...args),
+
+        batch: async statements => {
+          assert.equal(intercepted, false);
+          intercepted = true;
+
+          await patchService(
+            db,
+            'main',
+            serviceId,
+            { active: false }
+          );
+
+          assert.equal(
+            await readBookingAvailabilityRevision(db, 'main'),
+            revisionBefore + 1
+          );
+
+          assert.equal(
+            await readBookingAvailabilityRevision(
+              db, 'foreign-salon'
+            ),
+            foreignRevision
+          );
+
+          committedSnapshot =
+            await guestContractSnapshot(db);
+
+          return db.batch(statements);
+        },
+      };
+
+      await assert.rejects(
+        () => run(racingDb),
+        error =>
+          error?.status === 409 &&
+          error?.code === 'core_booking:concurrent_modification'
+      );
+
+      assert.equal(intercepted, true);
+
+      assert.deepEqual(
+        await guestContractSnapshot(db),
+        committedSnapshot
+      );
+
+      await assert.rejects(
+        () => run(db),
+        error =>
+          error?.code === 'core_booking:service_inactive'
+      );
+
+      assert.deepEqual(
+        await guestContractSnapshot(db),
+        committedSnapshot
+      );
+    }
+  );
+}
+
+test('ARC-113 catalog authority: PATCH protects the service-read boundary', async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+
+  const repo = await e1BookingRepository();
+
+  const { patchService } = await import(
+    './core/repositories/services.js'
+  );
+
+  const id = 'arc113-service-read-race';
+  const staffId = 'arc113-service-read-staff';
+  const date = '2099-06-15';
+
+  const base = actualBookingPayload(id);
+  const serviceId =
+    base.items[0].serviceId ||
+    base.items[0].service_id;
+
+  await arc113SeedBookingAuthority(
+    db, staffId, serviceId
+  );
+
+  await repo.createBooking(
+    db,
+    'main',
+    {
+      ...base,
+      staffId,
+      staff_id: staffId,
+      bookingDate: date,
+      booking_date: date,
+      startTime: '14:00',
+      start_time: '14:00',
+      endTime: '14:30',
+      end_time: '14:30',
+      bufferMin: 0,
+      buffer_min: 0,
+      slotStepMin: 10,
+      slot_step_min: 10,
+      items: [{
+        ...base.items[0],
+        staffId,
+        staff_id: staffId,
+        bookingDate: date,
+        booking_date: date,
+        startTime: '14:00',
+        start_time: '14:00',
+        endTime: '14:30',
+        end_time: '14:30',
+      }],
+    },
+    { uid: 'owner1' }
+  );
+
+  let intercepted = false;
+  let committedSnapshot;
+
+  const racingDb = {
+    prepare(sql) {
+      const statement = db.prepare(sql);
+
+      if (
+        !intercepted &&
+        /SELECT\s+\*\s+FROM\s+services\s+WHERE\s+salon_id/i.test(sql)
+      ) {
+        return {
+          bind(...params) {
+            const bound = statement.bind(...params);
+
+            return {
+              async first(...args) {
+                const row = await bound.first(...args);
+
+                intercepted = true;
+
+                // Change the catalog after the old service
+                // row is read, before booking validation continues.
+
+                await patchService(
+                  db, 'main', serviceId,
+                  { durationMinutes: 45 }
+                );
+
+                committedSnapshot =
+                  await guestContractSnapshot(db);
+
+                return row;
+              }
+            };
+          }
+        };
+      }
+
+      return statement;
+    },
+
+    batch: statements => db.batch(statements),
+  };
+
+  await assert.rejects(
+    () => repo.patchBooking(
+      racingDb,
+      'main',
+      id,
+      {
+        startTime: '15:00',
+        endTime: '15:30',
+      },
+      e1Actor
+    ),
+    error =>
+      error?.status === 409 &&
+      error?.code === 'core_booking:concurrent_modification'
+  );
+
+  assert.equal(intercepted, true);
+
+  assert.deepEqual(
+    await guestContractSnapshot(db),
+    committedSnapshot
+  );
+});
+
+test('ARC-113 catalog authority: relevant fields only', async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+
+  const base = actualBookingPayload('arc113-catalog-fields');
+
+  const serviceId =
+    base.items[0].serviceId ||
+    base.items[0].service_id;
+
+  const { readBookingAvailabilityRevision } = await import(
+    './core/repositories/booking-availability-revision.js'
+  );
+
+  const revision = () =>
+    readBookingAvailabilityRevision(db, 'main');
+
+  const before = await revision();
+
+  await db.prepare(`
+    UPDATE services
+       SET description = 'Synthetic metadata update',
+           image_url = 'synthetic-image'
+     WHERE salon_id = 'main' AND id = ?
+  `).bind(serviceId).run();
+
+  assert.equal(await revision(), before);
+
+  await db.prepare(`
+    UPDATE services
+       SET active = active
+     WHERE salon_id = 'main' AND id = ?
+  `).bind(serviceId).run();
+
+  assert.equal(await revision(), before);
+
+  await db.prepare(`
+    UPDATE services
+       SET duration_minutes = duration_minutes + 5
+     WHERE salon_id = 'main' AND id = ?
+  `).bind(serviceId).run();
+
+  assert.equal(await revision(), before + 1);
+
+  await db.prepare(`
+    UPDATE services
+       SET price_halalas = price_halalas + 100
+     WHERE salon_id = 'main' AND id = ?
+  `).bind(serviceId).run();
+
+  assert.equal(await revision(), before + 2);
+
+  const snapshot = await guestContractSnapshot(db);
+
+  await assert.rejects(
+    () => db.batch([
+      db.prepare(`
+        UPDATE services
+           SET active = 0
+         WHERE salon_id = 'main' AND id = ?
+      `).bind(serviceId),
+
+      db.prepare(`
+        INSERT INTO booking_availability_cas_guard (id)
+        VALUES (NULL)
+      `)
+    ])
+  );
+
+  assert.deepEqual(
+    await guestContractSnapshot(db),
+    snapshot
+  );
+});
+
+
+test('ARC-113 revision integrity: replacement cannot reset authority', async t => {
+  const db = await setup(t);
+
+  const { readBookingAvailabilityRevision } =
+    await import(
+      './core/repositories/booking-availability-revision.js'
+    );
+
+  for (const salonId of ['integrity-a', 'integrity-b']) {
+    await db.prepare(`
+      INSERT INTO booking_availability_revisions
+        (salon_id, revision)
+      VALUES (?, 1)
+    `).bind(salonId).run();
+  }
+
+  await db.prepare(`
+    UPDATE booking_availability_revisions
+       SET revision = revision + 1
+     WHERE salon_id = 'integrity-a'
+  `).run();
+
+  assert.equal(
+    await readBookingAvailabilityRevision(db, 'integrity-a'),
+    2
+  );
+
+  const invalidStatements = [
+  "INSERT OR REPLACE INTO booking_availability_revisions\n     (salon_id, revision)\n   VALUES ('integrity-a', 1)",
+  "INSERT OR REPLACE INTO booking_availability_revisions\n     (salon_id, revision)\n   VALUES ('integrity-a', 26)",
+  "INSERT OR IGNORE INTO booking_availability_revisions\n     (salon_id, revision)\n   VALUES ('integrity-a', 1)",
+  "INSERT INTO booking_availability_revisions\n     (salon_id, revision)\n   VALUES ('integrity-new', 100)",
+  "UPDATE booking_availability_revisions\n      SET revision = 0\n    WHERE salon_id = 'integrity-a'",
+  "UPDATE booking_availability_revisions\n      SET revision = revision + 2\n    WHERE salon_id = 'integrity-a'",
+  "UPDATE OR REPLACE booking_availability_revisions\n      SET revision = NULL\n    WHERE salon_id = 'integrity-a'",
+  "UPDATE OR REPLACE booking_availability_revisions\n      SET salon_id = 'integrity-b',\n          revision = revision + 1\n    WHERE salon_id = 'integrity-a'",
+  "INSERT OR REPLACE INTO booking_availability_revisions\n     (rowid, salon_id, revision)\n   SELECT rowid, 'integrity-new', 1\n     FROM booking_availability_revisions\n    WHERE salon_id = 'integrity-a'",
+  "UPDATE OR REPLACE booking_availability_revisions\n      SET rowid = (\n        SELECT rowid\n          FROM booking_availability_revisions\n         WHERE salon_id = 'integrity-b'\n      ),\n      revision = revision + 1\n    WHERE salon_id = 'integrity-a'",
+  "DELETE FROM booking_availability_revisions\n    WHERE salon_id = 'integrity-a'"
+];
+
+  // Ensure the attempted replacement uses the next valid
+  // revision as well as stale revision values.
+
+  invalidStatements.push(`
+    INSERT OR REPLACE INTO booking_availability_revisions
+      (salon_id, revision)
+    VALUES ('integrity-a', 3)
+  `);
+
+  for (const sql of invalidStatements) {
+    const before = await guestContractSnapshot(db);
+
+    await assert.rejects(
+      () => db.prepare(sql).run(),
+      /booking_availability_revision/i
+    );
+
+    assert.deepEqual(
+      await guestContractSnapshot(db),
+      before
+    );
+  }
+
+  assert.equal(
+    await readBookingAvailabilityRevision(db, 'integrity-a'),
+    2
+  );
+
+  assert.equal(
+    await readBookingAvailabilityRevision(db, 'integrity-b'),
+    1
+  );
+
+  assert.equal(
+    await readBookingAvailabilityRevision(db, 'integrity-new'),
+    0
+  );
+});
+
+test('ARC-113 revision integrity: authority writers remain atomic', async t => {
+  const db = await setup(t);
+
+  await seedActualCoreBooking(db);
+
+  const { readBookingAvailabilityRevision } =
+    await import(
+      './core/repositories/booking-availability-revision.js'
+    );
+
+  const base =
+    actualBookingPayload('arc113-revision-writer');
+
+  const serviceId =
+    base.items[0].serviceId ||
+    base.items[0].service_id;
+
+  const revision = () =>
+    readBookingAvailabilityRevision(db, 'main');
+
+  const before = await revision();
+
+  await db.prepare(`
+    UPDATE services
+       SET duration_minutes = duration_minutes + 5
+     WHERE salon_id = 'main'
+       AND id = ?
+  `).bind(serviceId).run();
+
+  assert.equal(await revision(), before + 1);
+
+  const staffId = 'arc113-revision-staff';
+
+  await arc113SeedBookingAuthority(
+    db, staffId, serviceId
+  );
+
+  const seeded = await revision();
+
+  await db.prepare(`
+    UPDATE staff_services
+       SET active = 0
+     WHERE salon_id = 'main'
+       AND staff_id = ?
+       AND service_id = ?
+  `).bind(staffId, serviceId).run();
+
+  assert.equal(await revision(), seeded + 1);
+
+  const snapshot = await guestContractSnapshot(db);
+
+  await assert.rejects(
+    () => db.batch([
+      db.prepare(`
+        UPDATE services
+           SET active = 0
+         WHERE salon_id = 'main'
+           AND id = ?
+      `).bind(serviceId),
+
+      db.prepare(`
+        INSERT OR REPLACE INTO booking_availability_revisions
+          (salon_id, revision)
+        VALUES ('main', 1)
+      `)
+    ])
+  );
+
+  assert.deepEqual(
+    await guestContractSnapshot(db),
+    snapshot
+  );
+});
+
+
+test('ARC-113 source integrity: cross-salon and rowid collisions', async t => {
+  const db = await setup(t);
+
+  await db.prepare(`
+    INSERT INTO services (
+      id, salon_id, name, duration_minutes,
+      price_halalas, active, created_at, updated_at
+    ) VALUES (
+      'source-service', 'source-a', 'Synthetic service',
+      30, 5000, 1,
+      '2026-01-01', '2026-01-01'
+    )
+  `).run();
+
+  const before = await guestContractSnapshot(db);
+
+  await assert.rejects(
+    () => db.prepare(`
+      INSERT OR REPLACE INTO services (
+        id, salon_id, name, duration_minutes,
+        price_halalas, active, created_at, updated_at
+      ) VALUES (
+        'source-service', 'source-b', 'Replacement',
+        45, 6000, 1,
+        '2026-01-01', '2026-01-01'
+      )
+    `).run(),
+    /booking_authority_source_conflict/
+  );
+
+  assert.deepEqual(await guestContractSnapshot(db), before);
+
+  await assert.rejects(
+    () => db.prepare(`
+      INSERT OR REPLACE INTO services (
+        rowid, id, salon_id, name, duration_minutes,
+        price_halalas, active, created_at, updated_at
+      )
+      SELECT rowid, 'different-service', 'source-b',
+             'Replacement', 45, 6000, 1,
+             '2026-01-01', '2026-01-01'
+        FROM services
+       WHERE id = 'source-service'
+    `).run(),
+    /booking_authority_source_conflict/
+  );
+
+  assert.deepEqual(await guestContractSnapshot(db), before);
+});
+
+test('ARC-113 source integrity: nullable overtime authority transition', async t => {
+  const db = await setup(t);
+
+  const { readBookingAvailabilityRevision } =
+    await import(
+      './core/repositories/booking-availability-revision.js'
+    );
+
+  const salon = 'source-null-authority';
+
+  await db.prepare(`
+    INSERT INTO employee_requests (
+      id, request_number, salon_id,
+      employee_id, request_type, status,
+      execution_status, title,
+      source_reference_type, source_reference_id,
+      idempotency_key, submitted_at,
+      created_at, updated_at
+    ) VALUES (
+      'null-authority-request',
+      'TEST-NULL-AUTHORITY',
+      ?, 'synthetic-employee', 'overtime',
+      'completed', 'completed',
+      'Synthetic authority transition',
+      NULL, 'synthetic-overtime',
+      'null-authority-key',
+      '2026-01-01', '2026-01-01', '2026-01-01'
+    )
+  `).bind(salon).run();
+
+  const before =
+    await readBookingAvailabilityRevision(db, salon);
+
+  assert.equal(before, 0);
+
+  await db.prepare(`
+    UPDATE employee_requests
+       SET source_reference_type = 'overtime'
+     WHERE salon_id = ?
+       AND id = 'null-authority-request'
+  `).bind(salon).run();
+
+  assert.equal(
+    await readBookingAvailabilityRevision(db, salon),
+    before + 1
+  );
+
+  await db.prepare(`
+    UPDATE employee_requests
+       SET source_reference_type = NULL
+     WHERE salon_id = ?
+       AND id = 'null-authority-request'
+  `).bind(salon).run();
+
+  assert.equal(
+    await readBookingAvailabilityRevision(db, salon),
+    before + 2
+  );
+});
+
+
+test('ARC-113 promo authority: atomic promotion replacement', async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+
+  const {
+    upsertPromoPrice,
+    getActivePromoForService,
+    deactivatePromoPrice,
+  } = await import(
+    './core/repositories/service-promo-prices.js'
+  );
+
+  const { readBookingAvailabilityRevision } =
+    await import(
+      './core/repositories/booking-availability-revision.js'
+    );
+
+  const base = actualBookingPayload('arc113-promo-fixture');
+  const serviceId =
+    base.items[0].serviceId ||
+    base.items[0].service_id;
+
+  const revision = () =>
+    readBookingAvailabilityRevision(db, 'main');
+
+  const actor = { uid: 'owner1' };
+
+  const makePromo = (id, price) => ({
+    id,
+    serviceId,
+    promoPriceHalalas: price,
+    startsAt: '2020-01-01T00:00:00.000Z',
+    endsAt: '2099-12-31T23:59:59.999Z',
+  });
+
+  const before = await revision();
+
+  const first = await upsertPromoPrice(
+    db, 'main',
+    makePromo('arc113-promo-a', 2000),
+    actor
+  );
+
+  assert.equal(first.id, 'arc113-promo-a');
+  assert.equal(await revision(), before + 1);
+
+  const snapshot = await guestContractSnapshot(db);
+
+  // Simulate a silent zero-row INSERT.
+  // The old promotion must remain active.
+
+  await db.prepare(`
+    CREATE TRIGGER arc113_ignore_promo_insert
+    BEFORE INSERT ON service_promo_prices
+    WHEN NEW.id = 'arc113-promo-b'
+    BEGIN
+      SELECT RAISE(IGNORE);
+    END
+  `).run();
+
+  await assert.rejects(
+    () => upsertPromoPrice(
+      db, 'main',
+      makePromo('arc113-promo-b', 3000),
+      actor
+    ),
+    error =>
+      error?.status === 409 &&
+      error?.code === 'core_service_promo:concurrent_modification'
+  );
+
+  assert.deepEqual(
+    await guestContractSnapshot(db),
+    snapshot
+  );
+
+  await db.prepare(
+    'DROP TRIGGER arc113_ignore_promo_insert'
+  ).run();
+
+  const second = await upsertPromoPrice(
+    db, 'main',
+    makePromo('arc113-promo-b', 3000),
+    actor
+  );
+
+  assert.equal(second.id, 'arc113-promo-b');
+
+  assert.equal(
+    (await getActivePromoForService(
+      db, 'main', serviceId
+    )).id,
+    second.id
+  );
+
+  assert.equal(await revision(), before + 3);
+
+  const beforeUpdateFailure =
+    await guestContractSnapshot(db);
+
+  // Fail the UPDATE branch of the UPSERT.
+
+  await db.prepare(`
+    CREATE TRIGGER arc113_ignore_promo_update
+    BEFORE UPDATE ON service_promo_prices
+    WHEN NEW.id = 'arc113-promo-a'
+      AND NEW.is_active = 1
+    BEGIN
+      SELECT RAISE(IGNORE);
+    END
+  `).run();
+
+  await assert.rejects(
+    () => upsertPromoPrice(
+      db, 'main',
+      makePromo('arc113-promo-a', 2500),
+      actor
+    ),
+    error =>
+      error?.status === 409 &&
+      error?.code === 'core_service_promo:concurrent_modification'
+  );
+
+  assert.deepEqual(
+    await guestContractSnapshot(db),
+    beforeUpdateFailure
+  );
+
+  await db.prepare(
+    'DROP TRIGGER arc113_ignore_promo_update'
+  ).run();
+
+  const restored = await upsertPromoPrice(
+    db, 'main',
+    makePromo('arc113-promo-a', 2500),
+    actor
+  );
+
+  assert.equal(restored.id, first.id);
+  assert.equal(restored.created_at, first.created_at);
+  assert.equal(restored.promo_price_halalas, 2500);
+
+  const afterRestore = await revision();
+
+  await db.prepare(`
+    UPDATE service_promo_prices
+       SET note = 'Synthetic metadata update'
+     WHERE salon_id = 'main'
+       AND id = 'arc113-promo-a'
+  `).run();
+
+  assert.equal(await revision(), afterRestore);
+
+  await deactivatePromoPrice(
+    db, 'main', restored.id, actor
+  );
+
+  assert.equal(await revision(), afterRestore + 1);
+
+  assert.equal(
+    await getActivePromoForService(
+      db, 'main', serviceId
+    ),
+    null
+  );
+
+  console.log('VERIFIED_PROMOTION_ATOMICITY_AND_ROLLBACK');
+});
+
+test('ARC-113 promo authority: foreign ID cannot disable local promotion', async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+
+  const { upsertPromoPrice } = await import(
+    './core/repositories/service-promo-prices.js'
+  );
+
+  const base = actualBookingPayload('arc113-promo-tenant');
+
+  const serviceId =
+    base.items[0].serviceId ||
+    base.items[0].service_id;
+
+  const data = {
+    serviceId,
+    promoPriceHalalas: 2000,
+    startsAt: '2020-01-01T00:00:00.000Z',
+    endsAt: '2099-12-31T23:59:59.999Z',
+  };
+
+  await upsertPromoPrice(
+    db, 'main',
+    { ...data, id: 'arc113-local-promo' },
+    { uid: 'owner1' }
+  );
+
+  await db.prepare(`
+    INSERT INTO service_promo_prices (
+      id, salon_id, service_id,
+      catalog_price_halalas, promo_price_halalas,
+      starts_at, ends_at, is_active,
+      created_at, updated_at
+    ) VALUES (
+      'arc113-foreign-promo',
+      'foreign-salon',
+      'foreign-service',
+      5000, 3000,
+      '2020-01-01T00:00:00.000Z',
+      '2099-12-31T23:59:59.999Z',
+      1,
+      '2026-01-01',
+      '2026-01-01'
+    )
+  `).run();
+
+  const snapshot = await guestContractSnapshot(db);
+
+  await assert.rejects(
+    () => upsertPromoPrice(
+      db, 'main',
+      { ...data, id: 'arc113-foreign-promo' },
+      { uid: 'owner1' }
+    ),
+    error =>
+      error?.status === 409 &&
+      error?.code === 'core_service_promo:concurrent_modification'
+  );
+
+  assert.deepEqual(
+    await guestContractSnapshot(db),
+    snapshot
+  );
+
+  console.log('VERIFIED_PROMOTION_TENANT_ISOLATION');
+});
+
+
+for (const testScenario of ['expiry', 'activation', 'price-update', 'legacy-expiry', 'legacy-activation']) {
+  const scenario = testScenario.replace('legacy-', '');
+  test(
+    'ARC-113 promotion clock: ' + testScenario,
+    async t => {
+      const db = await setup(t);
+
+      await seedActualCoreBooking(db);
+
+      const repo = await e1BookingRepository();
+
+      const {
+        upsertPromoPrice,
+        getActivePromoForService,
+      } = await import(
+        './core/repositories/service-promo-prices.js'
+      );
+
+      const {
+        readBookingAvailabilityRevision,
+      } = await import(
+        './core/repositories/booking-availability-revision.js'
+      );
+
+      const id = 'arc113-promo-clock-' + scenario;
+      const staffId = 'arc113-promo-clock-staff-' + scenario;
+      const date = '2099-06-15';
+
+      const base = actualBookingPayload(id);
+
+      const serviceId =
+        base.items[0].serviceId ||
+        base.items[0].service_id;
+
+      await arc113SeedBookingAuthority(
+        db, staffId, serviceId
+      );
+
+      const service = await db.prepare(`
+        SELECT price_halalas
+          FROM services
+         WHERE salon_id = 'main'
+           AND id = ?
+      `).bind(serviceId).first();
+
+      const catalogPrice = Number(service.price_halalas);
+
+      assert.ok(catalogPrice >= 3);
+
+      const promoPrice = Math.floor(catalogPrice / 2);
+      const changedPrice = promoPrice + 1;
+
+      const item = {
+        ...base.items[0],
+        staffId,
+        staff_id: staffId,
+        bookingDate: date,
+        booking_date: date,
+        startTime: '15:00',
+        start_time: '15:00',
+        endTime: '15:30',
+        end_time: '15:30',
+      };
+
+      delete item.unitPriceHalalas;
+      delete item.unit_price_halalas;
+
+      const payload = {
+        ...base,
+        staffId,
+        staff_id: staffId,
+        bookingDate: date,
+        booking_date: date,
+        startTime: '15:00',
+        start_time: '15:00',
+        endTime: '15:30',
+        end_time: '15:30',
+        bufferMin: 0,
+        buffer_min: 0,
+        slotStepMin: 10,
+        slot_step_min: 10,
+        items: [item],
+      };
+
+      const boundary = Date.now() + 6000;
+
+      const promotion = {
+        id: 'arc113-clock-promo-' + scenario,
+        serviceId,
+        promoPriceHalalas: promoPrice,
+        startsAt: scenario === 'activation'
+          ? new Date(boundary).toISOString()
+          : '2020-01-01T00:00:00.000Z',
+        endsAt: scenario === 'expiry'
+          ? new Date(boundary).toISOString()
+          : '2099-12-31T23:59:59.999Z',
+      };
+
+      const actor = { uid: 'owner1' };
+
+      await upsertPromoPrice(
+        db, 'main', promotion, actor
+      );
+
+      if (testScenario.startsWith('legacy-')) {
+        const offset = value => new Date(
+          Date.parse(value) + 3 * 60 * 60 * 1000
+        ).toISOString().replace('Z', '+03:00');
+
+        await db.prepare(`
+          UPDATE service_promo_prices
+             SET starts_at = ?, ends_at = ?
+           WHERE salon_id = 'main' AND id = ?
+        `).bind(
+          offset(promotion.startsAt),
+          offset(promotion.endsAt),
+          promotion.id
+        ).run();
+      }
+
+      const initiallyActive =
+        await getActivePromoForService(
+          db, 'main', serviceId
+        );
+
+      assert.equal(
+        initiallyActive?.id ?? null,
+        scenario === 'activation'
+          ? null
+          : promotion.id
+      );
+
+      const revision = () =>
+        readBookingAvailabilityRevision(db, 'main');
+
+      const initialRevision = await revision();
+
+      let intercepted = false;
+      let committedSnapshot;
+
+      const racingDb = {
+        prepare: (...args) => db.prepare(...args),
+
+        async batch(statements) {
+          assert.equal(intercepted, false);
+          intercepted = true;
+
+          if (scenario === 'price-update') {
+            await upsertPromoPrice(
+              db,
+              'main',
+              {
+                ...promotion,
+                promoPriceHalalas: changedPrice,
+              },
+              actor
+            );
+
+            assert.equal(
+              await revision(),
+              initialRevision + 1
+            );
+          } else {
+            assert.ok(
+              Date.now() < boundary,
+              'Fixture must reach commit before the time boundary'
+            );
+
+            await new Promise(resolve =>
+              setTimeout(
+                resolve,
+                Math.max(0, boundary - Date.now()) + 200
+              )
+            );
+
+            assert.ok(Date.now() > boundary);
+
+            // No database mutation occurred.
+            assert.equal(
+              await revision(),
+              initialRevision
+            );
+          }
+
+          committedSnapshot =
+            await guestContractSnapshot(db);
+
+          return db.batch(statements);
+        },
+      };
+
+      await assert.rejects(
+        () => repo.createBooking(
+          racingDb, 'main', payload, actor
+        ),
+        error =>
+          error?.status === 409 &&
+          error?.code === 'core_booking:concurrent_modification'
+      );
+
+      assert.equal(intercepted, true);
+
+      assert.deepEqual(
+        await guestContractSnapshot(db),
+        committedSnapshot,
+        'Stale promotion must not create partial booking effects'
+      );
+
+      // A fresh booking uses the currently valid price.
+
+      await repo.createBooking(
+        db, 'main', payload, actor
+      );
+
+      const expectedPrice =
+        scenario === 'expiry'
+          ? catalogPrice
+          : scenario === 'activation'
+            ? promoPrice
+            : changedPrice;
+
+      const saved = await db.prepare(`
+        SELECT unit_price_halalas, quantity, total_halalas
+          FROM booking_items
+         WHERE salon_id = 'main'
+           AND booking_id = ?
+      `).bind(id).first();
+
+      assert.ok(saved);
+
+      assert.equal(
+        Number(saved.unit_price_halalas),
+        expectedPrice
+      );
+
+      assert.equal(
+        Number(saved.total_halalas),
+        expectedPrice * Number(saved.quantity)
+      );
+
+      console.log(
+        'VERIFIED_PROMOTION_PRICE:',
+        scenario,
+        expectedPrice
+      );
+
+      // A time-only reschedule preserves the existing price.
+
+      await repo.rescheduleBooking(
+        db, 'main', id,
+        { startTime: '14:00' }
+      );
+
+      const rescheduled = await db.prepare(`
+        SELECT unit_price_halalas, quantity, total_halalas
+          FROM booking_items
+         WHERE salon_id = 'main'
+           AND booking_id = ?
+      `).bind(id).first();
+
+      assert.deepEqual(rescheduled, saved);
+    }
+  );
+}
+
+
+test('ARC-113 promotion time integrity: UTC normalization and legacy windows', async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+
+  const {
+    upsertPromoPrice,
+    getActivePromoForService,
+    getActivePromosMap,
+  } = await import(
+    './core/repositories/service-promo-prices.js'
+  );
+
+  const base = actualBookingPayload('arc113-time-integrity');
+
+  const serviceId =
+    base.items[0].serviceId ||
+    base.items[0].service_id;
+
+  const id = 'arc113-time-integrity-promo';
+
+  const saved = await upsertPromoPrice(
+    db,
+    'main',
+    {
+      id,
+      serviceId,
+      promoPriceHalalas: 2000,
+      startsAt: '2026-12-14T21:00:00+03:00',
+      endsAt: '2026-12-14T21:30:00+03:00',
+    },
+    { uid: 'owner1' }
+  );
+
+  assert.equal(
+    saved.starts_at,
+    '2026-12-14T18:00:00.000Z'
+  );
+
+  assert.equal(
+    saved.ends_at,
+    '2026-12-14T18:30:00.000Z'
+  );
+
+  // Represent a historical mixed-format promotion window.
+
+  await db.prepare(`
+    UPDATE service_promo_prices
+       SET starts_at = ?, ends_at = ?
+     WHERE salon_id = 'main' AND id = ?
+  `).bind(
+    '2026-12-14T21:00:00+03:00',
+    '2026-12-14T18:30:00.000Z',
+    id
+  ).run();
+
+  const cases = [
+    ['2026-12-14T17:59:59.999Z', false],
+    ['2026-12-14T18:00:00.000Z', true],
+    ['2026-12-14T21:15:00+03:00', true],
+    ['2026-12-14T18:30:00.000Z', true],
+    ['2026-12-14T18:30:00.001Z', false],
+  ];
+
+  for (const [at, expected] of cases) {
+    const promo = await getActivePromoForService(
+      db, 'main', serviceId, at
+    );
+
+    const map = await getActivePromosMap(
+      db, 'main', at
+    );
+
+    assert.equal(Boolean(promo), expected, at);
+    assert.equal(map.has(serviceId), expected, at);
+  }
+
+  const snapshot = await guestContractSnapshot(db);
+
+  for (const invalid of [
+    'invalid-date',
+    '2026-12-14T17:00:00.000Z',
+  ]) {
+    await assert.rejects(
+      () => db.prepare(`
+        UPDATE service_promo_prices
+           SET ends_at = ?
+         WHERE salon_id = 'main' AND id = ?
+      `).bind(invalid, id).run(),
+      /service_promo_prices:invalid_window/
+    );
+
+    assert.deepEqual(
+      await guestContractSnapshot(db),
+      snapshot
+    );
+  }
+
+  console.log('VERIFIED_UTC_NORMALIZATION_AND_LEGACY_WINDOWS');
+});
+
+
+for (const sourceType of ['assignment', 'exception', 'weekly']) {
+  test(
+    'ARC-113 shift reference integrity: ' + sourceType,
+    async t => {
+      const db = await setup(t);
+
+      await seedActualCoreBooking(db);
+
+      const {
+        resolveEmployeeShift,
+        resolveEmployeeShiftsBatch,
+        listShiftAssignments,
+      } = await import(
+        './core/repositories/shift-control.js'
+      );
+
+      const {
+        resolveStaffBookingDay,
+      } = await import(
+        './core/repositories/booking-staff-policy.js'
+      );
+
+      const {
+        readBookingAvailabilityRevision,
+      } = await import(
+        './core/repositories/booking-availability-revision.js'
+      );
+
+      const employeeId =
+        'arc113-reference-' + sourceType;
+
+      const date = '2099-06-15';
+      const now = '2026-01-01T00:00:00.000Z';
+
+      const base = actualBookingPayload(
+        'arc113-reference-fixture'
+      );
+
+      const serviceId =
+        base.items[0].serviceId ||
+        base.items[0].service_id;
+
+      await arc113SeedBookingAuthority(
+        db, employeeId, serviceId
+      );
+
+      await db.prepare(`
+        DELETE FROM hr_work_schedules
+         WHERE salon_id = 'main'
+           AND employee_id = ?
+      `).bind(employeeId).run();
+
+      const localTemplate =
+        'local-template-' + sourceType;
+
+      const foreignTemplate =
+        'foreign-template-' + sourceType;
+
+      for (const [id, salonId] of [
+        [localTemplate, 'main'],
+        [foreignTemplate, 'foreign-salon'],
+      ]) {
+        await db.prepare(`
+          INSERT INTO hr_shift_templates (
+            id, salon_id, name,
+            start_time, end_time, active,
+            created_at, updated_at
+          ) VALUES (
+            ?, ?, ?, '09:00', '17:00', 1, ?, ?
+          )
+        `).bind(id, salonId, id, now, now).run();
+      }
+
+      const id = 'reference-' + sourceType;
+
+      const table = {
+        assignment: 'hr_shift_assignments',
+        exception: 'hr_schedule_exceptions',
+        weekly: 'hr_work_schedules',
+      }[sourceType];
+
+      async function insertReference(templateId) {
+        if (sourceType === 'assignment') {
+          return db.prepare(`
+            INSERT INTO hr_shift_assignments (
+              id, salon_id, employee_id,
+              shift_template_id, effective_from,
+              status, snapshot_json,
+              created_at, updated_at
+            ) VALUES (
+              ?, 'main', ?, ?, ?,
+              'published', '{}', ?, ?
+            )
+          `).bind(
+            id, employeeId, templateId,
+            date, now, now
+          ).run();
+        }
+
+        if (sourceType === 'exception') {
+          return db.prepare(`
+            INSERT INTO hr_schedule_exceptions (
+              id, salon_id, employee_id,
+              date_from, date_to,
+              exception_type, shift_template_id,
+              enabled, status,
+              created_at, updated_at
+            ) VALUES (
+              ?, 'main', ?, ?, ?,
+              'custom', ?, 1, 'approved', ?, ?
+            )
+          `).bind(
+            id, employeeId, date, date,
+            templateId, now, now
+          ).run();
+        }
+
+        return db.prepare(`
+          INSERT INTO hr_work_schedules (
+            id, salon_id, employee_id,
+            shift_template_id, weekday,
+            start_time, end_time, active,
+            effective_from,
+            created_at, updated_at
+          ) VALUES (
+            ?, 'main', ?, ?, 1,
+            '09:00', '17:00', 1, ?, ?, ?
+          )
+        `).bind(
+          id, employeeId, templateId,
+          date, now, now
+        ).run();
+      }
+
+      const revision = () =>
+        readBookingAvailabilityRevision(db, 'main');
+
+      const initialRevision = await revision();
+      const initialSnapshot =
+        await guestContractSnapshot(db);
+
+      for (const templateId of [
+        foreignTemplate,
+        'missing-template',
+      ]) {
+        await assert.rejects(
+          () => insertReference(templateId),
+          /shift_template_tenant_mismatch/
+        );
+
+        assert.equal(await revision(), initialRevision);
+
+        assert.deepEqual(
+          await guestContractSnapshot(db),
+          initialSnapshot
+        );
+      }
+
+      console.log('PASS: invalid references rejected');
+
+      await insertReference(localTemplate);
+
+      assert.ok(
+        await revision() > initialRevision
+      );
+
+      const validRevision = await revision();
+      const validSnapshot =
+        await guestContractSnapshot(db);
+
+      for (const templateId of [
+        foreignTemplate,
+        'missing-template',
+      ]) {
+        await assert.rejects(
+          () => db.prepare(`
+            UPDATE ${table}
+               SET shift_template_id = ?
+             WHERE salon_id = 'main'
+               AND id = ?
+          `).bind(templateId, id).run(),
+          /shift_template_tenant_mismatch/
+        );
+
+        assert.equal(await revision(), validRevision);
+
+        assert.deepEqual(
+          await guestContractSnapshot(db),
+          validSnapshot
+        );
+      }
+
+      console.log('PASS: valid reference preserved');
+
+      async function verifyLocalResolution() {
+        const single = await resolveEmployeeShift(
+          db, 'main', employeeId, date
+        );
+
+        const batch = await resolveEmployeeShiftsBatch(
+          db,
+          'main',
+          {
+            employeeIds: [employeeId],
+            dateFrom: date,
+            dateTo: date,
+          }
+        );
+
+        assert.equal(batch.rows.length, 1);
+
+        assert.equal(
+          single.template_start_time,
+          '09:00'
+        );
+
+        assert.equal(
+          batch.rows[0].template_start_time,
+          '09:00'
+        );
+
+        if (sourceType === 'assignment') {
+          const rows = await listShiftAssignments(
+            db, 'main', { employeeId }
+          );
+
+          assert.equal(rows.length, 1);
+          assert.equal(
+            rows[0].template_start_time,
+            '09:00'
+          );
+        }
+
+        const staff = await db.prepare(`
+          SELECT * FROM staff
+           WHERE salon_id = 'main'
+             AND id = ?
+        `).bind(employeeId).first();
+
+        const result = await resolveStaffBookingDay(
+          db, 'main', staff, date,
+          '14:00', '14:30'
+        );
+
+        assert.equal(result.available, true);
+      }
+
+      await verifyLocalResolution();
+
+      await db.prepare(`
+        UPDATE hr_shift_templates
+           SET end_time = '23:00'
+         WHERE salon_id = 'foreign-salon'
+           AND id = ?
+      `).bind(foreignTemplate).run();
+
+      assert.equal(await revision(), validRevision);
+
+      await verifyLocalResolution();
+
+      const beforeIdentityChange =
+        await guestContractSnapshot(db);
+
+      await assert.rejects(
+        () => db.prepare(`
+          UPDATE hr_shift_templates
+             SET salon_id = 'foreign-salon'
+           WHERE id = ?
+        `).bind(localTemplate).run(),
+        /shift_template_identity_immutable/
+      );
+
+      assert.deepEqual(
+        await guestContractSnapshot(db),
+        beforeIdentityChange
+      );
+
+      console.log(
+        'VERIFIED_SHIFT_REFERENCE_INTEGRITY:',
+        sourceType
+      );
+    }
+  );
+}
+
+
+for (const operation of ['create', 'update']) {
+  test(
+    'ARC-113 shift assignment atomicity: ' + operation,
+    async t => {
+      const db = await setup(t);
+      await seedActualCoreBooking(db);
+
+      const {
+        createShiftAssignment,
+        updateShiftAssignment,
+        saveShiftTemplate,
+      } = await import(
+        './core/repositories/shift-control.js'
+      );
+
+      const employeeId =
+        'arc113-atomic-assignment-' + operation;
+
+      const base = actualBookingPayload(
+        'arc113-atomic-assignment-fixture'
+      );
+
+      const serviceId =
+        base.items[0].serviceId ||
+        base.items[0].service_id;
+
+      await arc113SeedBookingAuthority(
+        db, employeeId, serviceId
+      );
+
+      const actor = { uid: 'owner1' };
+
+      const templateA =
+        'atomic-template-a-' + operation;
+
+      const templateB =
+        'atomic-template-b-' + operation;
+
+      await saveShiftTemplate(
+        db, 'main',
+        {
+          id: templateA,
+          name: 'Original shift',
+          startTime: '09:00',
+          endTime: '17:00',
+        },
+        actor
+      );
+
+      await saveShiftTemplate(
+        db, 'main',
+        {
+          id: templateB,
+          name: 'Replacement shift',
+          startTime: '12:00',
+          endTime: '20:00',
+        },
+        actor
+      );
+
+      const originalId =
+        'atomic-original-' + operation;
+
+      const targetId =
+        'atomic-target-' + operation;
+
+      await createShiftAssignment(
+        db, 'main',
+        {
+          id: originalId,
+          employeeId,
+          shiftTemplateId: templateA,
+          effectiveFrom: '2099-06-01',
+          effectiveTo: '2099-06-30',
+        },
+        actor
+      );
+
+      if (operation === 'update') {
+        await createShiftAssignment(
+          db, 'main',
+          {
+            id: targetId,
+            employeeId,
+            shiftTemplateId: templateB,
+            effectiveFrom: '2099-07-01',
+            effectiveTo: '2099-07-31',
+          },
+          actor
+        );
+      }
+
+      const data = {
+        id: targetId,
+        employeeId,
+        shiftTemplateId: templateB,
+        effectiveFrom: '2099-06-15',
+        effectiveTo: '2099-07-31',
+        replaceOverlaps: true,
+        reason: 'Replacement integration test',
+      };
+
+      const apply = (input = data) =>
+        operation === 'create'
+          ? createShiftAssignment(
+              db, 'main', input, actor
+            )
+          : updateShiftAssignment(
+              db, 'main', targetId, input, actor
+            );
+
+      const before = await guestContractSnapshot(db);
+
+      await assert.rejects(
+        () => apply({
+          ...data,
+          shiftTemplateId: 'nonexistent-template',
+        })
+      );
+
+      assert.deepEqual(
+        await guestContractSnapshot(db),
+        before
+      );
+
+      console.log(
+        'PASS: invalid template preserves original assignment'
+      );
+
+      const event =
+        operation === 'create' ? 'INSERT' : 'UPDATE';
+
+      await db.prepare(`
+        CREATE TRIGGER test_assignment_save_failure
+        BEFORE ${event} ON hr_shift_assignments
+        WHEN NEW.id = '${targetId}'
+        BEGIN
+          SELECT RAISE(ABORT, 'test_assignment_save_failure');
+        END
+      `).run();
+
+      await assert.rejects(
+        () => apply(),
+        /test_assignment_save_failure/
+      );
+
+      assert.deepEqual(
+        await guestContractSnapshot(db),
+        before
+      );
+
+      await db.prepare(
+        'DROP TRIGGER test_assignment_save_failure'
+      ).run();
+
+      console.log(
+        'PASS: failed assignment save rolls back replacement'
+      );
+
+      await db.prepare(`
+        CREATE TRIGGER test_assignment_audit_failure
+        BEFORE INSERT ON hr_shift_audit_log
+        WHEN NEW.entity_id = '${targetId}'
+        BEGIN
+          SELECT RAISE(ABORT, 'test_assignment_audit_failure');
+        END
+      `).run();
+
+      await assert.rejects(
+        () => apply(),
+        /test_assignment_audit_failure/
+      );
+
+      assert.deepEqual(
+        await guestContractSnapshot(db),
+        before
+      );
+
+      await db.prepare(
+        'DROP TRIGGER test_assignment_audit_failure'
+      ).run();
+
+      console.log(
+        'PASS: failed audit rolls back replacement'
+      );
+
+
+      // Introduce a payroll lock after validation,
+      // immediately before the assignment transaction.
+
+      let intercepted = false;
+      let lockedSnapshot;
+
+      const racingDb = {
+        prepare: (...args) => db.prepare(...args),
+
+        async batch(statements) {
+          assert.equal(intercepted, false);
+          intercepted = true;
+
+          if (operation === 'create') {
+            await db.prepare(`
+              INSERT INTO hr_payroll_period_locks (
+                id, salon_id, period_start, period_end,
+                status, locked_at, created_at, updated_at
+              ) VALUES (
+                'atomic-shift-lock', 'main',
+                '2099-06-01', '2099-06-30',
+                'locked', ?, ?, ?
+              )
+            `).bind(
+              '2099-06-20T00:00:00Z',
+              '2099-06-20T00:00:00Z',
+              '2099-06-20T00:00:00Z'
+            ).run();
+          } else {
+            await db.prepare(`
+              INSERT INTO payroll_periods (
+                id, salon_id, payroll_month,
+                month_start, month_end,
+                status, created_at, updated_at
+              ) VALUES (
+                'atomic-payroll-lock', 'main', '2099-06',
+                '2099-06-01', '2099-06-30',
+                'approved', ?, ?
+              )
+            `).bind(
+              '2099-06-20T00:00:00Z',
+              '2099-06-20T00:00:00Z'
+            ).run();
+          }
+
+          lockedSnapshot = await guestContractSnapshot(db);
+
+          return db.batch(statements);
+        },
+      };
+
+      await assert.rejects(
+        () => operation === 'create'
+          ? createShiftAssignment(
+              racingDb, 'main', data, actor
+            )
+          : updateShiftAssignment(
+              racingDb, 'main', targetId, data, actor
+            ),
+        error =>
+          error?.status === 409 &&
+          error?.code === 'core_hr:concurrent_modification'
+      );
+
+      assert.equal(intercepted, true);
+
+      assert.deepEqual(
+        await guestContractSnapshot(db),
+        lockedSnapshot
+      );
+
+      console.log(
+        'PASS: concurrent payroll lock preserves assignments'
+      );
+
+      await assert.rejects(
+        () => apply(),
+        error =>
+          error?.code === 'core_hr:payroll_period_locked'
+      );
+
+      assert.deepEqual(
+        await guestContractSnapshot(db),
+        lockedSnapshot
+      );
+
+      const allowedData = {
+        ...data,
+        allowLockedPeriodAdjustment: true,
+      };
+
+      // A failed financial adjustment must roll back
+      // the assignment and all audit entries.
+
+      await db.prepare(`
+        CREATE TRIGGER test_shift_adjustment_failure
+        BEFORE INSERT ON hr_shift_payroll_adjustments
+        BEGIN
+          SELECT RAISE(IGNORE);
+        END
+      `).run();
+
+      await assert.rejects(
+        () => apply(allowedData),
+        error =>
+          error?.status === 409 &&
+          error?.code === 'core_hr:concurrent_modification'
+      );
+
+      assert.deepEqual(
+        await guestContractSnapshot(db),
+        lockedSnapshot
+      );
+
+      await db.prepare(
+        'DROP TRIGGER test_shift_adjustment_failure'
+      ).run();
+
+      console.log(
+        'PASS: failed payroll adjustment rolls back everything'
+      );
+
+      const saved = await apply(allowedData);
+
+      const adjustments = await db.prepare(`
+        SELECT *
+          FROM hr_shift_payroll_adjustments
+         WHERE salon_id = 'main'
+           AND source_entity_id = ?
+      `).bind(targetId).all();
+
+      assert.equal(adjustments.results.length, 1);
+
+      assert.equal(
+        adjustments.results[0].status,
+        'pending'
+      );
+
+      assert.equal(
+        JSON.parse(
+          adjustments.results[0].locked_periods_json
+        ).length,
+        1
+      );
+
+      console.log(
+        'PASS: one durable financial adjustment recorded'
+      );
+
+
+      assert.equal(saved.id, targetId);
+      assert.equal(saved.shift_template_id, templateB);
+
+      const oldAssignment = await db.prepare(`
+        SELECT *
+          FROM hr_shift_assignments
+         WHERE salon_id = 'main' AND id = ?
+      `).bind(originalId).first();
+
+      assert.equal(
+        oldAssignment.effective_to,
+        '2099-06-14'
+      );
+
+      assert.equal(
+        oldAssignment.status,
+        'published'
+      );
+
+      const newAssignment = await db.prepare(`
+        SELECT *
+          FROM hr_shift_assignments
+         WHERE salon_id = 'main' AND id = ?
+      `).bind(targetId).first();
+
+      assert.equal(
+        newAssignment.effective_from,
+        '2099-06-15'
+      );
+
+      assert.equal(
+        newAssignment.shift_template_id,
+        templateB
+      );
+
+      console.log(
+        'VERIFIED_SHIFT_ASSIGNMENT_ATOMICITY:',
+        operation
+      );
+    }
+  );
+}
+
+
+for (const scenario of [
+  'full-leave',
+  'partial-buffer',
+  'shift-reduction',
+  'overtime-revocation',
+  'service-assignment',
+  'public-visibility',
+]) {
+  test(
+    'ARC-113 booking conflict review: ' + scenario,
+    async t => {
+      const db = await setup(t);
+      await seedActualCoreBooking(db);
+
+      const repo = await e1BookingRepository();
+
+      const {
+        listBookingAvailabilityConflicts,
+      } = await import(
+        './core/repositories/booking-conflicts.js'
+      );
+
+      const {
+        revokeOvertimeBookingAuthorization,
+      } = await import(
+        './core/repositories/overtime-booking-revocations.js'
+      );
+
+      const id = 'arc113-conflict-' + scenario;
+      const staffId = 'conflict-staff-' + scenario;
+      const requestId = 'conflict-overtime-' + scenario;
+
+      const date = '2099-06-15';
+      const now = '2026-01-01T00:00:00.000Z';
+
+      const base = actualBookingPayload(id);
+
+      const serviceId =
+        base.items[0].serviceId ||
+        base.items[0].service_id;
+
+      await arc113SeedBookingAuthority(
+        db, staffId, serviceId
+      );
+
+      const overtime =
+        scenario === 'overtime-revocation';
+
+      const buffer =
+        scenario === 'partial-buffer' ? 10 : 0;
+
+      const startTime = overtime
+        ? '16:00'
+        : '15:00';
+
+      const endTime = overtime
+        ? '16:30'
+        : '15:30';
+
+      if (overtime) {
+        await arc113ExecuteBookingOvertime(
+          db, requestId, staffId, date
+        );
+      }
+
+      await repo.createBooking(
+        db,
+        'main',
+        {
+          ...base,
+          status: 'confirmed',
+          staffId,
+          staff_id: staffId,
+          bookingDate: date,
+          booking_date: date,
+          startTime,
+          start_time: startTime,
+          endTime,
+          end_time: endTime,
+          bufferMin: buffer,
+          buffer_min: buffer,
+          slotStepMin: 10,
+          slot_step_min: 10,
+          items: [{
+            ...base.items[0],
+            staffId,
+            staff_id: staffId,
+            bookingDate: date,
+            booking_date: date,
+            startTime,
+            start_time: startTime,
+            endTime,
+            end_time: endTime,
+          }],
+        },
+        { uid: 'owner1' }
+      );
+
+      async function review(salonId = 'main') {
+        const before =
+          await guestContractSnapshot(db);
+
+        const result =
+          await listBookingAvailabilityConflicts(
+            db,
+            salonId,
+            { date, limit: 100 }
+          );
+
+        assert.deepEqual(
+          await guestContractSnapshot(db),
+          before,
+          'Conflict review must not modify records'
+        );
+
+        return result;
+      }
+
+      const initial = await review();
+
+      assert.equal(initial.scannedCount, 1);
+      assert.equal(initial.conflictCount, 0);
+
+      console.log('PASS: valid booking has no conflict');
+
+      let expectedReason;
+
+      if (
+        scenario === 'full-leave' ||
+        scenario === 'partial-buffer'
+      ) {
+        const partial =
+          scenario === 'partial-buffer';
+
+        await db.prepare(`
+          INSERT INTO employee_leaves (
+            id, salon_id, employee_id,
+            status, leave_type,
+            start_date, end_date, days_count,
+            duration_kind,
+            partial_start_time, partial_end_time,
+            created_at, updated_at
+          ) VALUES (
+            ?, 'main', ?,
+            'approved', 'unpaid',
+            ?, ?, ?, ?, ?, ?, ?, ?
+          )
+        `).bind(
+          'conflict-leave-' + scenario,
+          staffId,
+          date,
+          date,
+          partial ? 0.25 : 1,
+          partial ? 'partial' : 'full_day',
+          partial ? '15:35' : null,
+          partial ? '15:45' : null,
+          now,
+          now
+        ).run();
+
+        expectedReason = partial
+          ? 'partial_leave'
+          : 'approved_leave';
+      }
+
+      if (scenario === 'shift-reduction') {
+        await db.prepare(`
+          UPDATE hr_work_schedules
+             SET end_time = '15:15'
+           WHERE salon_id = 'main'
+             AND employee_id = ?
+        `).bind(staffId).run();
+
+        expectedReason = 'outside_shift';
+      }
+
+      if (scenario === 'overtime-revocation') {
+        await revokeOvertimeBookingAuthorization(
+          db,
+          'main',
+          requestId,
+          {
+            reason: 'Operational conflict integration test',
+          },
+          {
+            uid: 'owner1',
+            role: 'owner',
+          }
+        );
+
+        expectedReason = 'outside_shift';
+      }
+
+      if (scenario === 'service-assignment') {
+        await db.prepare(`
+          UPDATE staff_services
+             SET active = 0
+           WHERE salon_id = 'main'
+             AND staff_id = ?
+             AND service_id = ?
+        `).bind(staffId, serviceId).run();
+
+        expectedReason = 'staff_service_not_assigned';
+      }
+
+      if (scenario === 'public-visibility') {
+        await db.prepare(`
+          UPDATE staff
+             SET show_on_booking = 0
+           WHERE salon_id = 'main'
+             AND id = ?
+        `).bind(staffId).run();
+
+        expectedReason = null;
+      }
+
+      const result = await review();
+
+      assert.equal(result.scannedCount, 1);
+
+      if (expectedReason) {
+        assert.equal(result.conflictCount, 1);
+
+        const conflict = result.conflicts[0];
+
+        assert.equal(conflict.bookingId, id);
+        assert.equal(conflict.staffId, staffId);
+        assert.equal(conflict.reason, expectedReason);
+        assert.equal(conflict.requiresReview, true);
+        assert.equal(conflict.bufferMin, buffer);
+
+        assert.ok(conflict.bookingItemId);
+
+        console.log(
+          'VERIFIED_BOOKING_CONFLICT:',
+          scenario,
+          conflict.reason
+        );
+      } else {
+        assert.equal(result.conflictCount, 0);
+
+        console.log(
+          'PASS: public visibility does not affect existing bookings'
+        );
+      }
+
+      const foreign = await review('foreign-salon');
+
+      assert.equal(foreign.scannedCount, 0);
+      assert.equal(foreign.conflictCount, 0);
+
+      const booking = await db.prepare(`
+        SELECT status, deleted_at
+          FROM bookings
+         WHERE salon_id = 'main'
+           AND id = ?
+      `).bind(id).first();
+
+      assert.ok(booking);
+
+      assert.ok(
+        ['confirmed', 'booked'].includes(booking.status)
+      );
+
+      assert.equal(booking.deleted_at, null);
+
+      console.log('PASS: original booking preserved');
+      console.log('PASS: tenant isolation');
+      console.log('PASS: read-only review');
+    }
+  );
+}
+
+test('ARC-113 conflict report integrity: pagination and finalized history', async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+
+  const repo = await e1BookingRepository();
+
+  const { listBookingAvailabilityConflicts } =
+    await import('./core/repositories/booking-conflicts.js');
+
+  const date = '2099-06-15';
+  const staffId = 'conflict-pagination-staff';
+
+  const base = actualBookingPayload('conflict-page-base');
+
+  const serviceId =
+    base.items[0].serviceId ||
+    base.items[0].service_id;
+
+  await arc113SeedBookingAuthority(
+    db, staffId, serviceId
+  );
+
+  async function create(id, startTime, endTime) {
+    const payload = actualBookingPayload(id);
+
+    await repo.createBooking(
+      db,
+      'main',
+      {
+        ...payload,
+        status: 'confirmed',
+        staffId,
+        staff_id: staffId,
+        bookingDate: date,
+        booking_date: date,
+        startTime,
+        start_time: startTime,
+        endTime,
+        end_time: endTime,
+        bufferMin: 0,
+        buffer_min: 0,
+        items: [{
+          ...payload.items[0],
+          staffId,
+          staff_id: staffId,
+          bookingDate: date,
+          booking_date: date,
+          startTime,
+          start_time: startTime,
+          endTime,
+          end_time: endTime,
+        }],
+      },
+      { uid: 'owner1' }
+    );
+  }
+
+  await create('conflict-page-a', '10:00', '10:30');
+  await create('conflict-page-b', '11:00', '11:30');
+  await create('conflict-page-cancelled', '12:00', '12:30');
+  await create('conflict-page-completed', '13:00', '13:30');
+
+  await db.prepare(`
+    UPDATE bookings SET status = 'cancelled'
+     WHERE salon_id = 'main'
+       AND id = 'conflict-page-cancelled'
+  `).run();
+
+  await db.prepare(`
+    UPDATE bookings
+       SET status = 'completed',
+           completed_at = '2099-06-15T13:30:00Z'
+     WHERE salon_id = 'main'
+       AND id = 'conflict-page-completed'
+  `).run();
+
+  await db.prepare(`
+    UPDATE staff_services SET active = 0
+     WHERE salon_id = 'main'
+       AND staff_id = ?
+       AND service_id = ?
+  `).bind(staffId, serviceId).run();
+
+  const before = await guestContractSnapshot(db);
+
+  const first = await listBookingAvailabilityConflicts(
+    db, 'main', { date, limit: 1 }
+  );
+
+  assert.equal(first.scannedCount, 1);
+  assert.equal(first.conflictCount, 1);
+  assert.equal(first.hasMore, true);
+  assert.ok(first.nextCursor);
+
+  const second = await listBookingAvailabilityConflicts(
+    db, 'main',
+    {
+      date,
+      limit: 1,
+      cursor: first.nextCursor,
+      availabilityRevision: first.availabilityRevision,
+    }
+  );
+
+  assert.equal(second.scannedCount, 1);
+  assert.equal(second.conflictCount, 1);
+  assert.equal(second.hasMore, false);
+  assert.equal(second.nextCursor, null);
+
+  assert.deepEqual(
+    [...first.conflicts, ...second.conflicts]
+      .map(row => row.bookingId)
+      .sort(),
+    ['conflict-page-a', 'conflict-page-b']
+  );
+
+  assert.deepEqual(
+    await guestContractSnapshot(db),
+    before
+  );
+
+  console.log('PASS: pagination has no duplicate items');
+  console.log('PASS: finalized bookings excluded');
+  console.log('PASS: report preserves all records');
+
+  for (const query of [
+    { date: '2099-02-30' },
+    { date, limit: 0 },
+    { date, limit: 201 },
+    { date, availabilityRevision: -1 },
+  ]) {
+    await assert.rejects(
+      () => listBookingAvailabilityConflicts(
+        db, 'main', query
+      ),
+      error => error?.status === 400
+    );
+  }
+
+  console.log('PASS: invalid report parameters rejected');
+
+  await db.prepare(`
+    UPDATE staff_services SET active = 1
+     WHERE salon_id = 'main'
+       AND staff_id = ?
+       AND service_id = ?
+  `).bind(staffId, serviceId).run();
+
+  const changed = await guestContractSnapshot(db);
+
+  await assert.rejects(
+    () => listBookingAvailabilityConflicts(
+      db, 'main',
+      {
+        date,
+        limit: 1,
+        cursor: first.nextCursor,
+        availabilityRevision: first.availabilityRevision,
+      }
+    ),
+    error =>
+      error?.status === 409 &&
+      error?.code === 'core_booking:concurrent_modification'
+  );
+
+  assert.deepEqual(
+    await guestContractSnapshot(db),
+    changed
+  );
+
+  const fresh = await listBookingAvailabilityConflicts(
+    db, 'main', { date, limit: 100 }
+  );
+
+  assert.equal(fresh.scannedCount, 2);
+  assert.equal(fresh.conflictCount, 0);
+
+  console.log('PASS: stale page revision rejected');
+  console.log('PASS: fresh report reflects restored eligibility');
+});
+
+test('ARC-113 conflict resolution lifecycle: detect reassign and verify', async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+
+  const repo = await e1BookingRepository();
+
+  const { listBookingAvailabilityConflicts } =
+    await import('./core/repositories/booking-conflicts.js');
+
+  const {
+    listConfirmedBookingItemStaffCandidates,
+    changeConfirmedBookingItemStaff,
+  } = await import(
+    './core/repositories/booking-item-operational-staff.js'
+  );
+
+  const date = '2099-06-15';
+  const now = '2026-01-01T00:00:00.000Z';
+
+  const oldId = 'conflict-lifecycle-original';
+  const targetId = 'conflict-lifecycle-replacement';
+
+  const bookingId = 'conflict-lifecycle-booking';
+  const unaffectedId = 'conflict-lifecycle-unaffected';
+
+  const base = actualBookingPayload(bookingId);
+
+  const serviceId =
+    base.items[0].serviceId ||
+    base.items[0].service_id;
+
+  await arc113SeedBookingAuthority(
+    db, oldId, serviceId
+  );
+
+  await arc113SeedBookingAuthority(
+    db, targetId, serviceId
+  );
+
+  async function create(id, staffId, startTime, endTime) {
+    const payload = actualBookingPayload(id);
+
+    return repo.createBooking(
+      db,
+      'main',
+      {
+        ...payload,
+        status: 'confirmed',
+        staffId,
+        staff_id: staffId,
+        bookingDate: date,
+        booking_date: date,
+        startTime,
+        start_time: startTime,
+        endTime,
+        end_time: endTime,
+        bufferMin: 10,
+        buffer_min: 10,
+        slotStepMin: 5,
+        slot_step_min: 5,
+        items: [{
+          ...payload.items[0],
+          staffId,
+          staff_id: staffId,
+          bookingDate: date,
+          booking_date: date,
+          startTime,
+          start_time: startTime,
+          endTime,
+          end_time: endTime,
+        }],
+      },
+      { uid: 'owner1' }
+    );
+  }
+
+  await create(
+    bookingId, oldId, '15:00', '15:30'
+  );
+
+  await create(
+    unaffectedId, oldId, '10:00', '10:30'
+  );
+
+  async function review() {
+    const before = await guestContractSnapshot(db);
+
+    const report = await listBookingAvailabilityConflicts(
+      db, 'main', { date, limit: 100 }
+    );
+
+    assert.deepEqual(
+      await guestContractSnapshot(db),
+      before
+    );
+
+    return report;
+  }
+
+  const initial = await review();
+
+  assert.equal(initial.scannedCount, 2);
+  assert.equal(initial.conflictCount, 0);
+
+  console.log('PASS: both bookings initially eligible');
+
+  await db.prepare(`
+    INSERT INTO employee_leaves (
+      id, salon_id, employee_id,
+      status, leave_type,
+      start_date, end_date,
+      days_count, duration_kind,
+      partial_start_time, partial_end_time,
+      created_at, updated_at
+    ) VALUES (
+      'conflict-lifecycle-leave',
+      'main', ?,
+      'approved', 'unpaid',
+      ?, ?, 0.25, 'partial',
+      '15:00', '15:45', ?, ?
+    )
+  `).bind(
+    oldId, date, date, now, now
+  ).run();
+
+  const conflicted = await review();
+
+  assert.equal(conflicted.conflictCount, 1);
+
+  const conflict = conflicted.conflicts[0];
+
+  assert.equal(conflict.bookingId, bookingId);
+  assert.equal(conflict.staffId, oldId);
+  assert.equal(conflict.reason, 'partial_leave');
+
+  const itemId = conflict.bookingItemId;
+
+  console.log('PASS: only affected booking detected');
+
+  const candidates =
+    await listConfirmedBookingItemStaffCandidates(
+      db,
+      'main',
+      bookingId,
+      itemId
+    );
+
+  assert.ok(
+    candidates.candidates.some(
+      row => row.id === targetId
+    )
+  );
+
+  assert.ok(
+    !candidates.candidates.some(
+      row => row.id === oldId
+    )
+  );
+
+  console.log('PASS: eligible replacement identified');
+
+  async function financialSnapshot() {
+    return {
+      booking: await db.prepare(`
+        SELECT
+          status,
+          subtotal_halalas,
+          discount_halalas,
+          total_halalas,
+          payment_status
+        FROM bookings
+        WHERE salon_id = 'main'
+          AND id = ?
+      `).bind(bookingId).first(),
+
+      item: await db.prepare(`
+        SELECT
+          service_id,
+          quantity,
+          unit_price_halalas,
+          total_halalas,
+          package_covered,
+          duration_minutes,
+          booking_date,
+          start_time,
+          end_time
+        FROM booking_items
+        WHERE salon_id = 'main'
+          AND id = ?
+      `).bind(itemId).first(),
+    };
+  }
+
+  const moneyBefore = await financialSnapshot();
+
+  const unaffectedBefore = await db.prepare(`
+    SELECT * FROM bookings
+    WHERE salon_id = 'main'
+      AND id = ?
+  `).bind(unaffectedId).first();
+
+  const unaffectedItemsBefore = await db.prepare(`
+    SELECT * FROM booking_items
+    WHERE salon_id = 'main'
+      AND booking_id = ?
+    ORDER BY id
+  `).bind(unaffectedId).all();
+
+  async function itemLocks() {
+    const rows = await db.prepare(`
+      SELECT staff_id, booking_date, slot_time
+      FROM booking_slot_locks
+      WHERE salon_id = 'main'
+        AND booking_id = ?
+        AND booking_item_id = ?
+      ORDER BY slot_time
+    `).bind(bookingId, itemId).all();
+
+    return rows.results;
+  }
+
+  const locksBefore = await itemLocks();
+
+  assert.ok(locksBefore.length > 0);
+  assert.ok(
+    locksBefore.every(row => row.staff_id === oldId)
+  );
+
+  const result = await changeConfirmedBookingItemStaff(
+    db,
+    'main',
+    bookingId,
+    {
+      bookingItemId: itemId,
+      expectedStaffId: oldId,
+      staffId: targetId,
+      reason: 'Approved partial leave requires staff replacement',
+    },
+    {
+      uid: 'owner1',
+      userId: 'owner1',
+      role: 'owner',
+    }
+  );
+
+  assert.equal(result.unchanged, false);
+  assert.equal(result.staffId, targetId);
+
+  const locksAfter = await itemLocks();
+
+  assert.deepEqual(
+    locksAfter,
+    locksBefore.map(row => ({
+      ...row,
+      staff_id: targetId,
+    }))
+  );
+
+  console.log('PASS: original time locks transferred');
+
+  assert.deepEqual(
+    await financialSnapshot(),
+    moneyBefore
+  );
+
+  console.log('PASS: financial and service values unchanged');
+
+  assert.deepEqual(
+    await db.prepare(`
+      SELECT * FROM bookings
+      WHERE salon_id = 'main'
+        AND id = ?
+    `).bind(unaffectedId).first(),
+    unaffectedBefore
+  );
+
+  assert.deepEqual(
+    (await db.prepare(`
+      SELECT * FROM booking_items
+      WHERE salon_id = 'main'
+        AND booking_id = ?
+      ORDER BY id
+    `).bind(unaffectedId).all()).results,
+    unaffectedItemsBefore.results
+  );
+
+  console.log('PASS: unrelated booking preserved');
+
+  const final = await review();
+
+  assert.equal(final.scannedCount, 2);
+  assert.equal(final.conflictCount, 0);
+
+  console.log('PASS: resolved conflict removed from report');
+  console.log('VERIFIED_COMPLETE_CONFLICT_RESOLUTION_LIFECYCLE');
+});
+
+test('FINAL reschedule preserves financial contract', async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+
+  const repo = await e1BookingRepository();
+
+  const id = 'final-reschedule-price';
+  const staffId = 'final-reschedule-staff';
+  const date = '2099-06-15';
+
+  const base = actualBookingPayload(id);
+
+  const serviceId =
+    base.items[0].serviceId ||
+    base.items[0].service_id;
+
+  await arc113SeedBookingAuthority(
+    db, staffId, serviceId
+  );
+
+  const created = await repo.createBooking(
+    db,
+    'main',
+    {
+      ...base,
+      status: 'confirmed',
+      staffId,
+      staff_id: staffId,
+      bookingDate: date,
+      booking_date: date,
+      startTime: '15:00',
+      start_time: '15:00',
+      endTime: '15:30',
+      end_time: '15:30',
+      bufferMin: 0,
+      buffer_min: 0,
+      items: [{
+        ...base.items[0],
+        staffId,
+        staff_id: staffId,
+        bookingDate: date,
+        booking_date: date,
+        startTime: '15:00',
+        start_time: '15:00',
+        endTime: '15:30',
+        end_time: '15:30',
+      }],
+    },
+    { uid: 'owner1' }
+  );
+
+  const before = await guestContractSnapshot(db);
+
+  const item = created.items[0];
+
+  for (const patch of [
+    { quantity: Number(item.quantity) + 1 },
+    { serviceId: 'different-service' },
+  ]) {
+    await assert.rejects(
+      () => repo.rescheduleBooking(
+        db,
+        'main',
+        id,
+        {
+          items: [{
+            id: item.id,
+            ...patch,
+          }],
+        }
+      ),
+      error =>
+        error?.status === 409 &&
+        error?.code ===
+          'core_booking:reschedule_price_change_not_allowed'
+    );
+
+    assert.deepEqual(
+      await guestContractSnapshot(db),
+      before
+    );
+  }
+
+  const moved = await repo.rescheduleBooking(
+    db, 'main', id, { startTime: '14:00' }
+  );
+
+  assert.equal(moved.start_time, '14:00');
+
+  for (const key of [
+    'subtotal_halalas',
+    'discount_halalas',
+    'total_halalas',
+    'payment_status',
+  ]) {
+    assert.equal(moved[key], created[key], key);
+  }
+
+  for (const key of [
+    'service_id',
+    'service_name_snapshot',
+    'quantity',
+    'unit_price_halalas',
+    'total_halalas',
+    'package_covered',
+  ]) {
+    assert.equal(moved.items[0][key], item[key], key);
+  }
+
+  console.log('PASS: financial contract preserved');
+});
+
+
+test('FINAL unlinked administrative permission', async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+
+  const { createPermissionRequest } =
+    await import('./core/repositories/permissions.js');
+
+  const employeeId = 'final-permission-employee';
+  const actor = { uid: 'owner1', name: 'Test administrator' };
+
+  const booking = actualBookingPayload('permission-fixture');
+  const serviceId =
+    booking.items[0].serviceId || booking.items[0].service_id;
+
+  await arc113SeedBookingAuthority(db, employeeId, serviceId);
+
+  await db.prepare(
+    "UPDATE employee_profiles SET firebase_uid = NULL WHERE salon_id = 'main' AND id = ?"
+  ).bind(employeeId).run();
+
+  await db.prepare(
+    "UPDATE staff SET firebase_uid = NULL WHERE salon_id = 'main' AND id = ?"
+  ).bind(employeeId).run();
+
+  const payload = {
+    employeeId,
+    source: 'admin_direct',
+    date: '2026-12-13',
+    startTime: '13:00',
+    expectedReturnTime: '14:00',
+    reason: 'FINAL-IDENTITY-TEST',
+    financialEffect: 'none',
+  };
+
+  await assert.rejects(
+    () => createPermissionRequest(
+      db, 'main',
+      { ...payload, employeeId: 'missing-employee' },
+      actor
+    ),
+    e => e.status === 404
+  );
+
+  await assert.rejects(
+    () => createPermissionRequest(
+      db, 'main',
+      { ...payload, employeeUid: actor.uid },
+      actor
+    ),
+    e => e.status === 409
+  );
+
+  await assert.rejects(
+    () => createPermissionRequest(
+      db, 'other-tenant', payload, actor
+    ),
+    e => e.status === 404
+  );
+
+  console.log('PASS: INVALID AND CROSS-TENANT IDENTITIES REJECTED');
+
+  await createPermissionRequest(db, 'main', payload, actor);
+
+  const row = await db.prepare(`
+    SELECT *
+    FROM employee_permission_requests
+    WHERE salon_id = 'main' AND employee_id = ?
+  `).bind(employeeId).first();
+
+  assert.ok(row);
+  assert.equal(row.employee_id, employeeId);
+  assert.equal(row.employee_uid, null);
+  assert.equal(row.created_by_uid, actor.uid);
+  assert.equal(row.duration_minutes, 60);
+  assert.equal(row.unpaid_minutes, 0);
+
+  console.log('PASS: UNLINKED EMPLOYEE PERMISSION CREATED');
+  console.log('PASS: EMPLOYEE AND ADMIN IDENTITIES SEPARATED');
+  console.log('PASS: NO UNPAID MINUTES');
+});
+
+test('FINAL future administrative permission lifecycle', async t => {
+  const db = await setup(t);
+  await seedActualCoreBooking(db);
+
+  const {
+    createPermissionRequest,
+    decidePermissionRequest
+  } = await import('./core/repositories/permissions.js');
+
+  const employeeId = 'final-future-permission';
+  const actor = { uid: 'owner1', name: 'Administrator' };
+  const booking = actualBookingPayload('future-permission-fixture');
+
+  await arc113SeedBookingAuthority(
+    db, employeeId,
+    booking.items[0].serviceId || booking.items[0].service_id
+  );
+
+  const date = '2099-06-15';
+
+  const created = await createPermissionRequest(db, 'main', {
+    employeeId,
+    source: 'admin_direct',
+    date,
+    startTime: '13:00',
+    expectedReturnTime: '14:00',
+    financialEffect: 'none',
+    reason: 'FINAL-FUTURE-TEST'
+  }, actor);
+
+  assert.ok(created.id);
+
+  const readPermission = () => db.prepare(
+    "SELECT * FROM employee_permission_requests WHERE salon_id='main' AND id=?"
+  ).bind(created.id).first();
+
+  const readLeave = () => db.prepare(
+    "SELECT * FROM employee_leaves WHERE salon_id='main' AND request_id=?"
+  ).bind(created.id).first();
+
+  const readAttendance = () => db.prepare(
+    "SELECT COUNT(*) AS count FROM attendance_records WHERE salon_id='main' AND employee_id=? AND date_key=?"
+  ).bind(employeeId, date).first();
+
+  const approved = await readPermission();
+
+  assert.equal(approved.status, 'approved');
+  assert.equal(approved.actual_exit_time, null);
+  assert.equal(approved.actual_return_time, null);
+  assert.equal(approved.duration_minutes, 0);
+  assert.equal(approved.unpaid_minutes, 0);
+  assert.equal(Number((await readAttendance()).count), 0);
+
+  const leave = await readLeave();
+
+  assert.equal(leave.status, 'approved');
+  assert.equal(leave.duration_kind, 'partial');
+  assert.equal(leave.partial_start_time, '13:00');
+  assert.equal(leave.partial_end_time, '14:00');
+
+  console.log('PASS: FUTURE PERMISSION WITHOUT FALSE ATTENDANCE');
+
+  await decidePermissionRequest(
+    db, 'main', created.id, { status: 'cancelled' }, actor
+  );
+
+  assert.equal((await readPermission()).status, 'cancelled');
+  assert.equal((await readLeave()).status, 'rejected');
+  assert.equal(Number((await readAttendance()).count), 0);
+
+  console.log('PASS: PERMISSION CANCELLATION RELEASES BOOKING BLOCK');
+
+  await decidePermissionRequest(
+    db, 'main', created.id, { status: 'cancelled' }, actor
+  );
+
+  assert.equal((await readPermission()).status, 'cancelled');
+  assert.equal((await readLeave()).status, 'rejected');
+
+  console.log('PASS: CANCELLATION REPLAY');
+});

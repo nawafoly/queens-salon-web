@@ -1,48 +1,8 @@
 import { coreApiRequest } from "./coreApiClient";
 import { mapCoreStaff } from "./coreBookingMappers";
+import { selectCanonicalStaffRows } from "../helpers/canonicalStaffRows";
 import { normalizeEmployeeIdentityId } from "../helpers/employeeIdentityId";
 import type { CoreStaff } from "../types/coreApi";
-
-function mergeCanonicalStaffRows(rows: CoreStaff[]) {
-  const byId = new Map<string, CoreStaff>();
-
-  for (const row of rows) {
-    const id = normalizeEmployeeIdentityId(row.id);
-    if (!id) continue;
-    const candidate = { ...row, id };
-    const existing = byId.get(id);
-    if (!existing) {
-      byId.set(id, candidate);
-      continue;
-    }
-
-    const specialties = Array.from(new Set([
-      ...(existing.specialties || []),
-      ...(candidate.specialties || []),
-    ]));
-    const schedulesById = new Map<string, any>();
-    for (const schedule of [...(existing.schedules || []), ...(candidate.schedules || [])]) {
-      const key = String((schedule as any)?.id || JSON.stringify(schedule));
-      if (!schedulesById.has(key)) schedulesById.set(key, schedule);
-    }
-
-    byId.set(id, {
-      ...existing,
-      ...candidate,
-      id,
-      firebaseUid: candidate.firebaseUid || existing.firebaseUid,
-      name: candidate.name || existing.name,
-      phoneNormalized: candidate.phoneNormalized || existing.phoneNormalized,
-      avatarUrl: candidate.avatarUrl || existing.avatarUrl,
-      active: existing.active || candidate.active,
-      showOnBooking: existing.showOnBooking || candidate.showOnBooking,
-      specialties,
-      schedules: Array.from(schedulesById.values()),
-    });
-  }
-
-  return Array.from(byId.values());
-}
 
 export const CoreStaffService = {
   async list(
@@ -57,7 +17,33 @@ export const CoreStaffService = {
         },
       }
     );
-    return mergeCanonicalStaffRows(rows.map(mapCoreStaff));
+    const selected = selectCanonicalStaffRows(
+      rows,
+      normalizeEmployeeIdentityId
+    );
+
+    return selected
+      .filter(entry =>
+        query.activeOnly === false || entry.canonical
+      )
+      .map(entry => {
+        const staff = {
+          ...mapCoreStaff(entry.row),
+          id: entry.id,
+        };
+
+        if (entry.canonical) return staff;
+
+        // Preserve legacy directory visibility for review,
+        // but never use an alias as operational authority.
+        return {
+          ...staff,
+          active: false,
+          showOnBooking: false,
+          specialties: [],
+          schedules: [],
+        };
+      });
   },
 
   async get(id: string): Promise<CoreStaff> {

@@ -7,6 +7,7 @@ import {
   dbFirst,
   generatedId,
   normalizePhone,
+  normalizeId,
   optionalText,
   placeholders,
   requiredId,
@@ -235,7 +236,11 @@ async function hrStatusMapsForStaff(db, salonId, staffRows = []) {
       ),
     };
   } catch {
-    return emptyHrStatusMaps();
+    throw new AppError(
+      503,
+      "core_staff:hr_status_unavailable",
+      "Unable to verify current employee status."
+    );
   }
 }
 
@@ -483,11 +488,16 @@ export async function patchStaff(db, salonId, id, data) {
 }
 
 export function staffIsActive(row) {
+  const rawId = cleanText(row?.id);
+
+  if (rawId && normalizeId(rawId) !== rawId) {
+    return false;
+  }
+
   const statuses = [
     row?.employment_status,
     row?.hr_profile_status,
     row?.hr_employment_status,
-    row?.hr_account_status,
   ].map((status) => cleanText(status || "active").toLowerCase());
   return (
     Number(row?.active) === 1 &&
@@ -498,7 +508,7 @@ export function staffIsActive(row) {
 export function assertCanEnableShowOnBooking(row, nextFlag) {
   if (Number(nextFlag) !== 1) return;
   if (!staffIsActive(row)) {
-    throw new AppError(409, "core_staff:inactive_cannot_show_on_booking", "الحساب غير نشط. فعّل حالة الحساب أولاً ثم أعد تفعيل الظهور في صفحة الحجز.");
+    throw new AppError(409, "core_staff:inactive_cannot_show_on_booking", "الموظفة غير نشطة تشغيليًا. فعّل حالة التوظيف أولاً ثم أعد تفعيل الظهور في صفحة الحجز.");
   }
 }
 

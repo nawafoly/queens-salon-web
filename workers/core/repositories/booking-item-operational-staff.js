@@ -1,11 +1,54 @@
 // CORE D1 ONLY: Confirmed booking service-item staff changes are operational.
 // Never reuse the historical completed-booking correction workflow or edit money.
-import { cleanText, dbAll, dbBatch, dbFirst, nowIso, requiredId } from '../d1.js';
+import { cleanText, dbAll, dbBatch, dbFirst, nowIso, requiredId, addMinutes, validTime } from '../d1.js';
 import { AppError } from '../errors.js';
+import {
+  readBookingAvailabilityRevision,
+  bookingAvailabilityGuardStatements,
+  isBookingAvailabilityConflict,
+  bookingAvailabilityConflictError,
+} from './booking-availability-revision.js';
 import { auditInsertWhenPreviousUpdateChanged } from './audit.js';
 import { assertStaffRangeAvailable, occupiedSlotTimes } from './bookings.js';
 import { staffCanPerformService } from './booking-staff-policy.js';
 import { getStaff, staffIsActive } from './staff.js';
+
+export function resolveOperationalStaffBookingRange(item, booking) {
+  const startTime = validTime(item.start_time);
+  const endTime = validTime(item.end_time);
+
+  const bufferMin = Number(booking.buffer_min ?? 0);
+
+  if (
+    !Number.isSafeInteger(bufferMin) ||
+    bufferMin < 0 ||
+    bufferMin > 240 ||
+    endTime <= startTime
+  ) {
+    throw new AppError(
+      409,
+      'core_booking_item:service_schedule_requires_review'
+    );
+  }
+
+  const occupiedEnd = addMinutes(endTime, bufferMin);
+
+  // Cross-midnight operational booking is not yet supported.
+  // Never truncate the buffer or wrap it into the same date.
+  if (bufferMin > 0 && occupiedEnd <= endTime) {
+    throw new AppError(
+      409,
+      'core_booking_item:service_schedule_requires_review'
+    );
+  }
+
+  return {
+    startTime,
+    endTime,
+    occupiedEnd,
+    bufferMin,
+  };
+}
 
 async function context(db, salonId, bookingIdValue, itemIdValue) {
   const bookingId = requiredId(bookingIdValue, 'bookingId');
@@ -70,6 +113,8 @@ export async function listConfirmedBookingItemStaffCandidates(db, salonId, booki
         AND (e.end_date IS NULL OR TRIM(e.end_date) = '' OR e.end_date >= ?)
       ORDER BY s.name, s.id`,
     [salonId, item.service_id, serviceDate, serviceDate]);
+  const range = resolveOperationalStaffBookingRange(item, booking);
+
   const candidates = [];
   let excludedLegacyIdentityCount = 0;
   for (const row of rows) {
@@ -79,15 +124,15 @@ export async function listConfirmedBookingItemStaffCandidates(db, salonId, booki
       if (requiredId(id, 'staffId') !== id) { excludedLegacyIdentityCount += 1; continue; }
     } catch { excludedLegacyIdentityCount += 1; continue; }
     try {
-      await assertStaffRangeAvailable(db, salonId, id, serviceDate, item.start_time,
-        item.end_time, state.bookingId);
+      await assertStaffRangeAvailable(db, salonId, id, serviceDate, range.startTime,
+        range.occupiedEnd, state.bookingId);
       // Lock collisions against other items in this booking are also excluded.
       const overlap = await dbFirst(db,
         `SELECT 1 AS conflict FROM booking_items bi
            WHERE bi.salon_id = ? AND bi.booking_id = ? AND bi.id <> ?
              AND bi.staff_id = ? AND bi.booking_date = ?
              AND bi.start_time < ? AND bi.end_time > ? LIMIT 1`,
-        [salonId, state.bookingId, state.itemId, id, serviceDate, item.end_time, item.start_time]);
+        [salonId, state.bookingId, state.itemId, id, serviceDate, range.occupiedEnd, range.startTime]);
       if (!overlap) candidates.push({ id, name: row.name });
     } catch (error) {
       if (['core_booking:staff_unavailable','core_booking:staff_inactive','core_booking:staff_slot_conflict'].includes(error?.code)) continue;
@@ -116,6 +161,9 @@ export async function changeConfirmedBookingItemStaff(db, salonId, bookingIdValu
   if (!oldStaffId || !/^\d{4}-\d{2}-\d{2}$/.test(serviceDate) || !item.start_time || !item.end_time) {
     throw new AppError(409, 'core_booking_item:service_schedule_requires_review');
   }
+  const availabilityRevision =
+    await readBookingAvailabilityRevision(db, salonId);
+
   const target = await getStaff(db, salonId, newStaffId);
   if (!staffIsActive(target)) throw new AppError(409, 'core_booking:staff_inactive');
   await assertEmployment(db, salonId, newStaffId, serviceDate);
@@ -124,8 +172,14 @@ export async function changeConfirmedBookingItemStaff(db, salonId, bookingIdValu
   if (!(await staffCanPerformService(db, salonId, newStaffId, item.service_id, { allowInactiveCatalogService: true }))) {
     throw new AppError(409, 'core_booking:staff_service_not_assigned');
   }
-  const bufferMin = Math.max(0, Math.min(240, Number(booking.buffer_min || 0)));
-  const slots = occupiedSlotTimes(item.start_time, item.end_time, 5, bufferMin);
+  const range = resolveOperationalStaffBookingRange(item, booking);
+
+  const slots = occupiedSlotTimes(
+    range.startTime,
+    range.endTime,
+    5,
+    range.bufferMin
+  );
   if (!slots.length) throw new AppError(409, 'core_booking_item:slot_integrity_requires_review');
   const existingLocks = await dbAll(db,
     'SELECT staff_id, booking_date, slot_time FROM booking_slot_locks WHERE salon_id = ? AND booking_id = ? AND booking_item_id = ? ORDER BY slot_time',
@@ -134,8 +188,8 @@ export async function changeConfirmedBookingItemStaff(db, salonId, bookingIdValu
     cleanText(row.staff_id) !== oldStaffId || cleanText(row.booking_date) !== serviceDate || row.slot_time !== slots[i])) {
     throw new AppError(409, 'core_booking_item:slot_integrity_requires_review');
   }
-  await assertStaffRangeAvailable(db, salonId, newStaffId, serviceDate, item.start_time,
-    item.end_time, bookingId);
+  await assertStaffRangeAvailable(db, salonId, newStaffId, serviceDate, range.startTime,
+    range.occupiedEnd, bookingId);
   await assertFinancialSafety(db, salonId, bookingId, serviceDate, oldStaffId, newStaffId);
 
   const audit = auditInsertWhenPreviousUpdateChanged(salonId, {
@@ -199,7 +253,8 @@ export async function changeConfirmedBookingItemStaff(db, salonId, bookingIdValu
           staff_id = (SELECT CASE WHEN COUNT(DISTINCT staff_id) = 1
                      THEN MAX(staff_id) ELSE NULL END FROM booking_items
                      WHERE salon_id = ? AND booking_id = ?),
-          updated_at = ?
+          updated_at = ?,
+          lifecycle_revision = lifecycle_revision + 1
         WHERE salon_id = ? AND id = ? AND LOWER(status) IN ('confirmed','booked')
           AND EXISTS (SELECT 1 FROM audit_logs WHERE salon_id = ? AND id = ?)`,
       params: [salonId, bookingId, nowIso(), salonId, bookingId, salonId, audit.row.id],
@@ -211,6 +266,10 @@ export async function changeConfirmedBookingItemStaff(db, salonId, bookingIdValu
   });
 
   const atomicStatements = [
+    ...bookingAvailabilityGuardStatements(
+      salonId,
+      availabilityRevision
+    ),
     statements[0],
     assertDirectChanges(slots.length),
     statements[1],
@@ -224,6 +283,10 @@ export async function changeConfirmedBookingItemStaff(db, salonId, bookingIdValu
   try {
     await dbBatch(db, atomicStatements);
   } catch (error) {
+    if (isBookingAvailabilityConflict(error)) {
+      throw bookingAvailabilityConflictError();
+    }
+
     const message = cleanText(error?.message).toUpperCase();
     if (message.includes('BOOKING_SLOT_LOCKS') &&
         (message.includes('UNIQUE') || message.includes('PRIMARY KEY'))) {

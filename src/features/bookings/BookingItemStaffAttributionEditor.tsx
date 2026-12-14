@@ -7,6 +7,9 @@ type StaffRow = { id: string; name: string };
 type Props = {
   bookingId: string;
   canCorrect: boolean;
+  operationalOnly?: boolean;
+  focusItemId?: string;
+  onOperationalChange?: () => void;
   language: "ar" | "en";
 };
 
@@ -16,7 +19,14 @@ function displayStaff(item: CoreBookingItem) {
 
 // This section always reads the actual Core booking items, not the flattened
 // legacy booking/first-service projection used by the main edit form.
-export default function BookingItemStaffAttributionEditor({ bookingId, canCorrect, language }: Props) {
+export default function BookingItemStaffAttributionEditor({
+  bookingId,
+  canCorrect,
+  language,
+  operationalOnly = false,
+  focusItemId,
+  onOperationalChange,
+}: Props) {
   const [booking, setBooking] = useState<CoreBooking | null>(null);
   const [staff, setStaff] = useState<StaffRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -37,6 +47,10 @@ export default function BookingItemStaffAttributionEditor({ bookingId, canCorrec
   const english = language === "en";
   // Some Core records use the historical `booked` alias for confirmed bookings.
   const isConfirmedBooking = booking?.status === "confirmed" || String(booking?.status) === "booked";
+
+  const displayedItems = (booking?.items || []).filter(
+    item => !focusItemId || item.id === focusItemId
+  );
 
   const refresh = useCallback(async () => {
     const result = await CoreBookingService.get(bookingId);
@@ -65,6 +79,14 @@ export default function BookingItemStaffAttributionEditor({ bookingId, canCorrec
   }, [bookingId, english, reloadToken]);
 
   const openCorrection = (item: CoreBookingItem) => {
+    if (!canCorrect) return;
+
+    if (operationalOnly && (
+      !isConfirmedBooking ||
+      !item.staffId ||
+      item.id !== focusItemId
+    )) return;
+
     const request = ++candidateRequest.current;
     setEditingItemId(item.id);
     setStaffId("");
@@ -123,6 +145,12 @@ export default function BookingItemStaffAttributionEditor({ bookingId, canCorrec
 
   const correct = async (item: CoreBookingItem) => {
     if (!canCorrect || busy || !staffId || reason.trim().length < 10) return;
+
+    if (operationalOnly && (
+      !isConfirmedBooking ||
+      !item.staffId ||
+      item.id !== focusItemId
+    )) return;
     setBusy(true);
     setError("");
     setSuccess("");
@@ -135,6 +163,11 @@ export default function BookingItemStaffAttributionEditor({ bookingId, canCorrec
         staffId,
         reason: reason.trim(),
       });
+      if (operationalOnly && onOperationalChange) {
+        onOperationalChange();
+        return;
+      }
+
       await refresh();
       closeCorrection();
       setStaffId("");
@@ -182,11 +215,11 @@ export default function BookingItemStaffAttributionEditor({ bookingId, canCorrec
             {english ? "Retry loading services" : "إعادة تحميل الخدمات"}
           </button>
         </div>
-      ) : (booking?.items || []).length === 0 ? (
+      ) : displayedItems.length === 0 ? (
         <small className="bk-helper-text">{english ? "No service items." : "لا توجد بنود خدمات."}</small>
       ) : (
         <div className="bk-attribution__list">
-          {(booking?.items || []).map(item => (
+          {displayedItems.map(item => (
             <article key={item.id} className="bk-attribution__item">
               <div className="bk-attribution__summary">
                 <strong className="bk-attribution__service">{item.serviceNameSnapshot}</strong>
@@ -200,7 +233,11 @@ export default function BookingItemStaffAttributionEditor({ bookingId, canCorrec
                   </details>
                 )}
               </div>
-              {canCorrect && (booking?.status === "completed" || isConfirmedBooking) && (
+              {canCorrect &&
+                (operationalOnly
+                  ? isConfirmedBooking && Boolean(item.staffId)
+                  : booking?.status === "completed" || isConfirmedBooking
+                ) && (
                 editingItemId !== item.id ? (
                   <button type="button" className="dsv2-btn dsv2-btn--secondary bk-attribution__open"
                     onClick={() => openCorrection(item)}>
@@ -294,6 +331,22 @@ export default function BookingItemStaffAttributionEditor({ bookingId, canCorrec
           ))}
         </div>
       )}
+      {operationalOnly && booking && !isConfirmedBooking && (
+        <small className="bk-helper-text">
+          {english
+            ? "This booking is no longer confirmed. Operational reassignment is unavailable."
+            : "?? ??? ????? ??????? ?? ???? ????? ??????? ???????? ?? ??? ???????."}
+        </small>
+      )}
+
+      {operationalOnly && displayedItems.some(item => !item.staffId) && (
+        <small className="bk-helper-text">
+          {english
+            ? "Unassigned services require a separate booking review."
+            : "?????? ??? ??????? ????? ??? ?????? ????? ??? ?????? ??????."}
+        </small>
+      )}
+
       {error && <div className="bk-inline-error" role="alert">{error}</div>}
       {success && <small role="status">{success}</small>}
     </section>

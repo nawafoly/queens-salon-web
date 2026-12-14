@@ -66,12 +66,28 @@ async function fetchDirectoryFromCore(): Promise<EmployeeDirectoryEntry[]> {
   const serviceLabelById = new Map(
     services.map((row) => [cleanText(row.id), cleanText(row.name || row.id)] as const),
   );
-  const accountByEmployeeId = new Map<string, (typeof accounts)[number]>();
+  const accountByEmployeeId =
+    new Map<string, (typeof accounts)[number]>();
+
+  const ambiguousEmployeeIds = new Set<string>();
+
   for (const account of accounts) {
-    const employeeId = normalizeEmployeeIdentityId(account.employeeLink?.employeeId);
-    if (employeeId && !accountByEmployeeId.has(employeeId)) {
-      accountByEmployeeId.set(employeeId, account);
+    if (account.employeeLink?.status !== "active") continue;
+
+    const employeeId =
+      normalizeEmployeeIdentityId(account.employeeLink.employeeId);
+
+    if (!employeeId || ambiguousEmployeeIds.has(employeeId)) {
+      continue;
     }
+
+    if (accountByEmployeeId.has(employeeId)) {
+      accountByEmployeeId.delete(employeeId);
+      ambiguousEmployeeIds.add(employeeId);
+      continue;
+    }
+
+    accountByEmployeeId.set(employeeId, account);
   }
 
   return employees

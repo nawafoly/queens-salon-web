@@ -9,6 +9,25 @@ export function sqliteD1(database = new DatabaseSync(':memory:')) {
     async all() { return {results: database.prepare(sql).all(...params).map(row => ({...row}))}; },
     async run() { return {meta:{changes:Number(database.prepare(sql).run(...params).changes)}}; },
     __run() {
+      // ARC-113: preserve DML RETURNING evidence.
+      // D1 batch returns rows produced by write statements.
+      if (/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql)) {
+        const statement = database.prepare(sql);
+
+        if (statement.columns().length > 0) {
+          const results = statement.all(...params)
+            .map(row => ({ ...row }));
+
+          const mutation = database.prepare(
+            "SELECT changes() AS count"
+          ).get();
+
+          return {
+            results,
+            meta: { changes: Number(mutation.count) }
+          };
+        }
+      }
       if (/^\s*(SELECT|WITH)\b/i.test(sql)) return {results:database.prepare(sql).all(...params).map(row=>({...row}))};
       return {meta:{changes:Number(database.prepare(sql).run(...params).changes)}};
     },

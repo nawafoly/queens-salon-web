@@ -72,8 +72,6 @@ function rowSources(
     base,
     base.employeeProfile,
     base.employment,
-    base.account,
-    base.appUser,
     base.bookingProfile,
   ].filter(
     (
@@ -188,10 +186,6 @@ function statusValues(
     "hr_profile_status",
     "hrEmploymentStatus",
     "hr_employment_status",
-    "accountStatus",
-    "account_status",
-    "hrAccountStatus",
-    "hr_account_status",
     "state",
   ];
 
@@ -235,7 +229,6 @@ export function isStaffOperationallyInactive(
       [
         "disabled",
         "isDisabled",
-        "accountDisabled",
       ]
     )
   ) {

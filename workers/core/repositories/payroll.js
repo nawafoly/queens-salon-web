@@ -10,6 +10,7 @@ import { auditInsertStatement } from './audit.js';
 // Firebase is allowed only for authentication token verification.
 
 import {
+  changes,
   cleanText,
   dbAll,
   dbBatch,
@@ -4773,6 +4774,146 @@ export async function refreshPayrollDraftForRestRescheduling(
     resultingNetHalalas:
       Number(saved.net_salary_halalas)
   };
+}
+
+export async function refreshExistingPayrollDraftForRequest(
+  db,
+  salonId,
+  employeeId,
+  payrollMonth,
+  actor = {},
+  options = {}
+) {
+  const entry = await dbFirst(
+    db,
+    `SELECT * FROM payroll_entries
+      WHERE salon_id = ?
+        AND employee_id = ?
+        AND payroll_month = ?
+      LIMIT 1`,
+    [salonId, employeeId, payrollMonth]
+  );
+
+  if (!entry || !['draft', 'reviewed'].includes(entry.status)) {
+    return null;
+  }
+
+  const preview = await previewPayrollEntry(
+    db,
+    salonId,
+    {
+      ...entry,
+      id: entry.id,
+      employeeId: entry.employee_id,
+      payrollMonth: entry.payroll_month,
+      status: entry.status,
+      additions: parseJsonArray(entry.additions_json),
+      deductions: parseJsonArray(entry.deductions_json),
+      absenceEntries: parseJsonArray(entry.absence_entries_json),
+      notes: entry.notes,
+      auditLog: parseJsonArray(entry.audit_log_json).concat({
+        action: 'canonical_employee_request_payroll_refresh',
+        byUid: optionalText(actor.uid) || null,
+        at: nowIso(),
+      }),
+    },
+    actor,
+    options
+  );
+
+  const preserved = new Set([
+    'id',
+    'salon_id',
+    'employee_id',
+    'payroll_month',
+    'status',
+    'approved_at',
+    'approved_by_uid',
+    'paid_at',
+    'paid_by_uid',
+    'created_at',
+    'created_by_uid',
+    'created_by_email',
+    'mudad_file_id',
+    'notes',
+    'absence_entries_json',
+  ]);
+
+  const columns = PAYROLL_ENTRY_MUTATION_COLUMNS.filter(
+    column => !preserved.has(column)
+  );
+
+  for (const column of columns) {
+    if (!Object.hasOwn(preview, column) || preview[column] === undefined) {
+      throw new AppError(409, 'core_payroll:request_preview_incomplete');
+    }
+  }
+
+  const guard = buildPayrollApprovalRowGuard(entry);
+
+  const results = await dbBatch(db, [
+    {
+      sql: `UPDATE payroll_entries
+              SET (${columns.join(', ')}) = (
+                SELECT ${columns.map(
+                  column => `json_extract(body, '$.${column}')`
+                ).join(', ')}
+                FROM (SELECT ? AS body)
+              )
+            WHERE salon_id = ?
+              AND employee_id = ?
+              AND id = ?
+              AND status IN ('draft', 'reviewed')
+              AND ${guard.sql}
+            RETURNING id`,
+      params: [
+        JSON.stringify(preview),
+        salonId,
+        employeeId,
+        entry.id,
+        ...guard.params,
+      ],
+    },
+    {
+      sql: `UPDATE salary_advance_installments
+              SET payroll_entry_id = ?, updated_at = ?
+            WHERE salon_id = ?
+              AND payroll_month = ?
+              AND status = 'scheduled'
+              AND changes() = 1
+              AND advance_id IN (
+                SELECT id FROM salary_advances
+                 WHERE salon_id = ? AND employee_id = ?
+              )
+              AND EXISTS (
+                SELECT 1 FROM payroll_entries
+                 WHERE salon_id = ? AND id = ?
+                   AND status IN ('draft', 'reviewed')
+              )`,
+      params: [
+        entry.id,
+        nowIso(),
+        salonId,
+        payrollMonth,
+        salonId,
+        employeeId,
+        salonId,
+        entry.id,
+      ],
+    },
+  ]);
+
+  const updatedRows = results?.[0]?.results;
+
+  if (
+    !Array.isArray(updatedRows) ||
+    updatedRows.length !== 1 ||
+    updatedRows[0]?.id !== entry.id
+  ) {
+    throw new AppError(409, 'core_payroll:request_draft_conflict');
+  }
+
+  return entry.id;
 }
 
 export async function previewPayrollEntry(db, salonId, data, actor = {}, options = {}) {

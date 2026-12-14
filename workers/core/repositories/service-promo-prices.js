@@ -2,6 +2,7 @@
 import {
   cleanText,
   dbAll,
+  dbBatch,
   dbFirst,
   dbRun,
   generatedId,
@@ -15,8 +16,14 @@ import { AppError } from "../errors.js";
 function requiredIso(value, field) {
   const text = cleanText(value);
   if (!text) throw new AppError(400, "core_validation:required", field + " is required");
-  if (Number.isNaN(Date.parse(text))) throw new AppError(400, "core_validation:invalid_date", field + " is invalid");
-  return text;
+
+  const timestamp = Date.parse(text);
+
+  if (!Number.isFinite(timestamp)) {
+    throw new AppError(400, "core_validation:invalid_date", field + " is invalid");
+  }
+
+  return new Date(timestamp).toISOString();
 }
 
 function fakePromoRows(db) {
@@ -83,6 +90,7 @@ export async function listPromoPrices(db, salonId, query = {}) {
 }
 
 export async function getActivePromoForService(db, salonId, serviceId, at = nowIso()) {
+  at = requiredIso(at, "at");
   const id = requiredId(serviceId, "serviceId");
   const fakeRows = fakePromoRows(db);
   if (fakeRows) {
@@ -91,8 +99,8 @@ export async function getActivePromoForService(db, salonId, serviceId, at = nowI
         row.salon_id === salonId &&
         row.service_id === id &&
         Number(row.is_active) === 1 &&
-        cleanText(row.starts_at) <= at &&
-        cleanText(row.ends_at) >= at
+        Date.parse(row.starts_at) <= Date.parse(at) &&
+        Date.parse(row.ends_at) >= Date.parse(at)
       )
       .sort((a, b) => cleanText(b.updated_at).localeCompare(cleanText(a.updated_at)))[0] || null;
   }
@@ -100,7 +108,7 @@ export async function getActivePromoForService(db, salonId, serviceId, at = nowI
     db,
     `SELECT * FROM service_promo_prices
       WHERE salon_id = ? AND service_id = ? AND is_active = 1
-        AND starts_at <= ? AND ends_at >= ?
+        AND julianday(starts_at) <= julianday(?) AND julianday(ends_at) >= julianday(?)
       ORDER BY updated_at DESC
       LIMIT 1`,
     [salonId, id, at, at]
@@ -108,6 +116,7 @@ export async function getActivePromoForService(db, salonId, serviceId, at = nowI
 }
 
 export async function getActivePromosMap(db, salonId, at = nowIso()) {
+  at = requiredIso(at, "at");
   const fakeRows = fakePromoRows(db);
   if (fakeRows) {
     const map = new Map();
@@ -115,8 +124,8 @@ export async function getActivePromosMap(db, salonId, at = nowIso()) {
       .filter((row) =>
         row.salon_id === salonId &&
         Number(row.is_active) === 1 &&
-        cleanText(row.starts_at) <= at &&
-        cleanText(row.ends_at) >= at
+        Date.parse(row.starts_at) <= Date.parse(at) &&
+        Date.parse(row.ends_at) >= Date.parse(at)
       )
       .sort((a, b) => cleanText(b.updated_at).localeCompare(cleanText(a.updated_at)));
     for (const row of rows) {
@@ -128,7 +137,7 @@ export async function getActivePromosMap(db, salonId, at = nowIso()) {
     db,
     `SELECT * FROM service_promo_prices
       WHERE salon_id = ? AND is_active = 1
-        AND starts_at <= ? AND ends_at >= ?
+        AND julianday(starts_at) <= julianday(?) AND julianday(ends_at) >= julianday(?)
       ORDER BY updated_at DESC`,
     [salonId, at, at]
   );
@@ -152,7 +161,7 @@ export async function upsertPromoPrice(db, salonId, data, actor = {}) {
   }
   const now = nowIso();
   const actorUid = cleanText(actor?.uid || actor?.firebase_uid || actor?.email);
-  const note = optionalText(data.note);
+  const note = optionalText(data.note) ?? null;
   if (db.__fakeD1) {
     ensureFakePromoTable(db);
     const rows = fakePromoRows(db) || [];
@@ -192,39 +201,82 @@ export async function upsertPromoPrice(db, salonId, data, actor = {}) {
     saveFakePromoRow(db, next);
     return next;
   }
-  await dbRun(
-    db,
-    `UPDATE service_promo_prices
-        SET is_active = 0, updated_at = ?, updated_by = COALESCE(?, updated_by)
-      WHERE salon_id = ? AND service_id = ? AND is_active = 1
-        AND (? = '' OR id != ?)`,
-    [now, actorUid || null, salonId, serviceId, requestedId, requestedId]
-  );
   const id = requestedId || generatedId("spromo");
-  const existing = requestedId
-    ? await dbFirst(db, "SELECT id FROM service_promo_prices WHERE salon_id = ? AND id = ? LIMIT 1", [salonId, requestedId])
-    : null;
-  if (existing) {
-    await dbRun(
-      db,
-      `UPDATE service_promo_prices
-          SET service_id = ?, catalog_price_halalas = ?, promo_price_halalas = ?,
-              starts_at = ?, ends_at = ?, is_active = 1, note = ?,
-              updated_at = ?, updated_by = COALESCE(?, updated_by)
-        WHERE salon_id = ? AND id = ?`,
-      [serviceId, Number(service.price_halalas || 0), promoPrice, startsAt, endsAt, note, now, actorUid || null, salonId, id]
-    );
-    return dbFirst(db, "SELECT * FROM service_promo_prices WHERE id = ? LIMIT 1", [id]);
+
+  try {
+    const results = await dbBatch(db, [
+      {
+        sql: `UPDATE service_promo_prices
+                SET is_active = 0,
+                    updated_at = ?,
+                    updated_by = COALESCE(?, updated_by)
+              WHERE salon_id = ?
+                AND service_id = ?
+                AND is_active = 1
+                AND id <> ?`,
+        params: [now, actorUid || null, salonId, serviceId, id],
+      },
+      {
+        sql: `INSERT INTO service_promo_prices (
+                id, salon_id, service_id,
+                catalog_price_halalas, promo_price_halalas,
+                starts_at, ends_at, is_active, note,
+                created_at, updated_at, created_by, updated_by
+              )
+              SELECT ?, s.salon_id, s.id,
+                     s.price_halalas, ?, ?, ?, 1, ?,
+                     ?, ?, ?, ?
+                FROM services s
+               WHERE s.salon_id = ? AND s.id = ?
+              ON CONFLICT(id) DO UPDATE SET
+                service_id = excluded.service_id,
+                catalog_price_halalas = excluded.catalog_price_halalas,
+                promo_price_halalas = excluded.promo_price_halalas,
+                starts_at = excluded.starts_at,
+                ends_at = excluded.ends_at,
+                is_active = 1,
+                note = excluded.note,
+                updated_at = excluded.updated_at,
+                updated_by = COALESCE(
+                  excluded.updated_by,
+                  service_promo_prices.updated_by
+                )
+              WHERE service_promo_prices.salon_id = excluded.salon_id
+              RETURNING *`,
+        params: [
+          id, promoPrice, startsAt, endsAt, note,
+          now, now, actorUid || null, actorUid || null,
+          salonId, serviceId,
+        ],
+      },
+      {
+        sql: `INSERT INTO service_promo_write_guard (id)
+              SELECT NULL WHERE changes() <> 1`,
+        params: [],
+      },
+    ]);
+
+    const rows = results?.[1]?.results;
+
+    if (
+      !Array.isArray(rows) ||
+      rows.length !== 1 ||
+      rows[0]?.id !== id ||
+      rows[0]?.salon_id !== salonId
+    ) {
+      throw new AppError(409, "core_service_promo:concurrent_modification");
+    }
+
+    return rows[0];
+  } catch (error) {
+    if (/service_promo_write_guard|service_promo_source_conflict/i.test(
+      String(error?.message || "")
+    )) {
+      throw new AppError(409, "core_service_promo:concurrent_modification");
+    }
+
+    throw error;
   }
-  await dbRun(
-    db,
-    `INSERT INTO service_promo_prices (
-        id, salon_id, service_id, catalog_price_halalas, promo_price_halalas,
-        starts_at, ends_at, is_active, note, created_at, updated_at, created_by, updated_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
-    [id, salonId, serviceId, Number(service.price_halalas || 0), promoPrice, startsAt, endsAt, note, now, now, actorUid || null, actorUid || null]
-  );
-  return dbFirst(db, "SELECT * FROM service_promo_prices WHERE id = ? LIMIT 1", [id]);
 }
 
 export async function deactivatePromoPrice(db, salonId, id, actor = {}) {

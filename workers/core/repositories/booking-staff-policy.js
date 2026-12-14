@@ -10,18 +10,8 @@ import {
   resolveEmployeeShift,
   resolveEmployeeShiftsBatch,
 } from './shift-control.js';
-const INACTIVE_EMPLOYMENT_STATUSES = new Set([
-  'inactive',
-  'disabled',
-  'suspended',
-  'archived',
-  'deleted',
-  'terminated',
-  'resigned',
-  'ended',
-  'stopped',
-  'blocked',
-]);
+import { staffIsActive } from './staff.js';
+import { resolveOvertimeAuthorizedWindow } from './overtime-authorized-window.js';
 
 function safeFakeRows(db, table) {
   if (!db?.__fakeD1 || typeof db.rows !== 'function') return [];
@@ -32,15 +22,7 @@ function safeFakeRows(db, table) {
   }
 }
 
-function staffIsActiveForBooking(staff) {
-  const statuses = [
-    staff?.employment_status,
-    staff?.hr_profile_status,
-    staff?.hr_employment_status,
-    staff?.hr_account_status,
-  ].map((status) => cleanText(status || 'active').toLowerCase());
-  return Number(staff?.active) === 1 && statuses.every((status) => !INACTIVE_EMPLOYMENT_STATUSES.has(status));
-}
+
 
 function activeRecallIdsForDateFake(db, salonId, date) {
   return new Set(
@@ -106,6 +88,198 @@ async function absenceForDate(db, salonId, employeeId, date) {
   );
 }
 
+function bookingClockMinutes(value) {
+  const time = cleanText(value);
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return null;
+  const [hours, minutes] = time.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+// Operational authorization is independent of financial settlement.
+// A partial approval without an explicit interval cannot extend booking.
+function authorizedOvertimeBookingRange(record, request, scope) {
+  if (
+    !record ||
+    !request ||
+    record.salon_id !== scope.salonId ||
+    request.salon_id !== scope.salonId ||
+    record.employee_id !== scope.employeeId ||
+    request.employee_id !== scope.employeeId ||
+    record.date_key !== scope.date ||
+    request.id !== record.request_id ||
+    request.request_type !== 'overtime' ||
+    request.status !== 'completed' ||
+    request.execution_status !== 'completed' ||
+    request.source_reference_type !== 'overtime' ||
+    request.source_reference_id !== record.id
+  ) {
+    return null;
+  }
+
+  const window = resolveOvertimeAuthorizedWindow(record);
+
+  if (!window || window.overnight) return null;
+
+  return {
+    startTime: window.startTime,
+    endTime: window.endTime,
+  };
+}
+
+export function deriveBookingWorkingRanges(
+  baseWindow,
+  overtimeFacts = [],
+  scope = {}
+) {
+  const startTime = cleanText(baseWindow?.startTime);
+  const endTime = cleanText(baseWindow?.endTime);
+
+  const start = bookingClockMinutes(startTime);
+  const end = bookingClockMinutes(endTime);
+
+  // Overtime alone must not override a missing or invalid base window.
+  if (start === null || end === null || end <= start) {
+    return [];
+  }
+
+  const windows = [{ startTime, endTime }];
+
+  for (const fact of overtimeFacts) {
+    const range = authorizedOvertimeBookingRange(
+      fact.record,
+      fact.request,
+      scope
+    );
+
+    if (range) windows.push(range);
+  }
+
+  windows.sort(
+    (a, b) =>
+      a.startTime.localeCompare(b.startTime) ||
+      a.endTime.localeCompare(b.endTime)
+  );
+
+  const merged = [];
+
+  for (const window of windows) {
+    const previous = merged[merged.length - 1];
+
+    if (previous && window.startTime <= previous.endTime) {
+      if (window.endTime > previous.endTime) {
+        previous.endTime = window.endTime;
+      }
+    } else {
+      merged.push({ ...window });
+    }
+  }
+
+  return merged;
+}
+
+export async function loadBookingOvertimeFacts(
+  db,
+  salonId,
+  employeeIds,
+  date
+) {
+  const ids = Array.from(new Set(employeeIds.map(cleanText).filter(Boolean)));
+  const wanted = new Set(ids);
+  const result = new Map();
+
+  function append(record, request) {
+    const employeeId = cleanText(record?.employee_id);
+
+    if (!wanted.has(employeeId)) return;
+
+    if (!authorizedOvertimeBookingRange(record, request, {
+      salonId,
+      employeeId,
+      date,
+    })) return;
+
+    const facts = result.get(employeeId) || [];
+    facts.push({ record, request });
+    result.set(employeeId, facts);
+  }
+
+  if (!ids.length) return result;
+
+  if (db?.__fakeD1) {
+    const requests = new Map(
+      safeFakeRows(db, 'employee_requests')
+        .filter(row => row.salon_id === salonId)
+        .map(row => [row.id, row])
+    );
+
+    const revokedIds = new Set(
+      safeFakeRows(db, 'employee_overtime_booking_revocations')
+        .filter(row => row.salon_id === salonId)
+        .map(row => row.overtime_record_id)
+    );
+
+    for (const record of safeFakeRows(db, 'employee_overtime_records')) {
+      if (revokedIds.has(record.id)) continue;
+      append(record, requests.get(record.request_id));
+    }
+
+    return result;
+  }
+
+  // Bound query parameters for D1 and avoid one query per employee.
+  for (let offset = 0; offset < ids.length; offset += 80) {
+    const chunk = ids.slice(offset, offset + 80);
+
+    const rows = await dbAll(
+      db,
+      `SELECT overtime.*,
+              request.id AS booking_request_id,
+              request.salon_id AS booking_request_salon_id,
+              request.employee_id AS booking_request_employee_id,
+              request.request_type AS booking_request_type,
+              request.status AS booking_request_status,
+              request.execution_status AS booking_execution_status,
+              request.source_reference_type AS booking_reference_type,
+              request.source_reference_id AS booking_reference_id
+         FROM employee_overtime_records overtime
+         JOIN employee_requests request
+           ON request.salon_id = overtime.salon_id
+          AND request.id = overtime.request_id
+          AND request.employee_id = overtime.employee_id
+        WHERE overtime.salon_id = ?
+          AND overtime.date_key = ?
+          AND overtime.employee_id IN (${placeholders(chunk.length)})
+          AND request.request_type = 'overtime'
+          AND request.status = 'completed'
+          AND request.execution_status = 'completed'
+          AND request.source_reference_type = 'overtime'
+          AND request.source_reference_id = overtime.id
+          AND NOT EXISTS (
+            SELECT 1
+              FROM employee_overtime_booking_revocations revocation
+             WHERE revocation.salon_id = overtime.salon_id
+               AND revocation.overtime_record_id = overtime.id
+          )`,
+      [salonId, date, ...chunk]
+    );
+
+    for (const row of rows) {
+      append(row, {
+        id: row.booking_request_id,
+        salon_id: row.booking_request_salon_id,
+        employee_id: row.booking_request_employee_id,
+        request_type: row.booking_request_type,
+        status: row.booking_request_status,
+        execution_status: row.booking_execution_status,
+        source_reference_type: row.booking_reference_type,
+        source_reference_id: row.booking_reference_id,
+      });
+    }
+  }
+
+  return result;
+}
+
 function resolvedShiftWindow(shift) {
   const start = cleanText(
     shift?.start_time || shift?.startTime || shift?.template_start_time || shift?.templateStartTime
@@ -152,7 +326,9 @@ function resolveStaffBookingDayFromFacts(
   absence,
   shift,
   startTime = "",
-  endTime = ""
+  endTime = "",
+  overtimeFacts = [],
+  salonId = ""
 ) {
   const employeeId =
     cleanText(
@@ -162,7 +338,7 @@ function resolveStaffBookingDayFromFacts(
   if (
     !employeeId ||
     !date ||
-    !staffIsActiveForBooking(
+    !staffIsActive(
       staff
     )
   ) {
@@ -294,7 +470,15 @@ function resolveStaffBookingDayFromFacts(
         shift
       );
 
-    if (!start || !end) {
+    const workingRanges = deriveBookingWorkingRanges(
+      { startTime: start, endTime: end },
+      cleanText(shift.source) === 'weekly_rest_work_assignment'
+        ? []
+        : overtimeFacts,
+      { salonId, employeeId, date }
+    );
+
+    if (!workingRanges.length) {
       return {
         available: false,
         reason:
@@ -308,22 +492,31 @@ function resolveStaffBookingDayFromFacts(
       };
     }
 
-    if (
-      startTime ||
-      endTime
-    ) {
+    const windowStart = workingRanges[0].startTime;
+    const windowEnd = workingRanges[workingRanges.length - 1].endTime;
+
+    // Preserve compatibility for consumers using outer bounds
+    // and blockedRanges instead of multiple working windows.
+    for (let index = 1; index < workingRanges.length; index += 1) {
+      blockedRanges.push({
+        startTime: workingRanges[index - 1].endTime,
+        endTime: workingRanges[index].startTime,
+        source: 'hr_schedule',
+        reason: 'outside_authorized_working_range',
+      });
+    }
+
+    if (startTime || endTime) {
+      const from = bookingClockMinutes(startTime);
+      const to = bookingClockMinutes(endTime);
+
       if (
-        !startTime ||
-        !endTime ||
-        !timeInsideRange(
-          startTime,
-          start,
-          end
-        ) ||
-        !timeInsideRange(
-          endTime,
-          start,
-          end
+        from === null ||
+        to === null ||
+        to <= from ||
+        !workingRanges.some(range =>
+          startTime >= range.startTime &&
+          endTime <= range.endTime
         )
       ) {
         return {
@@ -334,8 +527,9 @@ function resolveStaffBookingDayFromFacts(
             cleanText(
               shift.source
             ),
-          startTime: start,
-          endTime: end,
+          startTime: windowStart,
+          endTime: windowEnd,
+          workingRanges,
           shift,
           blockedRanges,
         };
@@ -349,8 +543,9 @@ function resolveStaffBookingDayFromFacts(
         cleanText(
           shift.source
         ),
-      startTime: start,
-      endTime: end,
+      startTime: windowStart,
+      endTime: windowEnd,
+      workingRanges,
       shift,
       blockedRanges,
     };
@@ -387,7 +582,7 @@ export async function resolveStaffBookingDay(
   if (
     !employeeId ||
     !date ||
-    !staffIsActiveForBooking(
+    !staffIsActive(
       staff
     )
   ) {
@@ -457,6 +652,10 @@ export async function resolveStaffBookingDay(
       () => null
     );
 
+  const overtimeByEmployee = await loadBookingOvertimeFacts(
+    db, salonId, [employeeId], date
+  );
+
   return resolveStaffBookingDayFromFacts(
     staff,
     date,
@@ -464,7 +663,9 @@ export async function resolveStaffBookingDay(
     absence,
     shift,
     startTime,
-    endTime
+    endTime,
+    overtimeByEmployee.get(employeeId) || [],
+    salonId
   );
 }
 
@@ -594,6 +795,10 @@ export async function resolveStaffBookingDaysBatch(
       ]);
   }
 
+  const overtimeByEmployee = await loadBookingOvertimeFacts(
+    db, salonId, employeeIds, date
+  );
+
   const shiftBatch =
     await resolveEmployeeShiftsBatch(
       db,
@@ -686,7 +891,11 @@ export async function resolveStaffBookingDaysBatch(
             ) || null,
             shiftByEmployee.get(
               employeeId
-            ) || null
+            ) || null,
+            undefined,
+            undefined,
+            overtimeByEmployee.get(employeeId) || [],
+            salonId
           ),
       };
     }

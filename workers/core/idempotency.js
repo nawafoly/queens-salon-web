@@ -32,7 +32,10 @@ export function usesEmployeeRequestDomainIdempotency(request) {
   const pathname = new URL(request.url).pathname;
   return (
     method === "POST" &&
-    /^\/api\/core\/hr\/employee-requests(?:\/mine)?\/?$/.test(pathname)
+    (
+      /^\/api\/core\/hr\/employee-requests(?:\/mine)?\/?$/.test(pathname) ||
+      /^\/api\/core\/hr\/employee-requests\/[^/]+\/overtime-booking-revocation$/.test(pathname)
+    )
   );
 }
 

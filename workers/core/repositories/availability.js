@@ -204,12 +204,16 @@ export async function getStaffAvailability(db, salonId, query = {}) {
     }
   }
 
-  const scheduleWindows = bookingDay.available && bookingDay.startTime && bookingDay.endTime
-    ? [{
-        id: `hr:${bookingDay.source || 'schedule'}`,
-        startTime: cleanText(bookingDay.startTime),
-        endTime: cleanText(bookingDay.endTime),
-      }]
+  const workingRanges = Array.isArray(bookingDay.workingRanges)
+    ? bookingDay.workingRanges
+    : [];
+
+  const scheduleWindows = bookingDay.available
+    ? workingRanges.map((range, index) => ({
+        id: `hr:${bookingDay.source || 'schedule'}${workingRanges.length > 1 ? `:${index}` : ''}`,
+        startTime: cleanText(range.startTime),
+        endTime: cleanText(range.endTime),
+      }))
     : [];
 
   const showOnBooking = Number(staff.show_on_booking ?? 1) === 1;

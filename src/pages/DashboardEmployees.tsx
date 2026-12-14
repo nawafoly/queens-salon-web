@@ -2735,10 +2735,10 @@ function DashboardEmployeesContent() {
       employeeProfile,
       selectedEmployeeId
     );
-    const employeeUid = attendanceIdentity.employeeUid;
-    const employeeId = attendanceIdentity.employeeDocId || selectedEmployeeId;
-    if (!employeeUid || !employeeId) {
-      setErrorMsg("تعذر تحديد حساب الموظفة لتسجيل الإجازة.");
+
+    const employeeId = attendanceIdentity.employeeDocId;
+    if (!attendanceIdentity.ok || !employeeId) {
+      setErrorMsg("تعذر تحديد الهوية المركزية للموظفة.");
       return;
     }
 
@@ -3007,7 +3007,10 @@ function DashboardEmployeesContent() {
       { id: selectedEmployeeId, name: leaveModalEmployeeName };
     const attendanceIdentity = resolveEmployeeAttendanceIdentity(employeeProfile, selectedEmployeeId);
     const employeeUidLocal = attendanceIdentity.employeeUid;
-    const employeeIdLocal = selectedEmployeeId;
+    const employeeIdLocal = attendanceIdentity.employeeDocId;
+    if (!attendanceIdentity.ok || !employeeIdLocal) {
+      throw new Error("attendance_employee_identity_unavailable");
+    }
     const leaveType = normalizeManagedLeaveType(payload.type);
     const durationKind = payload.durationKind === "partial" ? "partial" : "full_day";
     const isPartialLeave = durationKind === "partial";
@@ -3038,7 +3041,7 @@ function DashboardEmployeesContent() {
       try {
         const permission = await createPermissionRequest({
           employeeUid: employeeUidLocal,
-          employeeId: selectedEmployeeId,
+          employeeId: employeeIdLocal,
           employeeName,
           date: fromDate,
           startTime: partialStartTime,
@@ -3061,7 +3064,7 @@ function DashboardEmployeesContent() {
           description: "تسجيل استئذان معتمد وربطه بالحضور والحجز",
           after: {
             employeeUid: employeeUidLocal,
-            employeeId: selectedEmployeeId,
+            employeeId: employeeIdLocal,
             date: fromDate,
             startTime: partialStartTime,
             endTime: partialEndTime,
@@ -4619,7 +4622,7 @@ function DashboardEmployeesContent() {
               : null;
 
             return {
-              ...coreCanonicalRow, accountStatus: (() => { if (!coreAccountsResult.verified || !coreEmployee) return "unknown"; const matches = coreAccounts.filter(account => cleanText(account.employeeLink?.employeeId) === coreEmployee.id && account.employeeLink?.status === "active"); if (matches.length > 1) return "unknown"; return matches.length === 1 ? (cleanText(matches[0].status).toLowerCase() || "unknown") : "unlinked"; })(),
+              ...coreCanonicalRow, accountStatus: coreEmployee?.accountStatus ?? "unknown",
 
               // Never consume legacy Firestore leave mirrors at runtime.
               // When leave access is available, employee_leaves fully owns the UI state.
@@ -8367,6 +8370,8 @@ function DashboardEmployeesContent() {
           weeklyOffTodayLabel,
           statusNowLabel: actualNow,
           statusTone,
+          canonicalUnavailable,
+          coreResolvedTodayLoading,
           operationalState,
           operationalStatusLabel,
           finalWindowLabel,

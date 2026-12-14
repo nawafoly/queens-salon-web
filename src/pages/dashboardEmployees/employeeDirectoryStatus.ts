@@ -42,8 +42,29 @@ export function employeeDirectoryVisibility(staff: StaffPublicUi): "visible" | "
   return staff.includeInEmployeeManagement === false ? "hidden" : "visible";
 }
 
-export function employeeLoginState(staff: StaffPublicUi): "active" | "disabled" | "unlinked" {
-  const accountStatus = String(staff.accountStatus ?? "").trim().toLowerCase();
-  if (!accountStatus) return "unlinked";
-  return accountStatus === "active" ? "active" : "disabled";
+export type EmployeeLoginState =
+  | "active"
+  | "disabled"
+  | "pending"
+  | "deleted"
+  | "unlinked"
+  | "unknown";
+
+export function employeeLoginState(
+  staff: StaffPublicUi
+): EmployeeLoginState {
+  const status = String(
+    staff.accountStatus ?? ""
+  ).trim().toLowerCase();
+
+  switch (status) {
+    case "active":
+    case "disabled":
+    case "pending":
+    case "deleted":
+    case "unlinked":
+      return status;
+    default:
+      return "unknown";
+  }
 }

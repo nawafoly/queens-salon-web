@@ -1449,3 +1449,254 @@ test('confirmed item staff change concurrent CAS allows only one transfer and on
   const locks=await db.prepare('SELECT DISTINCT staff_id FROM booking_slot_locks WHERE booking_item_id=?').bind(f.itemId).all();
   assert.deepEqual(locks.results.map(r=>r.staff_id),[f.targetId]);
 });
+
+
+for (const order of ['revoke-first', 'booking-first']) {
+  test(`ARC-113 reassignment revocation race: ${order}`, async t => {
+    const { mf, db } = await setup();
+    t.after(() => mf.dispose());
+
+    const f = await seedConfirmedStaffChangeFixture(
+      db,
+      `arc113-${order}`
+    );
+
+    const { executeStatutoryOvertimeRequest } =
+      await import('./core/repositories/employee-request-overtime.js');
+
+    const { revokeOvertimeBookingAuthorization } =
+      await import('./core/repositories/overtime-booking-revocations.js');
+
+    const { readBookingAvailabilityRevision } =
+      await import('./core/repositories/booking-availability-revision.js');
+
+    // Target employee normally works until 10:00.
+    // The existing booking occupies 10:00-11:00.
+
+    await db.prepare(`
+      UPDATE hr_work_schedules
+         SET end_time = '10:00'
+       WHERE salon_id = 'main'
+         AND employee_id = ?
+    `).bind(f.targetId).run();
+
+    const command = {
+      bookingItemId: f.itemId,
+      expectedStaffId: f.oldId,
+      staffId: f.targetId,
+      reason: 'Synthetic ARC-113 administrative coverage change',
+    };
+
+    // Prove overtime is genuinely necessary.
+
+    const beforeCandidates =
+      await listConfirmedBookingItemStaffCandidates(
+        db, 'main', f.bookingId, f.itemId
+      );
+
+    assert.equal(
+      beforeCandidates.candidates.some(row => row.id === f.targetId),
+      false,
+      'Target must be unavailable before overtime execution'
+    );
+
+    const requestId = `arc113-overtime-${order}`;
+    const now = new Date().toISOString();
+
+    await db.prepare(`
+      INSERT INTO employee_requests (
+        id, request_number, salon_id, employee_id,
+        employee_uid, employee_name_snapshot,
+        request_type, status, priority, title,
+        payload_json, execution_status, execution_attempts,
+        idempotency_key, version, submitted_at,
+        approved_at, created_at, updated_at
+      ) VALUES (
+        ?, ?, 'main', ?, ?, 'Synthetic employee',
+        'overtime', 'approved', 'normal', 'ARC-113 race',
+        ?, 'not_started', 0, ?, 3, ?, ?, ?, ?
+      )
+    `).bind(
+      requestId,
+      `REQ-${requestId}`,
+      f.targetId,
+      `firebase-${f.targetId}`,
+      JSON.stringify({
+        date: f.date,
+        startTime: '10:00',
+        endTime: '11:00',
+        requestedMinutes: 60,
+        reason: 'Synthetic operational overtime',
+      }),
+      `key-${requestId}`,
+      now, now, now, now
+    ).run();
+
+    const executed = await executeStatutoryOvertimeRequest(
+      db,
+      'main',
+      requestId,
+      {
+        version: 3,
+        approvedMinutes: 60,
+        approvedStartTime: '10:00',
+        approvedEndTime: '11:00',
+        compensationMode: 'cash_overtime',
+      },
+      { ...actor, role: 'hr' }
+    );
+
+    assert.equal(executed.status, 'completed');
+
+    const candidates =
+      await listConfirmedBookingItemStaffCandidates(
+        db, 'main', f.bookingId, f.itemId
+      );
+
+    assert.ok(
+      candidates.candidates.some(row => row.id === f.targetId),
+      'Executed overtime must authorize the target employee'
+    );
+
+    async function snapshot() {
+      const result = {};
+
+      for (const table of [
+        'bookings',
+        'booking_items',
+        'booking_slot_locks',
+        'audit_logs',
+        'invoices',
+        'payments',
+        'income_entries',
+        'refunds',
+        'payroll_entries',
+      ]) {
+        const rows = await db.prepare(`
+          SELECT * FROM ${table}
+           WHERE salon_id = 'main'
+        `).all();
+
+        result[table] = rows.results
+          .map(row => JSON.stringify(row))
+          .sort();
+      }
+
+      return result;
+    }
+
+    const revisionBefore =
+      await readBookingAvailabilityRevision(db, 'main');
+
+    async function revoke() {
+      const result = await revokeOvertimeBookingAuthorization(
+        db,
+        'main',
+        requestId,
+        { reason: 'Synthetic overtime authorization withdrawn' },
+        actor
+      );
+
+      assert.equal(result.idempotent, false);
+
+      assert.equal(
+        await readBookingAvailabilityRevision(db, 'main'),
+        revisionBefore + 1
+      );
+    }
+
+    if (order === 'revoke-first') {
+      const before = await snapshot();
+      let intercepted = false;
+
+      const competingDb = {
+        prepare: (...args) => db.prepare(...args),
+
+        batch: async statements => {
+          assert.equal(intercepted, false);
+          intercepted = true;
+
+          // Revoke after booking preflight, before its atomic commit.
+
+          await revoke();
+
+          return db.batch(statements);
+        },
+      };
+
+      await expectCode(
+        changeConfirmedBookingItemStaff(
+          competingDb,
+          'main',
+          f.bookingId,
+          command,
+          actor
+        ),
+        'core_booking:concurrent_modification'
+      );
+
+      assert.equal(intercepted, true);
+
+      assert.deepEqual(
+        await snapshot(),
+        before,
+        'Rejected reassignment must leave no partial effects'
+      );
+
+      // A new attempt must also fail against current availability.
+
+      await expectCode(
+        changeConfirmedBookingItemStaff(
+          db,
+          'main',
+          f.bookingId,
+          command,
+          actor
+        ),
+        'core_booking:staff_unavailable'
+      );
+
+      assert.deepEqual(await snapshot(), before);
+
+    } else {
+      const changed = await changeConfirmedBookingItemStaff(
+        db,
+        'main',
+        f.bookingId,
+        command,
+        actor
+      );
+
+      assert.equal(changed.unchanged, false);
+
+      const item = await db.prepare(`
+        SELECT staff_id
+          FROM booking_items
+         WHERE id = ?
+      `).bind(f.itemId).first();
+
+      assert.equal(item.staff_id, f.targetId);
+
+      const committed = await snapshot();
+
+      // Revocation must not undo a previously committed booking.
+
+      await revoke();
+
+      assert.deepEqual(
+        await snapshot(),
+        committed,
+        'Existing bookings and financial records must survive revocation'
+      );
+    }
+
+    const storedRevocation = await db.prepare(`
+      SELECT *
+        FROM employee_overtime_booking_revocations
+       WHERE salon_id = 'main'
+         AND request_id = ?
+    `).bind(requestId).first();
+
+    assert.ok(storedRevocation);
+  });
+}

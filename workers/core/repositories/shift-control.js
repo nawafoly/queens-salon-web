@@ -276,12 +276,343 @@ export async function listShiftAssignments(db, salonId, query = {}) {
       t.start_time AS template_start_time, t.end_time AS template_end_time, t.crosses_midnight,
       t.break_minutes, t.late_grace_minutes, 0 AS early_leave_grace_minutes,
       t.attendance_lock_enabled, t.attendance_lock_after_minutes, t.overtime_after_minutes
-       FROM hr_shift_assignments a LEFT JOIN hr_shift_templates t ON t.id = a.shift_template_id
+       FROM hr_shift_assignments a LEFT JOIN hr_shift_templates t ON t.id = a.shift_template_id AND t.salon_id=a.salon_id
       WHERE a.salon_id = ? ${employeeId ? 'AND a.employee_id = ?' : ''}
       ORDER BY a.employee_id, a.effective_from DESC`, employeeId ? [salonId, employeeId] : [salonId]);
 }
 
+
+function shiftAssignmentAuditStatement(
+  salonId, actor, action, before, after, reason
+) {
+  return {
+    sql: `INSERT INTO hr_shift_audit_log
+      (id, salon_id, actor_uid, action, entity_type,
+       entity_id, before_json, after_json, reason, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params: [
+      generatedId('shift_audit'),
+      salonId,
+      optionalText(actor?.uid) || null,
+      action,
+      'shift_assignment',
+      after.id,
+      before ? JSON.stringify(before) : null,
+      JSON.stringify(after),
+      optionalText(reason) || null,
+      nowIso(),
+    ],
+  };
+}
+
+function shiftAssignmentAdjustmentStatement(
+  salonId, payload, actor
+) {
+  if (!payload.lockedPeriods.length) return null;
+
+  const now = nowIso();
+
+  return {
+    sql: `INSERT INTO hr_shift_payroll_adjustments
+      (id,salon_id,employee_id,change_type,source_entity_type,
+       source_entity_id,date_from,date_to,locked_periods_json,
+       before_json,after_json,reason,status,created_by_uid,
+       created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    params: [
+      generatedId('shift_payroll_adjustment'),
+      salonId,
+      payload.employeeId,
+      payload.changeType,
+      'shift_assignment',
+      payload.after.id,
+      payload.dateFrom,
+      payload.dateTo,
+      JSON.stringify(payload.lockedPeriods),
+      payload.before ? JSON.stringify(payload.before) : null,
+      JSON.stringify(payload.after),
+      optionalText(payload.reason) || null,
+      'pending',
+      optionalText(actor.uid) || null,
+      now,
+      now,
+    ],
+  };
+}
+
+const assignmentSnapshotFields = [
+  'employee_id',
+  'shift_template_id',
+  'effective_from',
+  'effective_to',
+  'assignment_type',
+  'status',
+  'reason',
+  'snapshot_json',
+  'created_by_uid',
+  'created_at',
+  'updated_at',
+];
+
+function assignmentSnapshotCondition(db, row) {
+  if (db.__fakeD1) return { sql: '', params: [] };
+
+  return {
+    sql: assignmentSnapshotFields
+      .map(field => ' AND ' + field + ' IS ?')
+      .join(''),
+    params: assignmentSnapshotFields.map(
+      field => row[field] ?? null
+    ),
+  };
+}
+
+async function planShiftAssignmentReplacement(
+  db, salonId, employeeId, excludedId,
+  effectiveFrom, effectiveTo, data, actor, now
+) {
+  const condition = `salon_id=? AND employee_id=?
+    AND id<>? AND status!='cancelled'
+    AND effective_from<=COALESCE(?, '9999-12-31')
+    AND COALESCE(effective_to, '9999-12-31')>=?`;
+
+  const params = [
+    salonId, employeeId, excludedId,
+    effectiveTo, effectiveFrom,
+  ];
+
+  const overlappingRows = await dbAll(
+    db,
+    'SELECT * FROM hr_shift_assignments WHERE ' +
+      condition + ' ORDER BY effective_from',
+    params
+  );
+
+  const replace = activeFlag(
+    data.replaceOverlaps ??
+    data.closeExisting ??
+    data.closeOpenAssignments,
+    1
+  ) === 1;
+
+  if (overlappingRows.length && !replace) {
+    throw Object.assign(
+      new Error('shift_assignment_overlap'),
+      { code: 'core_hr:shift_assignment_overlap' }
+    );
+  }
+
+  const statements = [];
+
+  for (const existing of overlappingRows) {
+    const close = existing.effective_from < effectiveFrom;
+
+    const after = {
+      ...existing,
+      ...(close
+        ? { effective_to: addDays(effectiveFrom, -1) }
+        : { status: 'cancelled' }),
+      updated_at: now,
+    };
+
+    const cas = assignmentSnapshotCondition(db, existing);
+
+    statements.push({
+      sql: close
+        ? 'UPDATE hr_shift_assignments SET effective_to=?, updated_at=? WHERE salon_id=? AND id=?' + cas.sql
+        : "UPDATE hr_shift_assignments SET status='cancelled', updated_at=? WHERE salon_id=? AND id=?" + cas.sql,
+      params: [
+        ...(close ? [after.effective_to] : []),
+        now, salonId, existing.id, ...cas.params,
+      ],
+    });
+
+    statements.push(
+      shiftAssignmentAuditStatement(
+        salonId, actor, close ? 'close' : 'cancel',
+        existing, after, data.reason || 'replace_overlap'
+      )
+    );
+  }
+
+  return { statements, condition, params, overlappingRows };
+}
+
+
+function shiftAssignmentPayrollRange(
+  effectiveFrom, effectiveTo, before, overlappingRows
+) {
+  const starts = [effectiveFrom];
+  const ends = [effectiveTo || '9999-12-31'];
+
+  if (before) {
+    starts.push(before.effective_from);
+    ends.push(before.effective_to || '9999-12-31');
+  }
+
+  for (const existing of overlappingRows) {
+    starts.push(
+      existing.effective_from < effectiveFrom
+        ? effectiveFrom
+        : existing.effective_from
+    );
+    ends.push(existing.effective_to || '9999-12-31');
+  }
+
+  return {
+    rangeFrom: starts.sort()[0],
+    rangeTo: ends.sort().at(-1),
+  };
+}
+
+function shiftAssignmentPayrollGuard(
+  salonId, rangeFrom, rangeTo, lockedPeriods
+) {
+  const expected = lockedPeriods.map(row => [
+    row.source,
+    row.id,
+    row.status,
+    row.period_start,
+    row.period_end,
+    row.updated_at ?? null,
+  ]);
+
+  return {
+    sql: `
+      WITH actual AS (
+        SELECT
+          'shift_period_lock' AS source,
+          id, status, period_start, period_end, updated_at
+        FROM hr_payroll_period_locks
+        WHERE salon_id=?
+          AND status='locked'
+          AND period_start<=?
+          AND period_end>=?
+
+        UNION ALL
+
+        SELECT
+          'payroll_period',
+          id, status, month_start, month_end, updated_at
+        FROM payroll_periods
+        WHERE salon_id=?
+          AND status IN ('closed','approved','paid','locked')
+          AND month_start<=?
+          AND month_end>=?
+      ),
+      expected AS (
+        SELECT
+          json_extract(value, '$[0]'),
+          json_extract(value, '$[1]'),
+          json_extract(value, '$[2]'),
+          json_extract(value, '$[3]'),
+          json_extract(value, '$[4]'),
+          json_extract(value, '$[5]')
+        FROM json_each(?)
+      )
+      INSERT INTO booking_availability_cas_guard (id)
+      SELECT NULL
+      WHERE EXISTS (
+        SELECT * FROM actual
+        EXCEPT SELECT * FROM expected
+      )
+      OR EXISTS (
+        SELECT * FROM expected
+        EXCEPT SELECT * FROM actual
+      )
+    `,
+    params: [
+      salonId, rangeTo, rangeFrom,
+      salonId, rangeTo, rangeFrom,
+      JSON.stringify(expected),
+    ],
+  };
+}
+
+async function commitShiftAssignmentPlan(
+  db, salonId, revision, plan, mutation, auditStatement,
+  adjustmentStatement, payrollGuard
+) {
+  const statements = [];
+
+  function appendMutation(statement) {
+    if (!statement) return;
+
+    statements.push(statement);
+
+    if (!db.__fakeD1) {
+      statements.push({
+        sql: `INSERT INTO booking_availability_cas_guard (id)
+              SELECT NULL WHERE changes() <> 1`,
+        params: [],
+      });
+    }
+  }
+
+  if (!db.__fakeD1) {
+    statements.push({
+      sql: `INSERT INTO booking_availability_cas_guard (id)
+        SELECT NULL WHERE COALESCE((
+          SELECT revision FROM booking_availability_revisions
+          WHERE salon_id=?
+        ), 0) <> ?`,
+      params: [salonId, revision],
+    });
+  }
+
+  if (!db.__fakeD1) {
+    statements.push(payrollGuard);
+  }
+
+  for (const statement of plan.statements) {
+    appendMutation(statement);
+  }
+
+  if (!db.__fakeD1) {
+    statements.push({
+      sql: `INSERT INTO booking_availability_cas_guard (id)
+        SELECT NULL WHERE EXISTS (
+          SELECT 1 FROM hr_shift_assignments
+          WHERE ${plan.condition}
+        )`,
+      params: plan.params,
+    });
+  }
+
+  appendMutation(mutation);
+  appendMutation(adjustmentStatement);
+  appendMutation(auditStatement);
+
+  try {
+    await dbBatch(db, statements);
+  } catch (error) {
+    if (/booking_availability_cas_guard/i.test(
+      String(error?.message || '')
+    )) {
+      const conflict = new Error('shift_assignment_concurrent_modification');
+      conflict.status = 409;
+      conflict.code = 'core_hr:concurrent_modification';
+      throw conflict;
+    }
+
+    throw error;
+  }
+}
+
+async function shiftAssignmentRevision(db, salonId) {
+  if (db.__fakeD1) return null;
+
+  const row = await dbFirst(
+    db,
+    'SELECT revision FROM booking_availability_revisions WHERE salon_id=?',
+    [salonId]
+  );
+
+  return Number(row?.revision ?? 0);
+}
+
 export async function createShiftAssignment(db, salonId, data, actor = {}) {
+  const revision = await shiftAssignmentRevision(db, salonId);
   const now = nowIso();
   const id = requiredId(data.id || generatedId('shift_assignment'));
   const employeeId = requiredId(data.employeeId || data.employee_id, 'employeeId');
@@ -289,39 +620,6 @@ export async function createShiftAssignment(db, salonId, data, actor = {}) {
   const effectiveToRaw = optionalText(data.effectiveTo || data.effective_to);
   const effectiveTo = effectiveToRaw ? dateKey(effectiveToRaw, 'effectiveTo') : null;
   if (effectiveTo && effectiveTo < effectiveFrom) throw Object.assign(new Error('effective_range_invalid'), { code: 'core_hr:invalid_date_range' });
-  const lockedPeriods = await assertUnlockedOrAdjustmentAllowed(db, salonId, effectiveFrom, effectiveTo || effectiveFrom, data);
-  const shouldReplaceOverlaps = activeFlag(data.replaceOverlaps ?? data.closeExisting ?? data.closeOpenAssignments, 1) === 1;
-  if (shouldReplaceOverlaps) {
-    const overlappingRows = await dbAll(db,
-      `SELECT * FROM hr_shift_assignments WHERE salon_id=? AND employee_id=? AND status!='cancelled'
-        AND effective_from <= COALESCE(?, '9999-12-31') AND COALESCE(effective_to, '9999-12-31') >= ?
-        ORDER BY effective_from`,
-      [salonId, employeeId, effectiveTo, effectiveFrom]);
-    for (const existing of overlappingRows) {
-      if (existing.effective_from < effectiveFrom) {
-        const closedTo = addDays(effectiveFrom, -1);
-        await dbBatch(db, [{
-          sql: `UPDATE hr_shift_assignments SET effective_to=?, updated_at=? WHERE salon_id=? AND id=?`,
-          params: [closedTo, now, salonId, existing.id],
-        }]);
-        const after = await dbFirst(db, 'SELECT * FROM hr_shift_assignments WHERE salon_id=? AND id=?', [salonId, existing.id]);
-        await audit(db, salonId, actor, 'close', 'shift_assignment', existing.id, existing, after, data.reason || 'replace_overlap');
-      } else {
-        await dbBatch(db, [{
-          sql: `UPDATE hr_shift_assignments SET status='cancelled', updated_at=? WHERE salon_id=? AND id=?`,
-          params: [now, salonId, existing.id],
-        }]);
-        const after = await dbFirst(db, 'SELECT * FROM hr_shift_assignments WHERE salon_id=? AND id=?', [salonId, existing.id]);
-        await audit(db, salonId, actor, 'cancel', 'shift_assignment', existing.id, existing, after, data.reason || 'replace_overlap');
-      }
-    }
-  }
-
-  const overlap = await dbFirst(db,
-    `SELECT id FROM hr_shift_assignments WHERE salon_id=? AND employee_id=? AND status!='cancelled'
-      AND effective_from <= COALESCE(?, '9999-12-31') AND COALESCE(effective_to, '9999-12-31') >= ? LIMIT 1`,
-    [salonId, employeeId, effectiveTo, effectiveFrom]);
-  if (overlap) throw Object.assign(new Error('shift_assignment_overlap'), { code: 'core_hr:shift_assignment_overlap' });
   const templateId = optionalText(data.shiftTemplateId || data.shift_template_id) || null;
   const template = templateId ? await dbFirst(db, 'SELECT * FROM hr_shift_templates WHERE salon_id=? AND id=?', [salonId, templateId]) : null;
   if (templateId && !template) rowNotFound('shift_template');
@@ -330,22 +628,71 @@ export async function createShiftAssignment(db, salonId, data, actor = {}) {
     cleanText(data.assignmentType || data.assignment_type || 'permanent'),
     cleanText(data.status || 'published'), optionalText(data.reason) || null, jsonObject(snapshot),
     optionalText(actor.uid) || null, now, now];
-  await dbBatch(db, [{
+
+  const saved = Object.fromEntries([
+    'id','salon_id','employee_id','shift_template_id',
+    'effective_from','effective_to','assignment_type',
+    'status','reason','snapshot_json','created_by_uid',
+    'created_at','updated_at',
+  ].map((key, index) => [key, row[index]]));
+
+  const plan = await planShiftAssignmentReplacement(
+    db, salonId, employeeId, id,
+    effectiveFrom, effectiveTo, data, actor, now
+  );
+
+  const mutation = {
     sql: `INSERT INTO hr_shift_assignments
-      (id,salon_id,employee_id,shift_template_id,effective_from,effective_to,assignment_type,status,reason,snapshot_json,created_by_uid,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, params: row,
-  }]);
-  const saved = await dbFirst(db, 'SELECT * FROM hr_shift_assignments WHERE salon_id=? AND id=?', [salonId, id]);
-  await recordShiftPayrollAdjustment(db, salonId, {
-    lockedPeriods, employeeId, changeType: 'shift_assignment_after_payroll_lock', sourceEntityType: 'shift_assignment',
-    sourceEntityId: id, dateFrom: effectiveFrom, dateTo: effectiveTo || effectiveFrom, before: null, after: saved, reason: data.reason,
-  }, actor);
-  await audit(db, salonId, actor, 'create', 'shift_assignment', id, null, saved, data.reason);
+      (id,salon_id,employee_id,shift_template_id,
+       effective_from,effective_to,assignment_type,
+       status,reason,snapshot_json,created_by_uid,
+       created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    params: row,
+  };
+
+  const { rangeFrom, rangeTo } = shiftAssignmentPayrollRange(
+    effectiveFrom, effectiveTo, null,
+    plan.overlappingRows
+  );
+
+  const lockedPeriods = await assertUnlockedOrAdjustmentAllowed(
+    db, salonId, rangeFrom, rangeTo, data
+  );
+
+  const payrollGuard = shiftAssignmentPayrollGuard(
+    salonId, rangeFrom, rangeTo, lockedPeriods
+  );
+
+  const adjustment = shiftAssignmentAdjustmentStatement(
+    salonId,
+    {
+      lockedPeriods,
+      employeeId,
+      changeType: 'shift_assignment_after_payroll_lock',
+      dateFrom: rangeFrom,
+      dateTo: rangeTo,
+      before: null,
+      after: saved,
+      reason: data.reason,
+    },
+    actor
+  );
+
+  await commitShiftAssignmentPlan(
+    db, salonId, revision, plan, mutation,
+    shiftAssignmentAuditStatement(
+      salonId, actor, 'create', null, saved, data.reason
+    ),
+    adjustment,
+    payrollGuard
+  );
+
   return saved;
 }
 
-
 export async function updateShiftAssignment(db, salonId, idValue, data, actor = {}) {
+  const revision = await shiftAssignmentRevision(db, salonId);
   const id = requiredId(idValue, 'id');
   const before = await dbFirst(db, 'SELECT * FROM hr_shift_assignments WHERE salon_id=? AND id=?', [salonId, id]);
   if (!before) rowNotFound('shift_assignment');
@@ -358,12 +705,6 @@ export async function updateShiftAssignment(db, salonId, idValue, data, actor = 
     : (effectiveToRaw === null || effectiveToRaw === '' ? null : dateKey(effectiveToRaw, 'effectiveTo'));
   if (effectiveTo && effectiveTo < effectiveFrom) throw Object.assign(new Error('shift_assignment_range_invalid'), { code: 'core_hr:invalid_date_range' });
 
-  const rangeFrom = before.effective_from < effectiveFrom ? before.effective_from : effectiveFrom;
-  const previousEnd = before.effective_to || effectiveTo || effectiveFrom;
-  const nextEnd = effectiveTo || before.effective_to || effectiveFrom;
-  const rangeTo = previousEnd > nextEnd ? previousEnd : nextEnd;
-  const lockedPeriods = await assertUnlockedOrAdjustmentAllowed(db, salonId, rangeFrom, rangeTo, data);
-
   const status = optionalText(data.status) || before.status;
   const assignmentType = optionalText(data.assignmentType || data.assignment_type) || before.assignment_type;
   const templateIdRaw = data.shiftTemplateId ?? data.shift_template_id;
@@ -375,53 +716,80 @@ export async function updateShiftAssignment(db, salonId, idValue, data, actor = 
   }
   const snapshotJson = data.snapshot === undefined ? before.snapshot_json : jsonObject(data.snapshot || template || {});
 
-  const shouldReplaceOverlaps = activeFlag(data.replaceOverlaps ?? data.closeExisting ?? data.closeOpenAssignments, 1) === 1;
-  if (shouldReplaceOverlaps) {
-    const overlappingRows = await dbAll(db,
-      `SELECT * FROM hr_shift_assignments WHERE salon_id=? AND employee_id=? AND id!=? AND status!='cancelled'
-        AND effective_from <= COALESCE(?, '9999-12-31') AND COALESCE(effective_to, '9999-12-31') >= ?
-        ORDER BY effective_from`,
-      [salonId, before.employee_id, id, effectiveTo, effectiveFrom]);
-    for (const existing of overlappingRows) {
-      if (existing.effective_from < effectiveFrom) {
-        const closedTo = addDays(effectiveFrom, -1);
-        await dbBatch(db, [{
-          sql: `UPDATE hr_shift_assignments SET effective_to=?, updated_at=? WHERE salon_id=? AND id=?`,
-          params: [closedTo, now, salonId, existing.id],
-        }]);
-        const after = await dbFirst(db, 'SELECT * FROM hr_shift_assignments WHERE salon_id=? AND id=?', [salonId, existing.id]);
-        await audit(db, salonId, actor, 'close', 'shift_assignment', existing.id, existing, after, data.reason || 'replace_overlap');
-      } else {
-        await dbBatch(db, [{
-          sql: `UPDATE hr_shift_assignments SET status='cancelled', updated_at=? WHERE salon_id=? AND id=?`,
-          params: [now, salonId, existing.id],
-        }]);
-        const after = await dbFirst(db, 'SELECT * FROM hr_shift_assignments WHERE salon_id=? AND id=?', [salonId, existing.id]);
-        await audit(db, salonId, actor, 'cancel', 'shift_assignment', existing.id, existing, after, data.reason || 'replace_overlap');
-      }
-    }
-  }
 
-  const overlap = await dbFirst(db,
-    `SELECT id FROM hr_shift_assignments WHERE salon_id=? AND employee_id=? AND id!=? AND status!='cancelled'
-      AND effective_from <= COALESCE(?, '9999-12-31') AND COALESCE(effective_to, '9999-12-31') >= ? LIMIT 1`,
-    [salonId, before.employee_id, id, effectiveTo, effectiveFrom]);
-  if (overlap) throw Object.assign(new Error('shift_assignment_overlap'), { code: 'core_hr:shift_assignment_overlap' });
+  const saved = {
+    ...before,
+    shift_template_id: shiftTemplateId,
+    effective_from: effectiveFrom,
+    effective_to: effectiveTo,
+    assignment_type: assignmentType,
+    status,
+    reason: optionalText(data.reason) || before.reason,
+    snapshot_json: snapshotJson,
+    updated_at: now,
+  };
 
-  await dbBatch(db, [{
+  const plan = await planShiftAssignmentReplacement(
+    db, salonId, before.employee_id, id,
+    effectiveFrom, effectiveTo, data, actor, now
+  );
+
+  const cas = assignmentSnapshotCondition(db, before);
+
+  const mutation = {
     sql: `UPDATE hr_shift_assignments
-      SET shift_template_id=?, effective_from=?, effective_to=?, assignment_type=?, status=?, reason=COALESCE(?, reason), snapshot_json=?, updated_at=?
-      WHERE salon_id=? AND id=?`,
-    params: [shiftTemplateId, effectiveFrom, effectiveTo, assignmentType, status, optionalText(data.reason) || null, snapshotJson, now, salonId, id],
-  }]);
-  const saved = await dbFirst(db, 'SELECT * FROM hr_shift_assignments WHERE salon_id=? AND id=?', [salonId, id]);
-  await recordShiftPayrollAdjustment(db, salonId, {
-    lockedPeriods, employeeId: before.employee_id, changeType: 'shift_assignment_update_after_payroll_lock', sourceEntityType: 'shift_assignment',
-    sourceEntityId: id, dateFrom: rangeFrom, dateTo: rangeTo, before, after: saved, reason: data.reason,
-  }, actor);
-  await audit(db, salonId, actor, 'update', 'shift_assignment', id, before, saved, data.reason);
+      SET shift_template_id=?, effective_from=?, effective_to=?,
+          assignment_type=?, status=?, reason=COALESCE(?, reason),
+          snapshot_json=?, updated_at=?
+      WHERE salon_id=? AND id=?` + cas.sql,
+    params: [
+      shiftTemplateId, effectiveFrom, effectiveTo,
+      assignmentType, status,
+      optionalText(data.reason) || null,
+      snapshotJson, now, salonId, id, ...cas.params,
+    ],
+  };
+
+  const { rangeFrom, rangeTo } = shiftAssignmentPayrollRange(
+    effectiveFrom, effectiveTo, before,
+    plan.overlappingRows
+  );
+
+  const lockedPeriods = await assertUnlockedOrAdjustmentAllowed(
+    db, salonId, rangeFrom, rangeTo, data
+  );
+
+  const payrollGuard = shiftAssignmentPayrollGuard(
+    salonId, rangeFrom, rangeTo, lockedPeriods
+  );
+
+  const adjustment = shiftAssignmentAdjustmentStatement(
+    salonId,
+    {
+      lockedPeriods,
+      employeeId: before.employee_id,
+      changeType: 'shift_assignment_update_after_payroll_lock',
+      dateFrom: rangeFrom,
+      dateTo: rangeTo,
+      before,
+      after: saved,
+      reason: data.reason,
+    },
+    actor
+  );
+
+  await commitShiftAssignmentPlan(
+    db, salonId, revision, plan, mutation,
+    shiftAssignmentAuditStatement(
+      salonId, actor, 'update', before, saved, data.reason
+    ),
+    adjustment,
+    payrollGuard
+  );
+
   return saved;
 }
+
 
 export async function cancelShiftAssignment(db, salonId, idValue, data = {}, actor = {}) {
   const payload = {
@@ -1674,7 +2042,7 @@ async function resolveEmployeeBaseShift(
     t.end_time AS template_end_time, t.crosses_midnight, t.break_minutes, t.late_grace_minutes,
     0 AS early_leave_grace_minutes, t.attendance_lock_enabled, t.attendance_lock_after_minutes,
     t.overtime_after_minutes
-    FROM hr_schedule_exceptions e LEFT JOIN hr_shift_templates t ON t.id=e.shift_template_id
+    FROM hr_schedule_exceptions e LEFT JOIN hr_shift_templates t ON t.id=e.shift_template_id AND t.salon_id=e.salon_id
     WHERE e.salon_id=? AND e.employee_id=? AND e.status IN ('approved','active') AND (e.exception_type='off' OR e.enabled=1) AND e.date_from<=? AND e.date_to>=?
     AND NOT EXISTS (
       SELECT 1
@@ -1709,7 +2077,7 @@ async function resolveEmployeeBaseShift(
     t.attendance_lock_after_minutes,
     t.overtime_after_minutes
     FROM hr_shift_assignments a
-    LEFT JOIN hr_shift_templates t ON t.id=a.shift_template_id
+    LEFT JOIN hr_shift_templates t ON t.id=a.shift_template_id AND t.salon_id=a.salon_id
     WHERE a.salon_id=? AND a.employee_id=? AND a.status='published' AND a.effective_from<=?
       AND (a.effective_to IS NULL OR a.effective_to>=?) ORDER BY a.effective_from DESC LIMIT 1`,
     [salonId, employeeId, date, date]);
@@ -2289,7 +2657,7 @@ export async function resolveEmployeeShiftsBatch(
           t.overtime_after_minutes
           FROM hr_schedule_exceptions e
           LEFT JOIN hr_shift_templates t
-            ON t.id=e.shift_template_id
+            ON t.id=e.shift_template_id AND t.salon_id=e.salon_id
           WHERE e.salon_id=?
             AND e.employee_id IN (${marks})
             AND e.status IN ('approved','active')
@@ -2369,7 +2737,7 @@ export async function resolveEmployeeShiftsBatch(
           t.overtime_after_minutes
           FROM hr_shift_assignments a
           LEFT JOIN hr_shift_templates t
-            ON t.id=a.shift_template_id
+            ON t.id=a.shift_template_id AND t.salon_id=a.salon_id
           WHERE a.salon_id=?
             AND a.employee_id IN (${marks})
             AND a.status='published'

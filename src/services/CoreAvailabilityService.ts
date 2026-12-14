@@ -51,10 +51,10 @@ export const CoreAvailabilityService = {
     cache.set(key, { expiresAt: now + CACHE_TTL_MS, pending });
     try {
       const value = await pending;
-      cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value });
+      if (cache.get(key)?.pending === pending) { cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value }); }
       return value;
     } catch (error) {
-      cache.delete(key);
+      if (cache.get(key)?.pending === pending) { cache.delete(key); }
       throw error;
     }
   },

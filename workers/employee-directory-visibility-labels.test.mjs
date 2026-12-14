@@ -26,7 +26,9 @@ test("employment state is separate from visibility and login", () => {
   assert.equal(employeeWorkState(staff({ accountStatus: "disabled" }), today), "working");
   assert.equal(employeeDirectoryVisibility(staff({ includeInEmployeeManagement: false })), "hidden");
   assert.equal(employeeLoginState(staff({ accountStatus: "disabled" })), "disabled");
-  assert.equal(employeeLoginState(staff({ accountStatus: "" })), "unlinked");
+  assert.equal(employeeLoginState(staff({ accountStatus: "" })), "unknown");
+  assert.equal(employeeLoginState({ accountStatus: "unlinked" }), "unlinked");
+  assert.equal(employeeLoginState({}), "unknown");
 });
 
 test("ended employment requires explicit status or inactive completed end date", () => {

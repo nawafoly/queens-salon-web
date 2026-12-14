@@ -2,6 +2,40 @@ import { coreApiRequest } from "./coreApiClient";
 import { mapCoreBooking } from "./coreBookingMappers";
 import type { CoreBooking, CoreCreateBookingInput } from "../types/coreApi";
 
+export type CoreBookingAvailabilityConflict = {
+  bookingId: string;
+  publicId: string | null;
+  bookingItemId: string;
+  serviceId: string;
+  serviceName: string;
+  staffId: string | null;
+  bookingDate: string;
+  startTime: string | null;
+  endTime: string | null;
+  bufferMin: number;
+  bookingStatus: string;
+  reason: string;
+  source: string;
+  requiresReview: boolean;
+};
+
+export type CoreBookingConflictQuery = {
+  date: string;
+  limit?: number;
+  cursor?: string;
+  availabilityRevision?: number;
+};
+
+export type CoreBookingConflictReport = {
+  date: string;
+  availabilityRevision: number;
+  scannedCount: number;
+  conflictCount: number;
+  conflicts: CoreBookingAvailabilityConflict[];
+  hasMore: boolean;
+  nextCursor: string | null;
+};
+
 export type CoreBookingSearch = {
   date?: string;
   search?: string;
@@ -43,6 +77,28 @@ function requireStableBookingIdentity(input: CoreCreateBookingInput): string {
 }
 
 export const CoreBookingService = {
+  async listAvailabilityConflicts(
+    input: CoreBookingConflictQuery
+  ): Promise<CoreBookingConflictReport> {
+    const query: Record<string, string> = {
+      date: input.date,
+      limit: String(input.limit ?? 20),
+    };
+
+    if (input.cursor) {
+      query.cursor = input.cursor;
+    }
+
+    if (input.availabilityRevision !== undefined) {
+      query.availabilityRevision =
+        String(input.availabilityRevision);
+    }
+
+    return coreApiRequest<CoreBookingConflictReport>(
+      "/api/core/booking-conflicts",
+      { query }
+    );
+  },
   async list(query: CoreBookingSearch = {}): Promise<CoreBooking[]> {
     const rows = await coreApiRequest<Record<string, unknown>[]>(
       "/api/core/bookings",

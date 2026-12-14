@@ -110,6 +110,42 @@ function eventRecordedAt(dateKey, timeValue) {
 }
 
 async function resolveEmployeeIdentity(db, salonId, data, actor, source) {
+  if (source === 'admin_direct') {
+    const employeeId = cleanText(data.employeeId || data.employee_id);
+
+    if (!employeeId) {
+      throw new AppError(400, 'core_permission:employee_required');
+    }
+
+    const profile = await dbFirst(
+      db,
+      `SELECT id, firebase_uid, name
+         FROM employee_profiles
+        WHERE salon_id = ? AND id = ?
+        LIMIT 1`,
+      [salonId, requiredId(employeeId, 'employeeId')]
+    );
+
+    if (!profile) {
+      throw new AppError(404, 'core_permission:employee_not_found');
+    }
+
+    const linkedUid = optionalText(profile.firebase_uid) || null;
+    const suppliedUid = optionalText(
+      data.employeeUid || data.employee_uid
+    ) || null;
+
+    if (suppliedUid && suppliedUid !== linkedUid) {
+      throw new AppError(409, 'core_permission:employee_identity_conflict');
+    }
+
+    return {
+      employee_id: requiredId(profile.id, 'employeeId'),
+      employee_uid: linkedUid,
+      employee_name: optionalText(profile.name) || null,
+    };
+  }
+
   const actorUid = optionalText(actor.uid) || null;
   const requestedEmployeeId = cleanText(data.employeeId || data.employee_id || actor.employeeId);
   const requestedEmployeeUid = optionalText(data.employeeUid || data.employee_uid || actorUid) || null;
@@ -473,10 +509,21 @@ export async function createPermissionRequest(
   const now = nowIso();
   const autoApproved = source === 'admin_direct';
   if (autoApproved) assertSameDayPermissionRange(requestedExitTime, expectedReturnTime);
-  const approvedMinutes = autoApproved
+  const permissionEndMs = autoApproved
+    ? Date.parse(eventRecordedAt(dateKey, expectedReturnTime))
+    : null;
+
+  if (autoApproved && !Number.isFinite(permissionEndMs)) {
+    throw new AppError(400, 'core_permission:invalid_interval');
+  }
+
+  const autoFinalized =
+    autoApproved && permissionEndMs <= Date.parse(now);
+
+  const approvedMinutes = autoFinalized
     ? durationMinutes(requestedExitTime, expectedReturnTime)
     : 0;
-  const status = autoApproved ? 'returned' : 'pending';
+  const status = autoFinalized ? 'returned' : autoApproved ? 'approved' : 'pending';
   const row = {
     id: requiredId(data.id || generatedId('permission')),
     salon_id: salonId,
@@ -486,24 +533,24 @@ export async function createPermissionRequest(
     date_key: dateKey,
     requested_exit_time: requestedExitTime,
     expected_return_time: expectedReturnTime,
-    actual_exit_time: autoApproved ? requestedExitTime : null,
-    actual_return_time: autoApproved ? expectedReturnTime : null,
+    actual_exit_time: autoFinalized ? requestedExitTime : null,
+    actual_return_time: autoFinalized ? expectedReturnTime : null,
     reason,
     note: optionalText(data.note) || null,
     source,
     status,
     financial_effect: financialEffect,
     duration_minutes: approvedMinutes,
-    unpaid_minutes: autoApproved && financialEffect === 'unpaid' ? approvedMinutes : 0,
+    unpaid_minutes: autoFinalized && financialEffect === 'unpaid' ? approvedMinutes : 0,
     created_by_uid: optionalText(actor.uid) || null,
     created_by_name: optionalText(actor.name) || null,
     reviewer_uid: source === 'admin_direct' ? optionalText(actor.uid) || null : null,
     reviewer_name: source === 'admin_direct' ? optionalText(actor.name) || null : null,
-    returned_by_uid: autoApproved ? optionalText(actor.uid) || null : null,
-    returned_by_name: autoApproved ? optionalText(actor.name) || null : null,
+    returned_by_uid: autoFinalized ? optionalText(actor.uid) || null : null,
+    returned_by_name: autoFinalized ? optionalText(actor.name) || null : null,
     reviewed_at: autoApproved ? now : null,
-    exited_at: autoApproved ? now : null,
-    returned_at: autoApproved ? now : null,
+    exited_at: autoFinalized ? now : null,
+    returned_at: autoFinalized ? now : null,
     created_at: now,
     updated_at: now,
   };
@@ -531,8 +578,10 @@ export async function createPermissionRequest(
   if (source === 'employee_request') {
     await notifyManagement(db, salonId, row);
   } else {
-    await insertAttendanceEvent(db, salonId, row, 'permission_out', requestedExitTime, actor);
-    await insertAttendanceEvent(db, salonId, row, 'permission_return', expectedReturnTime, actor);
+    if (autoFinalized) {
+      await insertAttendanceEvent(db, salonId, row, 'permission_out', requestedExitTime, actor);
+      await insertAttendanceEvent(db, salonId, row, 'permission_return', expectedReturnTime, actor);
+    }
     await syncPermissionBookingBlock(db, salonId, row, actor);
     const payrollReconciliation = await reconcilePermissionPayroll(
       db,

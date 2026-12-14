@@ -3,7 +3,6 @@
 // Never infer religion, pregnancy, gender or family status from profile data.
 
 import {
-  changes,
   cleanText,
   dbFirst,
   dbRun,
@@ -315,7 +314,7 @@ async function approveMaternity(db, salonId, leave, decision, actor) {
               decided_by_uid = ?, decided_by_email = ?, decided_by_name = ?,
               updated_at = ?
         WHERE salon_id = ? AND id = ? AND employee_id = ?
-          AND status = 'pending' AND leave_type = 'maternity'`
+          AND status = 'pending' AND leave_type = 'maternity' RETURNING id`
     )
     .bind(
       effectiveStart,
@@ -341,9 +340,12 @@ async function approveMaternity(db, salonId, leave, decision, actor) {
       leave.id,
       leave.employee_id
     )
-    .run();
+    .all();
 
-  if (changes(result) !== 1) {
+  if (
+    result?.results?.length !== 1 ||
+    result.results[0]?.id !== leave.id
+  ) {
     const latest = await leaveById(db, salonId, leave.id);
     if (cleanText(latest?.status) === 'approved') {
       return { ...latest, idempotent: true };
@@ -587,7 +589,7 @@ async function approveChildMedicalCare(db, salonId, leave, decision, actor) {
               hr_note = ?, decided_at = ?, decided_by_uid = ?,
               decided_by_email = ?, decided_by_name = ?, updated_at = ?
         WHERE salon_id = ? AND id = ? AND employee_id = ?
-          AND status = 'pending' AND leave_type = 'child_medical_care'`
+          AND status = 'pending' AND leave_type = 'child_medical_care' RETURNING id`
     )
     .bind(
       SA_LABOR_POLICY_VERSION,
@@ -608,8 +610,11 @@ async function approveChildMedicalCare(db, salonId, leave, decision, actor) {
       leave.id,
       leave.employee_id
     )
-    .run();
-  if (changes(result) !== 1) {
+    .all();
+  if (
+    result?.results?.length !== 1 ||
+    result.results[0]?.id !== leave.id
+  ) {
     throw new AppError(409, 'core_family_leave:child_medical_approval_conflict');
   }
 
@@ -767,7 +772,7 @@ async function approveWidowRecord(
               hr_note = ?, decided_at = ?, decided_by_uid = ?,
               decided_by_email = ?, decided_by_name = ?, updated_at = ?
         WHERE salon_id = ? AND id = ? AND employee_id = ?
-          AND status = 'pending' AND leave_type = ?`
+          AND status = 'pending' AND leave_type = ? RETURNING id`
     )
     .bind(
       validation.endDate,
@@ -791,8 +796,11 @@ async function approveWidowRecord(
       leave.employee_id,
       leave.leave_type
     )
-    .run();
-  if (changes(result) !== 1) {
+    .all();
+  if (
+    result?.results?.length !== 1 ||
+    result.results[0]?.id !== leave.id
+  ) {
     throw new AppError(409, 'core_family_leave:widow_approval_conflict');
   }
   return { ...(await leaveById(db, salonId, leave.id)), idempotent: false };
@@ -851,7 +859,7 @@ export async function cancelSensitiveFamilyLeave(
           SET status = 'rejected', hr_note = ?, decided_at = ?,
               decided_by_uid = ?, decided_by_email = ?, decided_by_name = ?,
               updated_at = ?
-        WHERE salon_id = ? AND id = ? AND status = 'approved'`
+        WHERE salon_id = ? AND id = ? AND status = 'approved' RETURNING id`
     )
     .bind(
       note,
@@ -863,8 +871,11 @@ export async function cancelSensitiveFamilyLeave(
       salonId,
       leave.id
     )
-    .run();
-  if (changes(result) !== 1) {
+    .all();
+  if (
+    result?.results?.length !== 1 ||
+    result.results[0]?.id !== leave.id
+  ) {
     throw new AppError(409, 'core_family_leave:cancellation_conflict');
   }
 

@@ -1,3 +1,4 @@
+import { CoreAvailabilityService } from "./CoreAvailabilityService";
 // CORE D1 ONLY — do not add Firestore fallback.
 import { coreApiRequest } from "./coreApiClient";
 import { auth, getAuthSessionGeneration } from "./firebase";
@@ -135,6 +136,7 @@ function normalizeResolvedShiftEmployeeIds(values: readonly unknown[]) {
 function invalidateResolvedShiftRangeCache(_employeeId?: string) {
   // Conservatively invalidate all active range reads.
   resolvedShiftRangeCacheEpoch += 1;
+  CoreAvailabilityService.invalidate();
 }
 
 function assertResolvedShiftRequestSession(
@@ -222,15 +224,37 @@ function camelRecord(
   return camel<Record<string, unknown>>(value as Record<string, unknown>);
 }
 
+function normalizeEmployeeAccountState(value: unknown): string {
+  const status = String(value ?? "").trim().toLowerCase();
+
+  return [
+    "active",
+    "disabled",
+    "pending",
+    "deleted",
+    "unlinked",
+  ].includes(status) ? status : "unknown";
+}
+
 export const CoreHrService = {
   async listEmployees(query: { search?: string; status?: string } = {}) {
     const rows = await coreApiRequest<Record<string, unknown>[]>("/api/core/hr/employees", { query });
-    return rows.map(normalizeCoreEmployee);
+    return rows.map(row => ({
+      ...normalizeCoreEmployee(row),
+      accountStatus: normalizeEmployeeAccountState(
+        row.account_status
+      ),
+    }));
   },
   async getEmployee(id: string) {
     const employeeId = normalizeEmployeeIdentityId(id);
     const row = await coreApiRequest<Record<string, unknown>>(`/api/core/hr/employees/${encodeURIComponent(employeeId)}`);
-    return normalizeCoreEmployee(row);
+    return {
+      ...normalizeCoreEmployee(row),
+      accountStatus: normalizeEmployeeAccountState(
+        row.account_status
+      ),
+    };
   },
   async getMyEmployeeProfile() {
     const row = await coreApiRequest<Record<string, unknown>>(
@@ -869,11 +893,15 @@ export const CoreHrService = {
   },
 
   async createLeave(input: Record<string, unknown>) {
-    return camel<CoreLeave>(await coreApiRequest<Record<string, unknown>>("/api/core/hr/leaves", { method: "POST", body: input }));
+    const result = camel<CoreLeave>(await coreApiRequest<Record<string, unknown>>("/api/core/hr/leaves", { method: "POST", body: input }));
+    invalidateResolvedShiftRangeCache();
+    return result;
   },
   async decideLeave(id: string, status: "approved" | "rejected", hrNote?: string) {
     const action = status === "approved" ? "approve" : "reject";
-    return camel<CoreLeave>(await coreApiRequest<Record<string, unknown>>(`/api/core/hr/leaves/${encodeURIComponent(id)}/${action}`, { method: "POST", body: { hrNote } }));
+    const result = camel<CoreLeave>(await coreApiRequest<Record<string, unknown>>(`/api/core/hr/leaves/${encodeURIComponent(id)}/${action}`, { method: "POST", body: { hrNote } }));
+    invalidateResolvedShiftRangeCache();
+    return result;
   },
 
   async getLeaveRestOverview(employeeId: string): Promise<CoreLeaveRestOverview> {
@@ -1085,6 +1113,7 @@ export const CoreHrService = {
         body: input,
       }
     );
+    invalidateResolvedShiftRangeCache();
     return {
       recall: camel<CoreAnnualLeaveRecall>(
         (payload.recall || {}) as Record<string, unknown>
@@ -1106,6 +1135,7 @@ export const CoreHrService = {
         body: { reason },
       }
     );
+    invalidateResolvedShiftRangeCache();
     return {
       recall: camel<CoreAnnualLeaveRecall>(
         (payload.recall || {}) as Record<string, unknown>
@@ -1365,10 +1395,14 @@ export const CoreHrService = {
     return rows.map((row) => camel<CoreAbsence>(row));
   },
   async createAbsence(input: Record<string, unknown>) {
-    return camel<CoreAbsence>(await coreApiRequest<Record<string, unknown>>("/api/core/hr/absences", { method: "POST", body: input }));
+    const result = camel<CoreAbsence>(await coreApiRequest<Record<string, unknown>>("/api/core/hr/absences", { method: "POST", body: input }));
+    invalidateResolvedShiftRangeCache();
+    return result;
   },
   async deleteAbsence(id: string) {
-    return coreApiRequest<{ id: string; deleted: boolean }>(`/api/core/hr/absences/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const result = await coreApiRequest<{ id: string; deleted: boolean }>(`/api/core/hr/absences/${encodeURIComponent(id)}`, { method: "DELETE" });
+    invalidateResolvedShiftRangeCache();
+    return result;
   },
   async listPayrollPeriods() {
     const rows = await coreApiRequest<Record<string, unknown>[]>("/api/core/hr/payroll-periods");

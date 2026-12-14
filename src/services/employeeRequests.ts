@@ -1,4 +1,5 @@
 import { CoreApiError, coreApiRequest } from "./coreApiClient";
+import { CoreAvailabilityService } from "./CoreAvailabilityService";
 import { buildEmployeeRequestSubmission } from "./employeeRequestOperation";
 import {
   coreErrorMessageOrFallback,
@@ -329,7 +330,7 @@ export async function employeeRequestAction(
     | "reopen",
   body: Record<string, unknown> = {}
 ) {
-  return coreApiRequest<EmployeeRequest>(
+  const updated = await coreApiRequest<EmployeeRequest>(
     `/api/core/hr/employee-requests/${encodeURIComponent(id)}/${action}`,
     {
       method: "POST",
@@ -339,6 +340,55 @@ export async function employeeRequestAction(
       },
     }
   );
+
+  if (
+    updated.request_type === "overtime" &&
+    ["execute", "complete", "cancel"].includes(action)
+  ) {
+    CoreAvailabilityService.invalidate();
+  }
+
+  return updated;
+}
+
+export type OvertimeBookingRevocation = {
+  salon_id: string;
+  overtime_record_id: string;
+  request_id: string;
+  employee_id: string;
+  date_key: string;
+  reason: string;
+  revoked_by_uid: string;
+  revoked_at: string;
+};
+
+export async function getOvertimeBookingRevocation(id: string) {
+  return coreApiRequest<{
+    requestId: string;
+    revocation: OvertimeBookingRevocation | null;
+  }>(
+    `/api/core/hr/employee-requests/${encodeURIComponent(id)}/overtime-booking-revocation`
+  );
+}
+
+export async function revokeOvertimeBooking(
+  id: string,
+  reason: string
+) {
+  const result = await coreApiRequest<{
+    revocation: OvertimeBookingRevocation;
+    idempotent: boolean;
+  }>(
+    `/api/core/hr/employee-requests/${encodeURIComponent(id)}/overtime-booking-revocation`,
+    {
+      method: "POST",
+      body: { reason },
+    }
+  );
+
+  CoreAvailabilityService.invalidate();
+
+  return result;
 }
 
 export async function addEmployeeRequestComment(

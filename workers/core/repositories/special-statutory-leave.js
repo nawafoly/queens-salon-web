@@ -4,7 +4,6 @@
 // nationality, gender or religion.
 
 import {
-  changes,
   cleanText,
   dbFirst,
   nowIso,
@@ -367,7 +366,7 @@ export async function approveSpecialStatutoryLeave(
               updated_at = ?
         WHERE salon_id = ? AND id = ?
           AND employee_id = ? AND status = 'pending'
-          AND leave_type = ?`
+          AND leave_type = ? RETURNING id`
     )
     .bind(
       SA_LABOR_POLICY_VERSION,
@@ -389,9 +388,12 @@ export async function approveSpecialStatutoryLeave(
       leave.employee_id,
       type
     )
-    .run();
+    .all();
 
-  if (changes(result) !== 1) {
+  if (
+    result?.results?.length !== 1 ||
+    result.results[0]?.id !== leave.id
+  ) {
     const latest = await dbFirst(
       db,
       'SELECT * FROM employee_leaves WHERE salon_id = ? AND id = ? LIMIT 1',
@@ -436,7 +438,7 @@ export async function cancelSpecialStatutoryLeave(
               decided_by_email = ?,
               decided_by_name = ?,
               updated_at = ?
-        WHERE salon_id = ? AND id = ? AND status = 'approved'`
+        WHERE salon_id = ? AND id = ? AND status = 'approved' RETURNING id`
     )
     .bind(
       note,
@@ -448,8 +450,11 @@ export async function cancelSpecialStatutoryLeave(
       salonId,
       leave.id
     )
-    .run();
-  if (changes(result) !== 1) {
+    .all();
+  if (
+    result?.results?.length !== 1 ||
+    result.results[0]?.id !== leave.id
+  ) {
     throw new AppError(409, 'core_special_leave:cancellation_concurrency_conflict');
   }
   return dbFirst(

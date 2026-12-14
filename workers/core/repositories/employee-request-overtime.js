@@ -3,7 +3,6 @@
 // requested hours; actual attendance + canonical payroll remain authoritative.
 
 import {
-  changes,
   cleanText,
   dbAll,
   dbBatch,
@@ -16,6 +15,7 @@ import {
   validTime,
 } from '../d1.js';
 import { AppError } from '../errors.js';
+import { resolveOvertimeAuthorizedWindow } from './overtime-authorized-window.js';
 import { SA_LABOR_POLICY_VERSION } from '../../../src/helpers/hr/saLaborPolicy.js';
 
 function parseJson(value) {
@@ -163,7 +163,7 @@ export async function executeStatutoryOvertimeRequest(
     durationMinutes(startTime, endTime)
   );
   const approvedMinutes = positiveMinutes(
-    input.approvedMinutes || input.approved_minutes,
+    input.approvedMinutes ?? input.approved_minutes,
     requestedMinutes
   );
   if (approvedMinutes > requestedMinutes) {
@@ -172,6 +172,43 @@ export async function executeStatutoryOvertimeRequest(
       'core_employee_request:overtime_approval_exceeds_request'
     );
   }
+
+  const suppliedStart =
+    input.approvedStartTime ?? input.approved_start_time ?? null;
+
+  const suppliedEnd =
+    input.approvedEndTime ?? input.approved_end_time ?? null;
+
+  const fullApproval = approvedMinutes === requestedMinutes;
+
+  if (
+    (suppliedStart === null) !== (suppliedEnd === null) ||
+    (!fullApproval && suppliedStart === null)
+  ) {
+    throw new AppError(
+      400,
+      'core_employee_request:overtime_approved_window_required'
+    );
+  }
+
+  const authorizedWindow = resolveOvertimeAuthorizedWindow({
+    start_time: startTime,
+    end_time: endTime,
+    requested_minutes: requestedMinutes,
+    approved_minutes: approvedMinutes,
+    approved_start_time: suppliedStart,
+    approved_end_time: suppliedEnd,
+  });
+
+  if (!authorizedWindow) {
+    throw new AppError(
+      400,
+      'core_employee_request:invalid_overtime_approved_window'
+    );
+  }
+
+  const approvedStartTime = authorizedWindow.startTime;
+  const approvedEndTime = authorizedWindow.endTime;
 
   const mode = compensationMode(input);
   const consentAt = cleanText(
@@ -257,7 +294,8 @@ export async function executeStatutoryOvertimeRequest(
              WHERE salon_id = ?
                AND id = ?
                AND status = 'approved'
-               AND version = ?`,
+               AND version = ?
+             RETURNING id`,
       params: [
         now,
         now,
@@ -307,7 +345,7 @@ export async function executeStatutoryOvertimeRequest(
     {
       sql: `INSERT OR IGNORE INTO employee_overtime_records (
               id, salon_id, request_id, employee_id, date_key,
-              start_time, end_time, requested_minutes, approved_minutes,
+              start_time, end_time, requested_minutes, approved_minutes, approved_start_time, approved_end_time,
               payroll_month, payroll_entry_id, payout_status,
               reason, task_summary, location, approved_by_uid, approved_at,
               created_at, updated_at, compensation_mode,
@@ -315,14 +353,15 @@ export async function executeStatutoryOvertimeRequest(
               policy_version, actual_worked_minutes,
               attendance_reconciled_at, financial_status
             )
-            SELECT ?, ?, ?, employee_id, ?, ?, ?, ?, ?, ?, NULL,
+            SELECT ?, ?, ?, employee_id, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
                    'approved', ?, ?, ?, ?, COALESCE(approved_at, ?), ?, ?,
                    ?, ?, ?, ?, 0, NULL, 'pending_attendance'
               FROM employee_requests
              WHERE salon_id = ?
                AND id = ?
                AND status = 'executing'
-               AND version = ?`,
+               AND version = ?
+            RETURNING id`,
       params: [
         recordId,
         salonId,
@@ -332,6 +371,8 @@ export async function executeStatutoryOvertimeRequest(
         endTime,
         requestedMinutes,
         approvedMinutes,
+        approvedStartTime,
+        approvedEndTime,
         payrollMonth,
         cleanText(payload.reason) || null,
         cleanText(payload.taskSummary) || null,
@@ -370,7 +411,8 @@ export async function executeStatutoryOvertimeRequest(
                   WHERE overtime.salon_id = ?
                     AND overtime.request_id = ?
                     AND overtime.id = ?
-               )`,
+               )
+             RETURNING id`,
       params: [
         recordId,
         now,
@@ -413,6 +455,8 @@ export async function executeStatutoryOvertimeRequest(
           sourceType: 'overtime',
           sourceId: recordId,
           approvedMinutes,
+          approvedStartTime,
+          approvedEndTime,
           compensationMode: mode,
           financialStatus: 'pending_attendance',
           payrollAmountCreated: false,
@@ -429,10 +473,21 @@ export async function executeStatutoryOvertimeRequest(
     },
   ]);
 
+  // D1 mutation metadata can include database trigger side effects.
+  // RETURNING proves which authoritative row was actually written.
+
+  function returnedExactly(result, expectedId) {
+    const rows = result?.results;
+
+    return Array.isArray(rows) &&
+      rows.length === 1 &&
+      rows[0]?.id === expectedId;
+  }
+
   if (
-    changes(results?.[0]) !== 1 ||
-    changes(results?.[2]) !== 1 ||
-    changes(results?.[3]) !== 1
+    !returnedExactly(results?.[0], requestId) ||
+    !returnedExactly(results?.[2], recordId) ||
+    !returnedExactly(results?.[3], requestId)
   ) {
     throw new AppError(
       409,
