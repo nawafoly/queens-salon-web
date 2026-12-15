@@ -247,7 +247,7 @@ function ConflictReviewForDate({
       {changed && (
         <p className="bk-helper-text" role="status">
           {label(
-            "?? ??? ????? ???????. ????? ??? ????????? ?????? ?? ?????? ???????.",
+            "تم حفظ تغيير الموظفة. أعيدي فحص التعارضات للتحقق من الحالة الحالية.",
             "Staff change saved. Check conflicts again to verify the current state."
           )}
         </p>
@@ -338,7 +338,7 @@ function ConflictReviewForDate({
                       bookingItemId: conflict.bookingItemId,
                     })}
                   >
-                    {label("?????? ??????", "Review service")}
+                    {label("مراجعة الخدمة", "Review service")}
                   </button>
                 </article>
               );
@@ -362,7 +362,7 @@ function ConflictReviewForDate({
           <div className="bk-attribution__actions">
             <strong>
               {label(
-                "?????? ?????? ????????",
+                "مراجعة الخدمة المتأثرة",
                 "Affected service review"
               )}
             </strong>
@@ -372,7 +372,7 @@ function ConflictReviewForDate({
               className="dsv2-btn dsv2-btn--secondary"
               onClick={() => setTarget(null)}
             >
-              {label("????? ????????", "Close review")}
+              {label("إغلاق المراجعة", "Close review")}
             </button>
           </div>
 

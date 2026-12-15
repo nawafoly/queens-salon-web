@@ -15106,23 +15106,23 @@
 /* =========================================================
    Phase 19 — Customer payment, checkout, success and tracking
    Keeps booking/payment logic intact and aligns the public
-   transaction flow with the MAEDIN navy + gold visual system.
+   transaction flow with the MALIKAT shared public palette.
 ========================================================= */
 
 .payment-status-page,
 .checkout-page,
 .success-page,
 .track-page.success-page {
-  --transaction-navy: var(--madan-navy-950, #030640);
-  --transaction-gold: var(--madan-gold, #f2b705);
-  --transaction-text: var(--madan-text, #0f172a);
-  --transaction-muted: var(--madan-muted, #64748b);
+  --transaction-navy: var(--malikat-public-ink);
+  --transaction-gold: var(--malikat-public-gold);
+  --transaction-text: var(--malikat-public-ink);
+  --transaction-muted: var(--malikat-public-muted);
   min-height: calc(100vh - 76px);
   color: var(--transaction-text);
   background:
-    radial-gradient(circle at 92% 5%, rgba(242, 183, 5, 0.16), transparent 28%),
-    radial-gradient(circle at 8% 94%, rgba(3, 6, 64, 0.1), transparent 32%),
-    linear-gradient(180deg, #f8fafc 0%, #eef2f8 100%) !important;
+    radial-gradient(circle at 92% 5%, rgba(138, 103, 31, 0.16), transparent 28%),
+    radial-gradient(circle at 8% 94%, rgba(22, 22, 22, 0.1), transparent 32%),
+    linear-gradient(180deg, var(--malikat-public-bg) 0%, var(--malikat-public-bg) 100%) !important;
 }
 
 /* ---------- Payment verification / callback ---------- */
@@ -15138,10 +15138,10 @@
   width: min(100%, 620px);
   overflow: hidden;
   padding: clamp(28px, 5vw, 48px);
-  border: 1px solid rgba(15, 23, 42, 0.1);
+  border: 1px solid rgba(22, 22, 22, 0.1);
   border-radius: 30px;
   background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 28px 76px rgba(3, 6, 64, 0.16);
+  box-shadow: 0 28px 76px rgba(22, 22, 22, 0.16);
   text-align: center;
   isolation: isolate;
 }
@@ -15152,7 +15152,7 @@
   inset: 0;
   z-index: -2;
   background:
-    radial-gradient(circle at 50% -20%, rgba(242, 183, 5, 0.18), transparent 42%),
+    radial-gradient(circle at 50% -20%, rgba(138, 103, 31, 0.18), transparent 42%),
     linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(248, 250, 252, 0.95));
 }
 
@@ -15171,11 +15171,11 @@
   gap: 9px;
   margin-bottom: 24px;
   padding: 8px 13px;
-  border: 1px solid rgba(3, 6, 64, 0.09);
+  border: 1px solid rgba(22, 22, 22, 0.09);
   border-radius: 999px;
   background: #fff;
   color: var(--transaction-navy);
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 10px 26px rgba(22, 22, 22, 0.06);
   font-size: 12px;
   font-weight: 900;
   letter-spacing: 0.04em;
@@ -15188,7 +15188,7 @@
   place-items: center;
   border-radius: 9px;
   background: var(--transaction-navy);
-  color: var(--transaction-gold);
+  color: var(--malikat-public-gold-light);
   font-size: 13px;
   font-weight: 950;
 }
@@ -15201,10 +15201,10 @@
   place-items: center;
   margin: 0 auto 22px;
   border-radius: 28px;
-  border: 1px solid rgba(3, 6, 64, 0.08);
+  border: 1px solid rgba(22, 22, 22, 0.08);
   background: #fff;
   color: var(--transaction-navy);
-  box-shadow: 0 18px 40px rgba(3, 6, 64, 0.13);
+  box-shadow: 0 18px 40px rgba(22, 22, 22, 0.13);
 }
 
 .payment-status-icon.is-loading {
@@ -15232,7 +15232,7 @@
 .payment-status-spinner {
   width: 38px;
   height: 38px;
-  border: 4px solid rgba(3, 6, 64, 0.13);
+  border: 4px solid rgba(22, 22, 22, 0.13);
   border-top-color: var(--transaction-gold);
   border-radius: 50%;
   animation: transaction-spin 0.8s linear infinite;
@@ -15268,7 +15268,7 @@
   gap: 14px;
   margin-top: 24px;
   padding: 14px 16px;
-  border: 1px solid rgba(15, 23, 42, 0.1);
+  border: 1px solid rgba(22, 22, 22, 0.1);
   border-radius: 18px;
   background: rgba(248, 250, 252, 0.92);
   text-align: start;
@@ -15322,7 +15322,7 @@
 .payment-status-btn {
   min-height: 44px;
   padding: 10px 18px;
-  border: 1px solid rgba(3, 6, 64, 0.14);
+  border: 1px solid rgba(22, 22, 22, 0.14);
   border-radius: 14px;
   background: #fff;
   color: var(--transaction-navy);
@@ -15333,8 +15333,8 @@
 
 .payment-status-btn:hover {
   transform: translateY(-2px);
-  border-color: rgba(242, 183, 5, 0.7);
-  box-shadow: 0 12px 24px rgba(3, 6, 64, 0.1);
+  border-color: rgba(138, 103, 31, 0.7);
+  box-shadow: 0 12px 24px rgba(22, 22, 22, 0.1);
 }
 
 .payment-status-btn.is-primary {
@@ -15345,8 +15345,8 @@
 
 .payment-status-btn.is-primary:hover {
   border-color: var(--transaction-gold);
-  background: #0b124f;
-  color: var(--transaction-gold);
+  background: var(--malikat-public-hover);
+  color: var(--malikat-public-gold-light);
 }
 
 /* ---------- Checkout ---------- */
@@ -15361,10 +15361,10 @@
   width: min(100%, 760px);
   margin: 0 !important;
   padding: clamp(22px, 4vw, 40px) !important;
-  border: 1px solid rgba(15, 23, 42, 0.1) !important;
+  border: 1px solid rgba(22, 22, 22, 0.1) !important;
   border-radius: 30px !important;
   background: rgba(255, 255, 255, 0.97) !important;
-  box-shadow: 0 26px 72px rgba(3, 6, 64, 0.14) !important;
+  box-shadow: 0 26px 72px rgba(22, 22, 22, 0.14) !important;
 }
 
 .app:not(.is-dashboard) .checkout-page .checkout-card h2 {
@@ -15382,7 +15382,7 @@
   margin: 0 !important;
   padding: 15px 0 !important;
   border: 0 !important;
-  border-bottom: 1px solid rgba(15, 23, 42, 0.09) !important;
+  border-bottom: 1px solid rgba(22, 22, 22, 0.09) !important;
   background: transparent !important;
   color: var(--transaction-text) !important;
 }
@@ -15399,13 +15399,13 @@
   gap: 16px;
   margin: 22px 0 18px !important;
   padding: 18px 20px !important;
-  border: 1px solid rgba(242, 183, 5, 0.34) !important;
+  border: 1px solid rgba(138, 103, 31, 0.34) !important;
   border-radius: 20px !important;
   background:
-    radial-gradient(circle at 100% 0%, rgba(242, 183, 5, 0.18), transparent 42%),
-    linear-gradient(135deg, #030640 0%, #10194f 100%) !important;
+    radial-gradient(circle at 100% 0%, rgba(138, 103, 31, 0.18), transparent 42%),
+    linear-gradient(135deg, var(--malikat-public-ink) 0%, var(--malikat-public-hover) 100%) !important;
   color: #fff !important;
-  box-shadow: 0 18px 38px rgba(3, 6, 64, 0.2);
+  box-shadow: 0 18px 38px rgba(22, 22, 22, 0.2);
   font-size: 18px !important;
   font-weight: 950 !important;
 }
@@ -15426,12 +15426,12 @@
 .app:not(.is-dashboard) .checkout-page .btn-primary.confirm-btn:hover {
   transform: translateY(-2px);
   border-color: var(--transaction-gold) !important;
-  color: var(--transaction-gold) !important;
-  box-shadow: 0 14px 28px rgba(3, 6, 64, 0.16) !important;
+  color: var(--malikat-public-gold-light) !important;
+  box-shadow: 0 14px 28px rgba(22, 22, 22, 0.16) !important;
 }
 
 .app:not(.is-dashboard) .checkout-page .btn-outline-secondary.confirm-btn {
-  border-color: rgba(3, 6, 64, 0.16) !important;
+  border-color: rgba(22, 22, 22, 0.16) !important;
   background: #fff !important;
   color: var(--transaction-navy) !important;
 }
@@ -15444,10 +15444,10 @@
 .app:not(.is-dashboard) .success-page .success-card {
   width: min(100%, 900px) !important;
   overflow: hidden;
-  border: 1px solid rgba(15, 23, 42, 0.1) !important;
+  border: 1px solid rgba(22, 22, 22, 0.1) !important;
   border-radius: 30px !important;
   background: rgba(255, 255, 255, 0.97) !important;
-  box-shadow: 0 28px 76px rgba(3, 6, 64, 0.15) !important;
+  box-shadow: 0 28px 76px rgba(22, 22, 22, 0.15) !important;
 }
 
 .app:not(.is-dashboard) .success-page .success-topline {
@@ -15466,11 +15466,11 @@
   height: 82px !important;
   place-items: center;
   margin: 0 auto 18px !important;
-  border: 1px solid rgba(242, 183, 5, 0.4) !important;
+  border: 1px solid rgba(138, 103, 31, 0.4) !important;
   border-radius: 27px !important;
-  background: linear-gradient(145deg, #fff 0%, #fff7cf 100%) !important;
+  background: linear-gradient(145deg, #fff 0%, var(--malikat-public-soft) 100%) !important;
   color: var(--transaction-navy) !important;
-  box-shadow: 0 18px 38px rgba(3, 6, 64, 0.13) !important;
+  box-shadow: 0 18px 38px rgba(22, 22, 22, 0.13) !important;
 }
 
 .app:not(.is-dashboard) .success-page .success-check {
@@ -15496,9 +15496,9 @@
 .app:not(.is-dashboard) .success-page .success-details {
   margin: 0 clamp(16px, 4vw, 38px) !important;
   padding: clamp(18px, 3vw, 28px) !important;
-  border: 1px solid rgba(15, 23, 42, 0.09) !important;
+  border: 1px solid rgba(22, 22, 22, 0.09) !important;
   border-radius: 24px !important;
-  background: #f8fafc !important;
+  background: var(--malikat-public-bg) !important;
 }
 
 .app:not(.is-dashboard) .success-page .success-booking-block {
@@ -15514,7 +15514,7 @@
   gap: 10px;
   min-height: 54px;
   padding: 11px 12px !important;
-  border: 1px solid rgba(15, 23, 42, 0.08) !important;
+  border: 1px solid rgba(22, 22, 22, 0.08) !important;
   border-radius: 16px !important;
   background: #fff !important;
 }
@@ -15543,19 +15543,19 @@
 
 .app:not(.is-dashboard) .success-page .success-booking-id-pill,
 .app:not(.is-dashboard) .success-page .total-row {
-  border: 1px solid rgba(242, 183, 5, 0.34) !important;
+  border: 1px solid rgba(138, 103, 31, 0.34) !important;
   border-radius: 18px !important;
-  background: #fffaf0 !important;
+  background: var(--malikat-public-soft) !important;
 }
 
 .app:not(.is-dashboard) .success-page .success-policy {
   margin: 20px clamp(16px, 4vw, 38px) 0 !important;
   padding: 20px !important;
-  border: 1px solid rgba(242, 183, 5, 0.3) !important;
+  border: 1px solid rgba(138, 103, 31, 0.3) !important;
   border-radius: 22px !important;
   background:
-    radial-gradient(circle at 100% 0%, rgba(242, 183, 5, 0.13), transparent 38%),
-    #fffdf6 !important;
+    radial-gradient(circle at 100% 0%, rgba(138, 103, 31, 0.13), transparent 38%),
+    var(--malikat-public-soft) !important;
   color: var(--transaction-text) !important;
 }
 
@@ -15578,7 +15578,7 @@
 }
 
 .app:not(.is-dashboard) .success-page .success-btn.success-primary:hover {
-  color: var(--transaction-gold) !important;
+  color: var(--malikat-public-gold-light) !important;
   transform: translateY(-2px);
 }
 
@@ -15595,11 +15595,11 @@
   width: 86px !important;
   height: 86px !important;
   object-fit: contain;
-  border: 1px solid rgba(15, 23, 42, 0.08);
+  border: 1px solid rgba(22, 22, 22, 0.08);
   border-radius: 24px;
   background: #fff;
   padding: 8px;
-  box-shadow: 0 16px 34px rgba(3, 6, 64, 0.12);
+  box-shadow: 0 16px 34px rgba(22, 22, 22, 0.12);
 }
 
 .app:not(.is-dashboard) .track-page .track-body {
@@ -15613,9 +15613,9 @@
 .app:not(.is-dashboard) .track-page .track-side {
   margin: 0 !important;
   padding: 20px !important;
-  border: 1px solid rgba(15, 23, 42, 0.09) !important;
+  border: 1px solid rgba(22, 22, 22, 0.09) !important;
   border-radius: 22px !important;
-  background: #f8fafc !important;
+  background: var(--malikat-public-bg) !important;
 }
 
 .app:not(.is-dashboard) .track-page .track-form {
@@ -15629,7 +15629,7 @@
   min-width: 0;
   min-height: 48px;
   flex: 1;
-  border: 1px solid rgba(15, 23, 42, 0.15) !important;
+  border: 1px solid rgba(22, 22, 22, 0.15) !important;
   border-radius: 15px !important;
   background: #fff !important;
   color: var(--transaction-navy) !important;
@@ -15640,8 +15640,8 @@
 }
 
 .app:not(.is-dashboard) .track-page .track-input:focus {
-  border-color: rgba(242, 183, 5, 0.82) !important;
-  box-shadow: 0 0 0 4px rgba(242, 183, 5, 0.16) !important;
+  border-color: rgba(138, 103, 31, 0.82) !important;
+  box-shadow: 0 0 0 4px rgba(138, 103, 31, 0.16) !important;
   outline: none;
 }
 
@@ -15660,7 +15660,7 @@
 
 .app:not(.is-dashboard) .track-page .track-result {
   padding: 18px !important;
-  border: 1px solid rgba(15, 23, 42, 0.09) !important;
+  border: 1px solid rgba(22, 22, 22, 0.09) !important;
   border-radius: 20px !important;
   background: #fff !important;
 }
@@ -15676,17 +15676,17 @@
   grid-template-columns: minmax(90px, 0.6fr) minmax(0, 1.4fr);
   gap: 10px;
   padding: 12px 13px !important;
-  border: 1px solid rgba(15, 23, 42, 0.08) !important;
+  border: 1px solid rgba(22, 22, 22, 0.08) !important;
   border-radius: 15px !important;
-  background: #f8fafc !important;
+  background: var(--malikat-public-bg) !important;
 }
 
 .app:not(.is-dashboard) .track-page .track-contact-map {
   overflow: hidden;
   min-height: 230px;
-  border: 1px solid rgba(15, 23, 42, 0.09);
+  border: 1px solid rgba(22, 22, 22, 0.09);
   border-radius: 18px;
-  background: #e2e8f0;
+  background: var(--malikat-public-line);
 }
 
 .app:not(.is-dashboard) .track-page .track-contact-map iframe {
@@ -15704,7 +15704,7 @@
   min-height: 52px;
   overflow: hidden;
   border-radius: 15px;
-  background: linear-gradient(90deg, #edf1f6 25%, #f8fafc 50%, #edf1f6 75%);
+  background: linear-gradient(90deg, var(--malikat-public-line) 25%, var(--malikat-public-bg) 50%, var(--malikat-public-line) 75%);
   background-size: 220% 100%;
   animation: transaction-skeleton 1.25s ease-in-out infinite;
 }

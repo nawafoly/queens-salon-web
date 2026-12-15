@@ -312,6 +312,13 @@ const DashboardExpenses: React.FC<{ language?: DashboardLanguage }> = ({ languag
   // ✅ quick add category
   const [newCategory, setNewCategory] = useState("");
 
+  // MALIKAT_FINANCE_SETTINGS_GUARD_V1
+  const [financeSettingsReady, setFinanceSettingsReady] = useState(false);
+  const categorySaveInFlight = useRef(false);
+  const financeSettingsMessage = language === "en"
+    ? "Finance settings are unavailable. Check settings and reload the page."
+    : "تعذر تحميل إعدادات المالية. تحقق من الإعدادات ثم أعد تحميل الصفحة.";
+
   // ✅ filters
   const [fCategory, setFCategory] = useState("الكل");
   const [fPayment, setFPayment] = useState("الكل");
@@ -339,12 +346,16 @@ const DashboardExpenses: React.FC<{ language?: DashboardLanguage }> = ({ languag
   const [detailsTarget, setDetailsTarget] = useState<Expense | null>(null);
 
   useEffect(() => {
+    setFinanceSettingsReady(false);
+    if (!authReady || !authenticated || !allowed) return;
+    let cancelled = false;
     const fallbackPays = ["كاش", "شبكة", "تحويل"] as any;
 
     let unsub: undefined | (() => void);
 
     (async () => {
       const fs = await FinanceSettingsService.get();
+      if (cancelled) return;
 
       const cats = (
         fs?.expenseCategories?.length ? fs.expenseCategories : ["أخرى"]
@@ -369,6 +380,7 @@ const DashboardExpenses: React.FC<{ language?: DashboardLanguage }> = ({ languag
 
       // ✅ LIVE updates
       unsub = FinanceSettingsService.subscribe((next) => {
+        if (cancelled) return;
         const cats2 = (
           next?.expenseCategories?.length ? next.expenseCategories : ["أخرى"]
         ) as string[];
@@ -392,13 +404,19 @@ const DashboardExpenses: React.FC<{ language?: DashboardLanguage }> = ({ languag
           return (ok ? prev : (pays2[0] as any)) as PaymentMethod;
         });
       });
-    })();
+      setFinanceSettingsReady(true);
+    })().catch((error) => {
+      if (cancelled) return;
+      setFinanceSettingsReady(false);
+      console.error("[Expenses] Finance settings unavailable", error);
+      setModalMsg(financeSettingsMessage);
+    });
 
     return () => {
+      cancelled = true;
       if (unsub) unsub();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [authReady, authenticated, allowed, financeSettingsMessage]);
 
   const loadRequestRef = useRef(0);
 
@@ -636,6 +654,7 @@ const DashboardExpenses: React.FC<{ language?: DashboardLanguage }> = ({ languag
 
   const addExpense = async () => {
     const amt = Number(amount);
+    if (!financeSettingsReady) return setModalMsg(financeSettingsMessage);
     if (!title.trim()) return setModalMsg(t("اكتب اسم المصروف"));
     if (!category.trim()) return setModalMsg(t("اختر التصنيف"));
     if (!date) return setModalMsg(t("اختر التاريخ"));
@@ -730,6 +749,7 @@ const DashboardExpenses: React.FC<{ language?: DashboardLanguage }> = ({ languag
     }
     const amt = Number(editForm.amount);
 
+    if (!financeSettingsReady) return setModalMsg(financeSettingsMessage);
     if (!editForm.title.trim()) return setModalMsg(t("اكتب اسم المصروف"));
     if (!editForm.category.trim()) return setModalMsg(t("اختر التصنيف"));
     if (!editForm.date) return setModalMsg(t("اختر التاريخ"));
@@ -872,24 +892,23 @@ const DashboardExpenses: React.FC<{ language?: DashboardLanguage }> = ({ languag
     exportExpensesReportExcel(buildExpensesReportInput());
   };
 
-  const addCategoryQuick = () => {
+  const addCategoryQuick = async () => {
+    if (!financeSettingsReady) return setModalMsg(financeSettingsMessage);
+
     const n = newCategory.trim();
-    if (!n) return;
+    if (!n || categorySaveInFlight.current) return;
 
-    FinanceSettingsService.addCategory(n);
-    setNewCategory("");
+    categorySaveInFlight.current = true;
 
-    (async () => {
-      const fresh = await FinanceSettingsService.get();
-      const cats = (
-        fresh?.expenseCategories?.length ? fresh.expenseCategories : ["أخرى"]
-      ) as string[];
-
-      setCategories(cats);
-      if (!cats.includes(category)) setCategory(cats[0] || "أخرى");
-    })();
-
-    setModalMsg(t("تمت إضافة التصنيف ✅ (راح ننقله للإعدادات لاحقًا)"));
+    try {
+      await FinanceSettingsService.addCategory(n);
+      setNewCategory("");
+      setModalMsg(language === "en" ? "Category saved successfully" : "تم حفظ التصنيف بنجاح");
+    } catch (error) {
+      setModalMsg(firebaseMsg(error, language));
+    } finally {
+      categorySaveInFlight.current = false;
+    }
   };
 
   if (!authReady) {

@@ -6,6 +6,7 @@
 
 .dashboard-v2 .day-audit-v2-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--dsv2-section-gap);
   padding-block: var(--dsv2-page-padding-block-start) var(--dsv2-page-padding-block-end);
@@ -14,6 +15,7 @@
 
 .dashboard-v2 .day-audit-v2-page > * {
   width: 100%;
+  min-width: 0;
   max-width: 1680px;
   margin-inline: auto;
 }
@@ -185,9 +187,10 @@
 
 .dashboard-v2 .day-audit-v2-metrics .dsv2-metric-card__meta {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Main reconciliation area */
@@ -200,6 +203,8 @@
 
 .dashboard-v2 .day-audit-v2-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: var(--dsv2-space-5);
   padding: var(--dsv2-panel-padding);
 }

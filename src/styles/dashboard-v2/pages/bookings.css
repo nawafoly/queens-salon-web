@@ -855,7 +855,7 @@ body:has(.dashboard-v2 .bookings-v2-page) .bk-money{
 body:has(.dashboard-v2 .bookings-v2-page) .bk-money-number{ font-weight: 950; }
 
 body:has(.dashboard-v2 .bookings-v2-page) .bk-money-currency{
-  color: rgba(var(--dsv2-black-rgb), 0.55);
+  color: var(--dsv2-muted);
   font-size: 0.72em;
   font-weight: 850;
 }
@@ -1105,8 +1105,8 @@ body:has(.dashboard-v2 .bookings-v2-page) .bk-refund-form {
 
 .dashboard-v2 .bk-select-checkbox{
   appearance: none;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   display: inline-grid;
   place-items: center;
   margin: 0;
@@ -4939,7 +4939,7 @@ input[type="search"]::-webkit-search-decoration {
 .dashboard-v2 .bookings-v2-command .bk-custom-select-field > .bk-field-label,
 .dashboard-v2 .bookings-v2-command .bk-filter-date-field > .bk-field-label {
   margin: 0;
-  color: rgb(116, 124, 139);
+  color: var(--dsv2-muted);
   font-size: 0.73rem;
   font-weight: 900;
   line-height: 1.4;
@@ -5726,3 +5726,8 @@ body
 }
 
 /* END_BOOKING_BULK_TOOLBAR_FIX_V4 */
+
+/* Empty-card copy uses the dashboard palette, not the public dark palette. */
+.dashboard-v2 .bk-bookings-empty-card p {
+  color: var(--dsv2-muted);
+}

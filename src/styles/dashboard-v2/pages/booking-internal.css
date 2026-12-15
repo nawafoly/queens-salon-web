@@ -1068,7 +1068,26 @@
 
 .dashboard-v2.is-booking-internal-route .bk2-empty-services p {
   margin: var(--dsv2-space-2) 0 0;
-  font-size: 0.7rem;
+  color: var(--dsv2-muted);
+  -webkit-text-fill-color: currentColor;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  text-align: center;
+}
+
+/* Light summary surfaces must not inherit the public dark theme's text. */
+.dashboard-v2.is-booking-internal-route .bk2-summary-card .bk2-next-hint {
+  color: var(--dsv2-text-soft);
+  background: var(--dsv2-surface-soft);
+}
+
+.dashboard-v2.is-booking-internal-route .bk2-summary-card .bk2-next-hint p {
+  color: var(--dsv2-text-soft);
+  -webkit-text-fill-color: currentColor;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
 }
 
 .dashboard-v2.is-booking-internal-route .bk2-totals {

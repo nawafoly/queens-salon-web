@@ -14,7 +14,7 @@
 
 .dashboard-v2 .dsv2-loyalty-eyebrow {
   margin: 0 0 var(--dsv2-space-1);
-  color: var(--dsv2-gold);
+  color: var(--dsv2-gold-text);
   font-size: 0.68rem;
   font-weight: 950;
   letter-spacing: 0;

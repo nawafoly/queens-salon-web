@@ -508,3 +508,133 @@
     min-width: 196px;
   }
 }
+
+
+/* MALIKAT CONTAINER RESPONSIVE CONTRACT V1 */
+
+.dashboard-v2.is-booking-internal-route .bk2-page {
+  container-name: malikat-booking;
+  container-type: inline-size;
+  min-inline-size: 0;
+}
+
+.dashboard-v2.is-booking-internal-route .bk2-page .bk2-workspace,
+.dashboard-v2.is-booking-internal-route .bk2-page .bk2-main-card,
+.dashboard-v2.is-booking-internal-route .bk2-page .bk2-summary-card,
+.dashboard-v2.is-booking-internal-route .bk2-page .bk2-party-schedule-group,
+.dashboard-v2.is-booking-internal-route .bk2-page .bk2-party-schedule-services {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.dashboard-v2.is-booking-internal-route .bk2-page .bk2-schedule-item {
+  container-name: malikat-booking-service;
+  container-type: inline-size;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.dashboard-v2.is-booking-internal-route .bk2-page .bk2-schedule-controls > * {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.dashboard-v2.is-booking-internal-route .bk2-page .bk2-time-picker > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 82px), 1fr));
+  gap: 8px;
+}
+
+.dashboard-v2.is-booking-internal-route .bk2-page .bk2-time-picker button {
+  min-width: 0;
+  min-height: 44px;
+  max-width: 100%;
+  padding-inline: 6px;
+  white-space: normal;
+}
+
+@container malikat-booking (max-width: 980px) {
+  .dashboard-v2.is-booking-internal-route .bk2-page .bk2-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dashboard-v2.is-booking-internal-route .bk2-page .bk2-summary-card {
+    position: static;
+    top: auto;
+    order: 1;
+    width: 100%;
+    height: auto;
+    max-height: none;
+  }
+}
+
+@container malikat-booking-service (max-width: 560px) {
+  .dashboard-v2.is-booking-internal-route .bk2-page .bk2-schedule-controls {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+}
+
+@media (max-width: 743px) {
+  .dashboard-v2.is-booking-internal-route .bk2-page .bk2-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dashboard-v2.is-booking-internal-route .bk2-page .bk2-schedule-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* MALIKAT_BOOKING_HEADING_RESPONSIVE_V1 */
+
+@container malikat-booking (max-width: 980px) {
+  .dashboard-v2.is-booking-internal-route .bk2-heading {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .dashboard-v2.is-booking-internal-route .bk2-heading > div:first-child {
+    flex: 0 0 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .dashboard-v2.is-booking-internal-route .bk2-heading h1,
+  .dashboard-v2.is-booking-internal-route .bk2-heading p {
+    white-space: normal;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+
+  .dashboard-v2.is-booking-internal-route .bk2-heading > :not(:first-child) {
+    flex: 1 1 150px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .dashboard-v2.is-booking-internal-route .bk2-heading > .bk2-mode-switch {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    flex: 1 1 250px;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .dashboard-v2.is-booking-internal-route .bk2-heading button {
+    min-height: 44px;
+    white-space: normal;
+  }
+
+  .dashboard-v2.is-booking-internal-route .bk2-heading .bk2-mode-switch button {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    padding-inline: 8px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+}

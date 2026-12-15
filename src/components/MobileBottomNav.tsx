@@ -1,4 +1,6 @@
-﻿import { NavLink } from "react-router-dom";
+﻿// MALIKAT_BOTTOM_NAV_VIEWPORT_V35
+import { createPortal as malikatBottomNavPortal } from "react-dom";
+import { NavLink } from "react-router-dom";
 import {
   FiCalendar,
   FiGrid,
@@ -41,7 +43,7 @@ const navigationItems = [
 
 export default function MobileBottomNav() {
   return (
-    <nav
+    (typeof document !== "undefined" ? malikatBottomNavPortal(<nav
       className="mobile-bottom-nav"
       aria-label="التنقل الرئيسي"
     >
@@ -79,6 +81,6 @@ export default function MobileBottomNav() {
           );
         })}
       </div>
-    </nav>
+    </nav>, document.body) : null)
   );
 }

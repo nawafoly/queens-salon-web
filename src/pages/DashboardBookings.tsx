@@ -9989,7 +9989,7 @@ function DashboardBookingConflictSection({
         <strong>
           {english
             ? "Booking conflict review"
-            : "?????? ??????? ????????"}
+            : "مراجعة تعارضات الحجوزات"}
         </strong>
       </summary>
 
@@ -9998,7 +9998,7 @@ function DashboardBookingConflictSection({
           <span className="bk-field-label">
             {english
               ? "Review date"
-              : "????? ??? ????????"}
+              : "تاريخ فحص الحجوزات"}
           </span>
 
           <input
@@ -10013,7 +10013,7 @@ function DashboardBookingConflictSection({
         <small className="bk-helper-text">
           {english
             ? "Review existing appointments against current staff availability."
-            : "??? ???????? ??????? ??? ??????? ?????? ????????."}
+            : "فحص الحجوزات القائمة وفق التوافر الحالي للموظفات."}
         </small>
       </div>
 

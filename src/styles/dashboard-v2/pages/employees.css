@@ -187,23 +187,23 @@
 
 .dashboard-v2 .employees-v2-card__identity h3 {
   margin: 0;
-  overflow: hidden;
+  min-width: 0;
   color: var(--dsv2-text);
   font-size: 0.9rem;
   font-weight: 900;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .dashboard-v2 .employees-v2-card__identity p {
   margin: var(--dsv2-space-1) 0 0;
-  overflow: hidden;
+  min-width: 0;
   color: var(--dsv2-muted);
   font-size: 0.67rem;
   font-weight: 700;
   line-height: 1.55;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .dashboard-v2 .employees-v2-card__contact {
@@ -227,10 +227,10 @@
 }
 
 .dashboard-v2 .employees-v2-card__contact b {
-  overflow: hidden;
+  min-width: 0;
   font-weight: 800;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .dashboard-v2 .employees-v2-card__stats {
@@ -3158,4 +3158,88 @@
 .dashboard-v2 .dsv2-ew-payroll-save-feedback--danger {
   color: var(--dsv2-danger);
   border-color: currentColor;
+}
+
+
+/* MALIKAT CONTAINER RESPONSIVE CONTRACT V1 */
+
+.dashboard-v2 .employees-v2-directory-host,
+.dashboard-v2 .employees-v2-directory,
+.dashboard-v2 .employees-v2-grid,
+.dashboard-v2 .employees-v2-filters {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.dashboard-v2 .employees-v2-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
+}
+
+.dashboard-v2 .employees-v2-filters {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+}
+
+.dashboard-v2 .employees-v2-filters > * {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.dashboard-v2 .employees-v2-grid > * {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  box-sizing: border-box;
+}
+
+.dashboard-v2 .employees-v2-card > * {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.dashboard-v2 .employees-v2-card :has(> .employees-v2-card__state-badges) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-inline-size: 0;
+  gap: 10px;
+}
+
+.dashboard-v2 .employees-v2-card :has(> .employees-v2-card__state-badges) > * {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.dashboard-v2 .employees-v2-card__state-badges {
+  flex-wrap: wrap;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.dashboard-v2 .employees-v2-card__contact {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr));
+  min-inline-size: 0;
+}
+
+.dashboard-v2 .employees-v2-card__contact > * {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.dashboard-v2 .employees-v2-card__stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.dashboard-v2 .employees-v2-card__stats small,
+.dashboard-v2 .employees-v2-card__stats strong {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .dashboard-v2 .employees-v2-grid,
+  .dashboard-v2 .employees-v2-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dashboard-v2 .employees-v2-card__contact {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

@@ -1,3 +1,4 @@
+import { CoreApiError as PayrollEligibilityError } from "./coreApiClient";
 import { getCoreErrorMessage, payrollActionErrorMessage } from "./coreErrorMessages";
 import type {
   CoreAbsence,
@@ -1138,6 +1139,24 @@ export async function generatePayrollEntriesForMonths(input: {
       }
       let preview: PayrollEntryView;
       try {
+        // MALIKAT_PAYROLL_ELIGIBILITY_PREFLIGHT_V1
+        const employment = employmentOf(employee);
+        const rawSalary =
+          employment.baseSalaryHalalas ??
+          employment.base_salary_halalas;
+
+        if (
+          rawSalary != null &&
+          Number.isFinite(Number(rawSalary)) &&
+          Number(rawSalary) <= 0
+        ) {
+          throw new PayrollEligibilityError(
+            409,
+            "core_payroll:employee_not_payroll_eligible",
+            "يجب تحديد الراتب الأساسي قبل معاينة الراتب."
+          );
+        }
+
         const previewRow = await CoreHrService.previewPayrollEntry({
           id: existing?.id,
           periodId: existing?.periodId,

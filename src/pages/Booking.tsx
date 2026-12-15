@@ -11,41 +11,33 @@ import {
 // src/pages/Booking.tsx
 
 import { Fragment, useEffect, useMemo, useState, useRef } from "react";
+import { createPortal } from "react-dom";
 import "../styles/BookingMobile.css";
 import "../styles/BookingLuxuryV2.css";
+import "../styles/BookingExperienceV3.css";
 import type React from "react"; // ✅ ADD: عشان React.ChangeEvent / React.FormEvent
-import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
-  FiCheckCircle,
-  FiClock,
   FiDroplet,
   FiEdit3,
   FiGift,
   FiHeart,
-  FiHome,
   FiPenTool,
   FiScissors,
-  FiShield,
   FiShoppingBag,
   FiStar,
   FiSun,
-  FiUserCheck,
   FiWind,
   FiZap,
 } from "react-icons/fi";
-import logo from "../assets/images/ssunnamed2.png";
 import hairGuideImg from "../assets/images/hair-length-guide.png";
 import hairImg from "../assets/images/hair.png";
 import skinImg from "../assets/images/skin.png";
 import nailsImg from "../assets/images/nails.png";
 import makeupImg from "../assets/images/makeup.png";
 import massageImg from "../assets/images/massage.png";
-import packagesImg from "../assets/images/packages.png";
 import servicesImg from "../assets/images/services.png";
-import homeServicesImg from "../assets/images/home-services.png";
-import hairColorTreatmentsImg from "../assets/images/hair-color-treatments.png";
 
 import {
   faCalendarAlt,
@@ -903,34 +895,6 @@ function normalizeSearchText(v: string) {
     .replace(/\s+/g, " ");
 }
 
-const BOOKING_SECTION_IMAGE_BY_ID: Record<string, string> = {
-  "hair-care": hairImg,
-  "skin-care": skinImg,
-  "nail-care": nailsImg,
-  makeup: makeupImg,
-  massage: massageImg,
-  "special-packages": packagesImg,
-  services: servicesImg,
-  "home-services": homeServicesImg,
-  "hair-color-treatments": hairColorTreatmentsImg,
-};
-
-function pickBookingSectionImage(sectionId: string, title?: string) {
-  const id = String(sectionId || "").trim();
-  if (BOOKING_SECTION_IMAGE_BY_ID[id]) return BOOKING_SECTION_IMAGE_BY_ID[id];
-
-  const hay = normalizeSearchText(`${sectionId || ""} ${title || ""}`);
-  if (hay.includes("شعر") || hay.includes("hair")) return hairImg;
-  if (hay.includes("بشرة") || hay.includes("skin") || hay.includes("facial")) return skinImg;
-  if (hay.includes("اظافر") || hay.includes("أظافر") || hay.includes("nail") || hay.includes("manicure")) return nailsImg;
-  if (hay.includes("مكياج") || hay.includes("makeup")) return makeupImg;
-  if (hay.includes("مساج") || hay.includes("massage") || hay.includes("spa")) return massageImg;
-  if (hay.includes("باقة") || hay.includes("باكج") || hay.includes("package")) return packagesImg;
-  if (hay.includes("منزل") || hay.includes("home")) return homeServicesImg;
-  if (hay.includes("صبغ") || hay.includes("color")) return hairColorTreatmentsImg;
-  return servicesImg;
-}
-
 function pickBookingServiceImage(service: any, listIndex = 0) {
   const hay = normalizeSearchText(
     `${service?.id || ""} ${service?.name || ""} ${service?.category || ""} ${service?.sectionTitle || ""}`
@@ -1347,7 +1311,11 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   // When Core D1 is enabled, the booking catalog must come from Core D1 as well.
   // The public booking catalog is pinned to Core D1.
   const [catalogMode, setCatalogMode] = useState<"core">("core");
-  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState(false);
+  const [sectionError, setSectionError] = useState(false);
+  const [catalogRetry, setCatalogRetry] = useState(0);
+  const [sectionRetry, setSectionRetry] = useState(0);
   const [categoryLoading, setCategoryLoading] = useState(false);
 
   const [coreSections, setCoreSections] = useState<SectionDoc[]>([]);
@@ -1371,10 +1339,9 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   const [sessionPackageAllowedServices, setSessionPackageAllowedServices] = useState<FlatService[]>([]);
   const [sessionPackageServicesLoading, setSessionPackageServicesLoading] = useState(false);
   const [sessionPackageServicesError, setSessionPackageServicesError] = useState("");
-  const [showAddedItemsPanel, setShowAddedItemsPanel] = useState(false);
-  const [floatingCartOpen, setFloatingCartOpen] = useState(false);
-  const [floatingCartAnimationKey, setFloatingCartAnimationKey] = useState(0);
-  const [showCartFlyFeedback, setShowCartFlyFeedback] = useState(false);
+  const [cartExpanded, setCartExpanded] = useState(false);
+  const floatingCartDialogRef = useRef<HTMLDialogElement>(null);
+  const floatingCartCloseRef = useRef<HTMLButtonElement>(null);
   const [autoAddPackageId, setAutoAddPackageId] = useState<string>("");
   const [offerStartTime, setOfferStartTime] = useState<string>("");
   const [pickerScope, setPickerScope] = useState<PickerScope | "">("");
@@ -1383,32 +1350,27 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
     scope: PickerScope;
     title: string;
     hint: string;
-    image: string;
   }>>(
     () => [
       {
         scope: "services",
-        title: "ابدئي بالخدمات",
+        title: "الخدمات",
         hint: "اختاري القسم ثم الخدمة",
-        image: servicesImg,
       },
       {
         scope: "offers",
         title: "العروض",
         hint: "خصومات جاهزة",
-        image: packagesImg,
       },
       {
         scope: "session_packages",
         title: "الباقات",
         hint: "رصيد جلساتك",
-        image: homeServicesImg,
       },
       {
         scope: "offers_packages",
         title: "البكجات",
         hint: "خدمات مجمعة",
-        image: hairColorTreatmentsImg,
       },
     ],
     []
@@ -1432,14 +1394,6 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
     note: "",
     items: [],
   });
-  const addedItemsCount = (formData.items || []).length;
-
-  useEffect(() => {
-    if (!addedItemsCount && showAddedItemsPanel) {
-      setShowAddedItemsPanel(false);
-    }
-  }, [addedItemsCount, showAddedItemsPanel]);
-
   // =========================
   // ✅ Auto-fill client info (name/phone) from Profile
   // =========================
@@ -2304,6 +2258,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
     async function loadSectionsFirstTime() {
       try {
         setCatalogLoading(true);
+        setCatalogError(false);
 
         const [sections, packages, allServices] = await Promise.all([
           listActiveSections(SALON_ID, "core"),
@@ -2326,7 +2281,9 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
           .map((section: any) => String(section?.id || "").trim())
           .filter(Boolean)
           .forEach((sectionId) => {
-            void loadSectionCatalogFromCore(sectionId);
+            void loadSectionCatalogFromCore(sectionId).catch((error) => {
+              console.warn("Booking catalog prefetch failed:", error);
+            });
           });
 
         const normalizedPackages = (Array.isArray(packages) ? packages : [])
@@ -2338,6 +2295,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
       } catch (error) {
         if (!cancelled) {
           console.error("Core booking catalog load failed:", error);
+          setCatalogError(true);
           setCatalogMode("core");
           setCoreSections([]);
           setCoreCategories([]);
@@ -2354,7 +2312,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [catalogRetry]);
 
   // =========================
   // Load categories and services for the selected Core section
@@ -2364,6 +2322,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
 
     async function loadCatalogForSection() {
       if (catalogMode !== "core") return;
+      setSectionError(false);
 
       if (!selectedSectionId) {
         setCoreCategories([]);
@@ -2380,14 +2339,15 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
       }
 
       try {
-        setCatalogLoading(true);
         setCategoryLoading(true);
         const payload = await loadSectionCatalogFromCore(String(selectedSectionId || "").trim());
         if (cancelled) return;
         setCoreCategories(Array.isArray(payload.categories) ? payload.categories : []);
         setCoreServices(Array.isArray(payload.services) ? payload.services : []);
-      } catch {
+      } catch (error) {
         if (!cancelled) {
+          console.error("Booking section load failed:", error);
+          setSectionError(true);
           setCoreCategories([]);
           setCoreServices([]);
           setCatalogMode("core");
@@ -2395,7 +2355,6 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
         }
       } finally {
         if (!cancelled) {
-          setCatalogLoading(false);
           setCategoryLoading(false);
         }
       }
@@ -2405,7 +2364,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
     return () => {
       cancelled = true;
     };
-  }, [catalogMode, selectedSectionId]);
+  }, [catalogMode, selectedSectionId, sectionRetry]);
 
   // =========================
   // Core services filtered
@@ -4333,48 +4292,40 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   };
 
   const removeServiceFromCart = (itemId: string) => {
-    let removedIds = new Set<string>([String(itemId || "").trim()]);
-    let removedPackageRunId = "";
+    if (isLoading) return;
+    const id = String(itemId || "").trim();
+    const list = formData.items || [];
+    const target = list.find((it) => String(it.id || "").trim() === id);
+    if (!target) return;
+    const runId = String(target.packageRunId || "").trim();
+    const removedIds = new Set(list.filter((it) => runId
+      ? String(it.packageRunId || "").trim() === runId
+      : String(it.id || "").trim() === id).map((it) => String(it.id || "").trim()));
 
-    setFormData((prev) => {
-      const list = prev.items || [];
-      const target = list.find((it) => String(it.id || "").trim() === String(itemId || "").trim());
-      const runId = String(target?.packageRunId || "").trim();
-      removedPackageRunId = runId;
-      if (!runId) {
-        return {
-          ...prev,
-          items: list.filter((it) => String(it.id || "").trim() !== String(itemId || "").trim()),
-        };
-      }
-
-      const ids = new Set<string>(
-        list
-          .filter((it) => String(it.packageRunId || "").trim() === runId)
-          .map((it) => String(it.id || "").trim())
-          .filter(Boolean)
-      );
-      removedIds = ids.size ? ids : removedIds;
-      return {
-        ...prev,
-        items: list.filter((it) => !removedIds.has(String(it.id || "").trim())),
-      };
-    });
-
+    // MALIKAT_CART_V3: do not mutate external variables inside a React updater.
+    setFormData((prev) => ({
+      ...prev,
+      items: (prev.items || []).filter((it) => runId
+        ? String(it.packageRunId || "").trim() !== runId
+        : String(it.id || "").trim() !== id),
+    }));
     setBusyByItem((prev) => {
       const next = { ...prev };
-      Array.from(removedIds).forEach((id) => delete next[id]);
+      removedIds.forEach((key) => delete next[key]);
       return next;
     });
-
-    if (removedPackageRunId) {
+    if (runId) {
       setPackageQuickByRun((prev) => {
         const next = { ...prev };
-        delete next[removedPackageRunId];
+        delete next[runId];
+        return next;
+      });
+      setPackageQuickEligibilityByRun((prev) => {
+        const next = { ...prev };
+        delete next[runId];
         return next;
       });
     }
-
     clearAppliedCoupons();
   };
 
@@ -6030,6 +5981,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   };
 
   const handleSectionChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    setBookingSearchQuery("");
     const sid = e.target.value;
     setSelectedSectionId(sid);
     setSelectedCategory("");
@@ -6450,6 +6402,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   // =========================
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (currentStep !== 4 || isLoading) return;
 
     const customerName = String(formData.name || "").trim();
     if (!customerName || isPlaceholderClientName(customerName)) {
@@ -7945,10 +7898,10 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   const step4SummaryText = `${finalPrice.toFixed(0)} ريال`;
   const step1HintText = `عدد الخدمات المضافة (${cartItems.length})`;
   const stepRows: Array<{ id: BookingStep; title: string; hint: string; summary: string; action: string }> = [
-    { id: 1, title: "الخدمة", hint: step1HintText, summary: step1SummaryText, action: "اختيار وإضافة" },
-    { id: 2, title: "المختصة والموعد", hint: "اختاري المختصة والتاريخ والوقت", summary: step2SummaryText, action: "تحديد الموعد" },
-    { id: 3, title: "بيانات العميلة", hint: "أكملي بيانات التواصل", summary: step3SummaryText, action: "إكمال البيانات" },
-    { id: 4, title: "تأكيد", hint: "راجعي التفاصيل واضغطي تأكيد", summary: step4SummaryText, action: "مراجعة نهائية" },
+    { id: 1, title: "الخدمات", hint: step1HintText, summary: step1SummaryText, action: "اختيار وإضافة" },
+    { id: 2, title: "الموعد", hint: "اختاري المختصة والتاريخ والوقت", summary: step2SummaryText, action: "تحديد الموعد" },
+    { id: 3, title: "البيانات", hint: "أكملي بيانات التواصل", summary: step3SummaryText, action: "إكمال البيانات" },
+    { id: 4, title: "المراجعة والدفع", hint: "راجعي التفاصيل واضغطي تأكيد", summary: step4SummaryText, action: "مراجعة نهائية" },
   ];
   const bookingSummaryDurationMin = cartItems.reduce(
     (sum, item) => sum + Math.max(0, Number(item.durationMin || 0)),
@@ -7956,165 +7909,18 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   );
   const bookingSummaryDurationLabel =
     bookingSummaryDurationMin > 0 ? `${bookingSummaryDurationMin} دقيقة` : "حسب الخدمة";
-  const bookingSummaryProgress = Math.round((currentStep / stepRows.length) * 100);
-  const bookingSummaryServicesLabel =
-    cartItems.length > 0 ? `${cartItems.length} خدمة` : "لم تختاري خدمة";
-  const bookingSummaryDateLabel = bookingDate ? bookingDateDisplayValue : "اختاري التاريخ";
-  const bookingSummaryTimeLabel = selectedTime ? formatTime12ForClient(selectedTime) : "اختاري الوقت";
-  const bookingSummaryStaffLabel = selectedStaffEmployeeName || "اختاري المختصة";
-  const bookingSummaryStatusLabel = allPreviewLocked
-    ? "جاهز للتأكيد"
-    : cartItems.length
-      ? `${lockedPreviewCount} من ${totalPreviewCount} مؤكد`
-      : "ابدئي باختيار الخدمة";
-  const bookingSummaryPreviewRows = bookingPreviewItems.slice(0, 3);
-  const bookingSummaryMoreCount = Math.max(0, bookingPreviewItems.length - bookingSummaryPreviewRows.length);
-  const bookingSummaryProgressStyle = {
-    "--booking-summary-progress": `${bookingSummaryProgress}%`,
-  } as React.CSSProperties;
-  const referenceHeroImage = pickBookingSectionImage(
-    selectedSectionId || "hair-care",
-    selectedSectionOption?.title || "الشعر"
-  );
-  const referenceCategoryCards = useMemo(() => {
-    const orderScore = (value: string) => {
-      const hay = normalizeSearchText(value)
-        .replace(/[أإآ]/g, "ا")
-        .replace(/ى/g, "ي")
-        .replace(/ة/g, "ه");
-      if (hay.includes("شعر") || hay.includes("hair")) return 1;
-      if (hay.includes("مكياج") || hay.includes("makeup")) return 2;
-      if (hay.includes("اظافر") || hay.includes("nail")) return 3;
-      if (hay.includes("بشر") || hay.includes("skin") || hay.includes("facial")) return 4;
-      if (hay.includes("مساج") || hay.includes("massage") || hay.includes("spa")) return 5;
-      return 20;
-    };
-
-    const rows = sectionOptionsSafe
-      .map((sec) => ({
-        id: String(sec.id || "").trim(),
-        title: String(sec.title || "").trim(),
-        image: pickBookingSectionImage(sec.id, sec.title),
-      }))
-      .filter((sec) => sec.id && sec.title)
-      .sort((a, b) => orderScore(`${a.id} ${a.title}`) - orderScore(`${b.id} ${b.title}`));
-
-    if (rows.length) return rows.slice(0, 5);
-
-    return [
-      { id: "", title: "الشعر", image: hairImg },
-      { id: "", title: "المكياج", image: makeupImg },
-      { id: "", title: "الأظافر", image: nailsImg },
-      { id: "", title: "البشرة", image: skinImg },
-      { id: "", title: "المساج", image: massageImg },
-    ];
-  }, [sectionOptionsSafe]);
-  const referenceFeaturedServices = useMemo(() => {
-    const fromCurrentSection = (visibleServicesInSection.length ? visibleServicesInSection : servicesInSection)
-      .slice(0, 4)
-      .map((sv, index) => ({
-        id: String(sv.id || "").trim(),
-        name: String(sv.name || "").trim(),
-        priceText: servicePickerPriceText(sv),
-        durationLabel: sv.durationMin ? `${Number(sv.durationMin || 0)} دقيقة` : "حسب الخدمة",
-        image: pickBookingServiceImage(sv, index),
-        sectionId: String(sv.sectionId || "").trim(),
-        categoryId: String(sv.categoryId || sv.category || "").trim(),
-      }))
-      .filter((sv) => sv.id && sv.name);
-
-    if (fromCurrentSection.length) return fromCurrentSection;
-
-    const fromAllServices = (coreAllServices || [])
-      .map((raw: any, index: number) => {
-        const id = String(raw?.id || "").trim();
-        const sectionId = String(raw?.sectionId || "").trim();
-        const categoryId = String(raw?.categoryId || "").trim();
-        const name = readDisplayLabel(raw, id);
-        const basePriceNum = Number(raw?.["السعر"] ?? raw?.price ?? 0);
-        const seasonPriceRaw =
-          raw?.seasonPrice ??
-          raw?.["سعر_الموسم"] ??
-          raw?.season_price ??
-          raw?.seasonPriceValue ??
-          0;
-        const seasonPriceNum = Number(String(seasonPriceRaw).replace(/[^\d.]/g, "")) || 0;
-        const effective = pickEffectivePrice({
-          basePrice: Number.isFinite(basePriceNum) ? basePriceNum : 0,
-          seasonPrice: seasonPriceNum > 0 ? seasonPriceNum : undefined,
-          appSettings,
-          dateISO: String(bookingDate || "").trim() || todayISO(),
-        });
-        const durationMin = Number(raw?.["المدة"] ?? raw?.durationMin ?? DEFAULT_SERVICE_DURATION_MIN);
-        const sectionTitle =
-          String(sectionLabelById.get(sectionId) || "").trim() ||
-          String(raw?.sectionTitle || raw?.sectionName || sectionId || "الخدمات").trim();
-
-        return {
-          id,
-          name,
-          priceText:
-            Number(effective.price || 0) > 0
-              ? `ابتداءً من ${Number(effective.price || 0).toFixed(0)} ريال`
-              : "حسب الخدمة",
-          durationLabel: durationMin ? `${durationMin} دقيقة` : "حسب الخدمة",
-          image: pickBookingServiceImage({ ...raw, id, sectionId, sectionTitle, name }, index),
-          sectionId,
-          categoryId,
-        };
-      })
-      .filter((sv) => sv.id && sv.name)
-      .slice(0, 4);
-
-    if (fromAllServices.length) return fromAllServices;
-
-    return [
-      {
-        id: "",
-        name: "استشوار",
-        priceText: "ابتداءً من 150 ريال",
-        durationLabel: "45 دقيقة",
-        image: hairImg,
-        sectionId: "",
-        categoryId: "",
-      },
-      {
-        id: "",
-        name: "صبغة شعر",
-        priceText: "ابتداءً من 300 ريال",
-        durationLabel: "60 دقيقة",
-        image: hairColorTreatmentsImg,
-        sectionId: "",
-        categoryId: "",
-      },
-      {
-        id: "",
-        name: "بروتين شعر",
-        priceText: "ابتداءً من 450 ريال",
-        durationLabel: "90 دقيقة",
-        image: hairImg,
-        sectionId: "",
-        categoryId: "",
-      },
-      {
-        id: "",
-        name: "ميك أب ناعم",
-        priceText: "ابتداءً من 250 ريال",
-        durationLabel: "60 دقيقة",
-        image: makeupImg,
-        sectionId: "",
-        categoryId: "",
-      },
-    ];
-  }, [
-    visibleServicesInSection,
-    servicesInSection,
-    coreAllServices,
-    appSettings,
-    bookingDate,
-    sectionLabelById,
-  ]);
+  const referenceCategoryCards = sectionOptionsSafe;
+  const globalSearchResults = useMemo(() => {
+    if (!bookingSearchTerm) return [];
+    return coreAllServices.filter((service) => {
+      const sectionId = String(service.sectionId || "");
+      const text = `${readDisplayLabel(service, "")} ${sectionLabelById.get(sectionId) || ""}`;
+      return normalizeSearchText(text).replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").includes(bookingSearchTerm);
+    });
+  }, [coreAllServices, bookingSearchTerm, sectionLabelById]);
+  const cartTotalLabel = `${finalPrice.toFixed(2).replace(/\.00$/, "")} ريال`;
   const selectReferenceScope = (scope: PickerScope) => {
+    setBookingSearchQuery("");
     setPickerScope(scope);
     setServicePicker("");
     setServicePickerList([]);
@@ -8125,6 +7931,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
     setOfferStartTime("");
   };
   const openReferenceSection = (sectionId: string) => {
+    setBookingSearchQuery("");
     const sid = String(sectionId || "").trim();
     if (!sid) return;
     setPickerScope("services");
@@ -8136,6 +7943,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
     handleSectionChange({ target: { value: sid } } as React.ChangeEvent<HTMLSelectElement>);
   };
   const resetReferencePicker = () => {
+    setBookingSearchQuery("");
     setPickerScope("");
     setServicePicker("");
     setServicePickerList([]);
@@ -8149,7 +7957,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
     if (!String(bookingDate || "").trim()) {
       applyBookingDate(todayISO());
     }
-    setShowAddedItemsPanel(false);
+    setCartExpanded(false);
     setCurrentStep(2);
     if (typeof window !== "undefined") {
       window.requestAnimationFrame(() => {
@@ -8159,20 +7967,11 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
       });
     }
   };
-  const triggerFloatingCartFeedback = () => {
-    setShowAddedItemsPanel(false);
-    setFloatingCartOpen(false);
-    setFloatingCartAnimationKey((key) => key + 1);
-    setShowCartFlyFeedback(true);
-    if (typeof window !== "undefined") {
-      window.setTimeout(() => setShowCartFlyFeedback(false), 760);
-    }
-  };
   const addServiceDirectlyToCart = (serviceIdRaw: string) => {
     const pickedServiceId = String(serviceIdRaw || "").trim();
     if (!pickedServiceId) return;
     if (serviceIdsInCart.has(pickedServiceId)) {
-      setFloatingCartOpen(true);
+      setCartExpanded(true);
       return;
     }
     void (async () => {
@@ -8180,8 +7979,10 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
         preventDuplicate: true,
         preserveSelectionContext: true,
       });
-      triggerFloatingCartFeedback();
-    })();
+    })().catch((error) => {
+      console.error("Booking service add failed:", error);
+      openModal({ title: "تعذر إضافة الخدمة", message: "حاولي مرة أخرى.", variant: "danger", confirmText: "حسنًا" });
+    });
   };
   const canAddPickerSelection =
     pickerScope === "session_packages"
@@ -8240,159 +8041,58 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
       })();
     }
   };
-  const addReferenceFeaturedService = (serviceId: string, sectionId?: string, categoryId?: string) => {
-    const sid = String(serviceId || "").trim();
-    if (!sid) {
-      const firstSectionId = String(sectionId || referenceCategoryCards[0]?.id || "").trim();
-      if (firstSectionId) openReferenceSection(firstSectionId);
-      return;
-    }
-
-    void (async () => {
-      const resolved = getServiceById(sid) || (await ensureServiceByIdForOffer(sid));
-      if (resolved?.sectionId) {
-        setPickerScope("services");
-        setSelectedSectionId(String(resolved.sectionId || "").trim());
-        setSelectedCategory(String(resolved.categoryId || categoryId || "").trim());
-      }
-      await addServiceToCart(sid);
-      goToReferenceAppointmentStep();
-    })();
-  };
-  const applyReferencePromoCode = () => {
-    const code = "MALIKAT20";
-    setCouponCode(code);
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(code).catch(() => undefined);
-    }
-  };
-  const renderBookingSummaryPanel = (variant: "desktop" | "mobile") => (
-    <div className={`booking-lux-summary booking-lux-summary--${variant}`}>
-      <div className="booking-lux-summary__head">
-        <span className="booking-lux-summary__eyebrow">ملخص الحجز</span>
-        <strong>{finalPrice.toFixed(0)} ريال</strong>
-        <small>{bookingSummaryStatusLabel}</small>
-      </div>
-
-      <div className="booking-lux-summary__progress" style={bookingSummaryProgressStyle} aria-hidden="true">
-        <span />
-      </div>
-
-      <div className="booking-lux-summary__facts">
-        <div>
-          <FiShoppingBag />
-          <span>الخدمات</span>
-          <strong>{bookingSummaryServicesLabel}</strong>
-        </div>
-        <div>
-          <FiClock />
-          <span>المدة</span>
-          <strong>{bookingSummaryDurationLabel}</strong>
-        </div>
-        <div>
-          <FiUserCheck />
-          <span>المختصة</span>
-          <strong>{bookingSummaryStaffLabel}</strong>
-        </div>
-        <div>
-          <FiCheckCircle />
-          <span>الموعد</span>
-          <strong>{bookingSummaryDateLabel} · {bookingSummaryTimeLabel}</strong>
-        </div>
-      </div>
-
-      {bookingSummaryPreviewRows.length ? (
-        <div className="booking-lux-summary__items">
-          {bookingSummaryPreviewRows.map((row) => (
-            <div key={`lux-summary-${variant}-${row.id}`} className="booking-lux-summary__item">
-              <span>{row.index}</span>
+  const renderCartContents = () => (
+    <div className="mv3-cart-contents">
+      {cartItems.length ? (
+        <ul className="mv3-cart-list">
+          {cartItems.map((item, index) => (
+            <li key={item.id} className="mv3-cart-row">
               <div>
-                <strong>{row.serviceName}</strong>
-                <small>{row.priceLabel} · {row.durationMin} د</small>
+                <strong>{String(item.serviceName || "").trim() || "خدمة"}</strong>
+                {item.packageRunId ? <small>{item.packageSnapshot?.packageName || "بكج خدمات"} · {Number(item.durationMin || 0)} دقيقة</small>
+                  : <small>{resolveCartItemPriceText(item)} · {Number(item.durationMin || 0)} دقيقة</small>}
+                {item.packageRunId && cartItems.findIndex((row) => row.packageRunId === item.packageRunId) === index ?
+                  <small>إجمالي البكج: {resolveCartItemsTotal(cartItems.filter((row) => row.packageRunId === item.packageRunId)).toFixed(2)} ريال</small> : null}
               </div>
-            </div>
+              {currentStep === 1 ? (
+                <button type="button" className="mv3-remove" disabled={isLoading}
+                  aria-label={`${item.packageRunId ? "حذف البكج الذي يتضمن" : "حذف"} ${item.serviceName || "الخدمة"}`}
+                  onClick={() => {
+                    floatingCartCloseRef.current?.focus();
+                    removeServiceFromCart(item.id);
+                  }}>
+                  {item.packageRunId ? "حذف البكج" : "حذف"}
+                </button>
+              ) : null}
+            </li>
           ))}
-          {bookingSummaryMoreCount > 0 ? (
-            <div className="booking-lux-summary__more">+{bookingSummaryMoreCount} خدمات إضافية</div>
-          ) : null}
-        </div>
+        </ul>
+      ) : <p className="mv3-muted">سلتك فارغة. اختاري الخدمة المناسبة لك.</p>}
+      {cartItems.length > 0 && currentStep > 1 ? (
+        <button type="button" className="mv3-secondary" disabled={isLoading} onClick={() => { setCartExpanded(false); setCurrentStep(1); }}>تعديل الخدمات</button>
       ) : null}
-
-      {appliedDiscountTotal > 0 ? (
-        <div className="booking-lux-summary__discount">
-          <span>خصم مطبق</span>
-          <strong>-{Number(appliedDiscountTotal || 0).toFixed(0)} ريال</strong>
-        </div>
-      ) : null}
-
-      <div className="booking-lux-summary__total">
-        <span>الإجمالي النهائي</span>
-        <strong>{finalPrice.toFixed(0)} ريال</strong>
-      </div>
-
+      {cartItems.length ? <p className="mv3-muted">إجمالي مدد الخدمات: {bookingSummaryDurationLabel}</p> : null}
+      {appliedDiscountTotal > 0 ? <p className="mv3-muted">الخصم: {Number(appliedDiscountTotal || 0).toFixed(2)} ريال</p> : null}
+      <div className="mv3-total"><span>الإجمالي الحالي</span><strong>{cartTotalLabel}</strong></div>
     </div>
   );
-  const bookingMobileSummaryPortal =
-    typeof document !== "undefined" && cartItems.length > 0 && currentStep > 1
-      ? createPortal(renderBookingSummaryPanel("mobile"), document.body)
-      : null;
-  const bookingFloatingCartPortal =
-    typeof document !== "undefined" && currentStep === 1 && cartItems.length > 0
-      ? createPortal(
-          <div
-            key={`booking-floating-cart-${floatingCartAnimationKey}`}
-            className={["booking-floating-cart booking-floating-cart--reference-v6", floatingCartOpen ? "is-open" : ""]
-              .filter(Boolean)
-              .join(" ")}
-            role="status"
-            aria-live="polite"
-          >
-            {showCartFlyFeedback ? (
-              <span className="booking-floating-cart__fly" aria-hidden="true">
-                <FiCheckCircle />
-              </span>
-            ) : null}
-            <button
-              type="button"
-              className="booking-floating-cart__button"
-              onClick={() => setFloatingCartOpen((open) => !open)}
-              aria-expanded={floatingCartOpen}
-              aria-label="سلة الحجز"
-            >
-              <FiShoppingBag aria-hidden="true" />
-              <span className="booking-floating-cart__badge">{cartItems.length}</span>
-            </button>
-            {floatingCartOpen ? (
-              <div className="booking-floating-cart__panel">
-                <div className="booking-floating-cart__panel-head">
-                  <span>سلة الحجز</span>
-                  <strong>{finalPrice.toFixed(0)} ريال</strong>
-                </div>
-                <div className="booking-floating-cart__panel-list">
-                  {cartItems.slice(0, 3).map((item, idx) => (
-                    <div key={String(item.id || idx)} className="booking-floating-cart__panel-item">
-                      <span>{idx + 1}</span>
-                      <strong>{String(item.serviceName || "").trim() || "خدمة"}</strong>
-                      <small>{resolveCartItemPriceText(item)}</small>
-                    </div>
-                  ))}
-                  {cartItems.length > 3 ? (
-                    <div className="booking-floating-cart__more">+{cartItems.length - 3} خدمات أخرى</div>
-                  ) : null}
-                </div>
-                <button
-                  type="button"
-                  className="booking-floating-cart__next"
-                  onClick={goToReferenceAppointmentStep}
-                >
-                  التالي: الموظفة والموعد
-                </button>
-              </div>
-            ) : null}
-          </div>,
-          document.body
-        )
-      : null;
+
+  // MALIKAT_FLOATING_CART_V3: one native modal, shared cart data and handlers.
+  const floatingCartBlocked = isLoading || uiModal.open || offerServicePicker.open || couponTargetPicker.open;
+  useEffect(() => {
+    const dialog = floatingCartDialogRef.current;
+    if (!dialog) return;
+    if (!cartExpanded || floatingCartBlocked) {
+      if (dialog.open) dialog.close();
+      if (cartExpanded && floatingCartBlocked) setCartExpanded(false);
+      return;
+    }
+    if (!dialog.open) dialog.showModal();
+    floatingCartCloseRef.current?.focus();
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = previousOverflow; };
+  }, [cartExpanded, floatingCartBlocked]);
 
   useEffect(() => {
     if (currentStep > maxUnlockedStep) {
@@ -8444,11 +8144,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
 
   return (
 
-    <div className={[
-      "booking-page booking-page--reference-v6 py-5",
-      cartItems.length > 0 ? "booking-page--has-mobile-summary" : "",
-      currentStep === 1 && cartItems.length > 0 ? "booking-page--has-floating-cart" : "",
-    ].filter(Boolean).join(" ")}>
+    <div className="booking-page booking-page--reference-v6 malikat-booking-v3 py-5">
       <ConfirmModal
         open={uiModal.open}
         title={uiModal.title}
@@ -8605,61 +8301,24 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
       <section className="booking-reference-page" aria-label="حجز مليكات صالون">
         <div className="booking-reference-layout">
           <main className="booking-reference-main-card">
-            <header className="booking-reference-topbar">
-              <img src={logo} alt="MALIKAT SALON" />
-              <button type="button">
-                <FiUserCheck aria-hidden="true" />
-                <span>تواصل معنا</span>
-              </button>
+            <header className="mv3-heading">
+              <div><h1>احجزي موعدك</h1><p>اختاري الخدمات، ثم حددي موعدك.</p></div>
+              <span className="mv3-step-count">الخطوة {currentStep} من {stepRows.length}</span>
             </header>
-
-            <div className="booking-reference-mobile-head">
-              <span>مرحبًا بك في مليكات</span>
-              <h1>ماذا ترغبين اليوم؟</h1>
-            </div>
-
-            <section className="booking-reference-hero" aria-label="مقدمة الحجز">
-              <div className="booking-reference-hero__visual" aria-hidden="true">
-                <img src={referenceHeroImage} alt="" />
-                <span>M</span>
-              </div>
-              <div className="booking-reference-hero__copy">
-                <h1>احجزي موعدك في مليكات صالون</h1>
-                <p>تجربة جمال متكاملة بخطوات بسيطة وسريعة.</p>
-                <div className="booking-reference-hero__badges" aria-label="مميزات الحجز">
-                  <span><FiShield aria-hidden="true" /> تأكيد فوري</span>
-                  <span><FiCheckCircle aria-hidden="true" /> دفع آمن</span>
-                  <span><FiHome aria-hidden="true" /> خدمة منزلية</span>
-                </div>
-              </div>
-            </section>
-
-            <div className="booking-reference-stepper" style={bookingSummaryProgressStyle} role="tablist" aria-label="خطوات الحجز">
-              <div className="booking-reference-stepper__track" aria-hidden="true"><span /></div>
+            <nav className="mv3-stepper" aria-label="خطوات الحجز">
               {stepRows.map((stepRow) => {
-                const isActive = currentStep === stepRow.id;
-                const isUnlocked = stepRow.id <= maxUnlockedStep;
-                const isDone = stepRow.id < currentStep && isUnlocked;
-                return (
-                  <button
-                    key={`booking-reference-step-${stepRow.id}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    disabled={!isUnlocked}
-                    className={["booking-reference-stepper__item", isActive ? "is-active" : "", isDone ? "is-done" : ""]
-                      .filter(Boolean)
-                      .join(" ")}
-                    onClick={() => {
-                      if (isUnlocked) setCurrentStep(stepRow.id);
-                    }}
-                  >
-                    <span>{isDone ? "✓" : stepRow.id}</span>
-                    <strong>{stepRow.title}</strong>
-                  </button>
-                );
+                const active = currentStep === stepRow.id;
+                const done = stepRow.id < currentStep && stepRow.id <= maxUnlockedStep;
+                return <button key={stepRow.id} type="button"
+                  className={`mv3-step${active ? " is-active" : ""}${done ? " is-done" : ""}`}
+                  aria-current={active ? "step" : undefined}
+                  disabled={isLoading || stepRow.id > maxUnlockedStep}
+                  onClick={() => setCurrentStep(stepRow.id)}>
+                  <span className="mv3-step-number">{done ? "✓" : stepRow.id}</span>
+                  <span className="mv3-step-label">{stepRow.title}</span>
+                </button>;
               })}
-            </div>
+            </nav>
 
             <div className="booking-reference-form-wrap">
               <div className="booking-card" ref={bookingCardRef}>
@@ -8670,7 +8329,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                 </div>
               )}
 
-              {isSignedClient ? (
+              {isSignedClient && currentStep === 3 ? (
                 <div className="booking-signed-client-card mb-3" role="status" aria-live="polite">
                   <div className="booking-signed-client-card__icon" aria-hidden="true">
                     <FontAwesomeIcon icon={faUser} />
@@ -8859,161 +8518,65 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
 
                 {currentStep === 1 ? (
                   <div className="booking-reference-step-one">
-                    <div className="booking-reference-search" role="search">
-                      <FiEdit3 aria-hidden="true" />
-                      <input
-                        type="search"
-                        value={bookingSearchQuery}
-                        onChange={(e) => setBookingSearchQuery(e.target.value)}
-                        placeholder="ابحثي عن خدمة"
-                        aria-label="البحث عن خدمة"
-                      />
-                      {bookingSearchQuery ? (
-                        <button type="button" onClick={() => setBookingSearchQuery("")}>مسح</button>
-                      ) : (
-                        <FiShoppingBag aria-hidden="true" />
-                      )}
-                    </div>
-
-                    <section className="booking-reference-scope" aria-label="نوع الحجز">
-                      <div className="booking-reference-section-head">
-                        <div>
-                          <span>ابدئي من هنا</span>
-                          <h2>اختاري نوع الحجز</h2>
-                        </div>
-                        {cartItems.length ? (
-                          <button
-                            type="button"
-                            className="booking-reference-mini-action"
-                            onClick={() => setShowAddedItemsPanel((open) => !open)}
-                          >
-                            {cartItems.length} مضافة
-                          </button>
-                        ) : null}
-                      </div>
-
-                      {cartItems.length && showAddedItemsPanel ? (
-                        <div className="booking-added-items-panel booking-added-items-panel--visible" aria-label="الخدمات المضافة">
-                          <div className="booking-added-items-panel__head">
-                            <div>
-                              <span>{showAddedItemsPanel ? "تمت الإضافة إلى" : "سلة الحجز"}</span>
-                              <strong>ملخص الحجز</strong>
-                            </div>
-                            <button type="button" onClick={goToReferenceAppointmentStep}>
-                              التالي
-                            </button>
-                          </div>
-                          {cartItems.map((item, idx) => (
-                            <div key={String(item.id || idx)} className="booking-added-item">
-                              <span className="booking-added-item__index">{idx + 1}</span>
-                              <span className="booking-added-item__body">
-                                <strong>{String(item.serviceName || "").trim() || "خدمة"}</strong>
-                                <span>{resolveCartItemPriceText(item)}</span>
-                              </span>
-                              <button
-                                type="button"
-                                className="booking-added-item__edit"
-                                onClick={goToReferenceAppointmentStep}
-                              >
-                                تعديل
-                              </button>
-                              <button
-                                type="button"
-                                className="booking-added-item__remove"
-                                onClick={() => removeServiceFromCart(item.id)}
-                              >
-                                حذف
-                              </button>
-                            </div>
-                          ))}
-                          <div className="booking-added-items-total">
-                            <span>{cartItems.length === 1 ? "خدمة واحدة مضافة" : `${cartItems.length} خدمات مضافة`}</span>
-                            <strong>{finalPrice.toFixed(0)} ريال</strong>
-                          </div>
-                          <button
-                            type="button"
-                            className="booking-added-items-panel__primary"
-                            onClick={goToReferenceAppointmentStep}
-                          >
-                            متابعة لاختيار الموظفة والموعد
-                          </button>
-                        </div>
-                      ) : null}
-
-                      <div className="booking-reference-scope-grid" role="list">
+                    <section className="mv3-picker" aria-label="نوع الحجز">
+                      <h2>اختاري نوع الحجز</h2>
+                      <div className="mv3-scope-grid">
                         {bookingScopeCards.map((card) => (
-                          <button
-                            key={card.scope}
-                            type="button"
-                            role="listitem"
-                            className={[
-                              "booking-reference-scope-card",
-                              `booking-reference-scope-card--${card.scope}`,
-                              pickerScope === card.scope ? "is-active" : "",
-                            ]
-                              .filter(Boolean)
-                              .join(" ")}
-                            onClick={() => selectReferenceScope(card.scope)}
-                            aria-pressed={pickerScope === card.scope}
-                          >
-                            <span className="booking-reference-scope-card__media" aria-hidden="true">
-                              <img src={card.image} alt="" />
-                            </span>
-                            <span className="booking-reference-scope-card__body">
-                              <strong>{card.title}</strong>
-                              <small>{card.hint}</small>
-                            </span>
-                          </button>
+                          <button key={card.scope} type="button" className="mv3-option"
+                            aria-pressed={(pickerScope || "services") === card.scope}
+                            onClick={() => selectReferenceScope(card.scope)}>{card.title}</button>
                         ))}
                       </div>
                     </section>
-
-                    <section className="booking-reference-categories" aria-label="الأقسام">
-                      <div className="booking-reference-section-head">
-                        <div>
-                          <span>الأقسام</span>
-                          <h2>ماذا ترغبين اليوم؟</h2>
+                    {!pickerScope || pickerScope === "services" ? (
+                      <section className="mv3-picker" aria-label="البحث في الخدمات">
+                        <div className="booking-reference-search" role="search">
+                          <FiEdit3 aria-hidden="true" />
+                          <input type="search" value={bookingSearchQuery} onChange={(e) => setBookingSearchQuery(e.target.value)}
+                            onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
+                            placeholder="ابحثي عن أي خدمة" aria-label="البحث في جميع الخدمات" />
+                          {bookingSearchQuery ? <button type="button" onClick={() => setBookingSearchQuery("")}>مسح</button> : null}
                         </div>
-                        <button type="button" className="booking-reference-link" onClick={() => selectReferenceScope("services")}>
-                          عرض الكل
-                        </button>
-                      </div>
-                      <div className="booking-reference-category-row" role="list">
-                        {referenceCategoryCards.map((sec) => (
-                          <button
-                            key={sec.id || sec.title}
-                            type="button"
-                            role="listitem"
-                            className={["booking-reference-category", sec.id && selectedSectionId === sec.id ? "is-active" : ""]
-                              .filter(Boolean)
-                              .join(" ")}
-                            onClick={() => openReferenceSection(sec.id)}
-                            disabled={!sec.id}
-                            aria-pressed={!!sec.id && selectedSectionId === sec.id}
-                          >
-                            <img src={sec.image} alt="" />
-                            <span>{sec.title}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </section>
+                        {bookingSearchTerm && !catalogLoading && !catalogError ? (
+                          <div className="mv3-service-grid" aria-label="نتائج البحث">
+                            {globalSearchResults.length ? globalSearchResults.map((service) => {
+                              const id = String(service.id || "").trim();
+                              return <button key={id} type="button" className="mv3-service-card mv3-search-result" disabled={!id || !String(service.sectionId || "").trim() || isLoading}
+                                onClick={() => {
+                                  // Open the real section/category instead of bypassing its service selection and pricing.
+                                  const sectionId = String(service.sectionId || "").trim();
+                                  if (!sectionId) return;
+                                  openReferenceSection(sectionId);
+                                  setSelectedCategory(String(service.categoryId || "").trim());
+                                }}>
+                                <span className="mv3-service-body"><strong>{readDisplayLabel(service, id)}</strong>
+                                  <small>{sectionLabelById.get(String(service.sectionId || "")) || "الخدمات"}</small></span>
+                                <span className="mv3-service-action">عرض</span>
+                              </button>;
+                            }) : <p className="mv3-muted" role="status">لا توجد نتائج مطابقة.</p>}
+                          </div>
+                        ) : null}
+                      </section>
+                    ) : null}
+                    {(!pickerScope || pickerScope === "services") && (!bookingSearchTerm || catalogLoading || catalogError) ? (
+                      <section className="mv3-picker" aria-label="أقسام الخدمات">
+                        <h2>الأقسام</h2>
+                        {catalogLoading ? <p role="status" className="mv3-muted">جاري تحميل الأقسام…</p>
+                          : catalogError ? <div role="alert"><p className="mv3-muted">تعذر تحميل الخدمات. أعيدي المحاولة.</p><button type="button" className="mv3-secondary" onClick={() => { setCatalogLoading(true); setCatalogRetry((n) => n + 1); }}>إعادة المحاولة</button></div>
+                          : referenceCategoryCards.length ? (
+                            <div className="mv3-category-grid">
+                              {referenceCategoryCards.map((sec) => (
+                                <button key={sec.id} type="button" className="mv3-option"
+                                  aria-pressed={selectedSectionId === sec.id}
+                                  onClick={() => openReferenceSection(sec.id)}>{sec.title}</button>
+                              ))}
+                            </div>
+                          ) : <p className="mv3-muted">لا توجد أقسام متاحة حاليًا.</p>}
+                      </section>
+                    ) : null}
 
-                    <section className="booking-reference-promo" aria-label="عرض خاص">
-                      <div className="booking-reference-promo__copy">
-                        <span className="booking-reference-promo__title">
-                          <FiGift aria-hidden="true" />
-                          خصم 20%
-                        </span>
-                        <strong>على جميع خدمات الشعر</strong>
-                        <small>استخدمي كود: MALIKAT20</small>
-                      </div>
-                      <button type="button" onClick={applyReferencePromoCode}>
-                        نسخ الكود
-                      </button>
-                    </section>
-
-                    <section className="booking-reference-selection-panel" aria-label="اختيارات الحجز">
-                      {pickerScope ? (
+                    {pickerScope && (pickerScope !== "services" || (selectedSectionId && !bookingSearchTerm)) ? <section className="booking-reference-selection-panel" aria-label="اختيارات الحجز">
+                      {pickerScope && pickerScope !== "services" ? (
                         <div className="booking-picker-route-head">
                           <button type="button" className="booking-picker-route-head__back" onClick={resetReferencePicker}>
                             رجوع
@@ -9024,19 +8587,14 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                             <span>{activeBookingScopeCard?.hint || "إضافة"}</span>
                           </div>
                         </div>
-                      ) : (
-                        <div className="booking-reference-start-card">
-                          <strong>اختاري نوع الحجز أو افتحي أحد الأقسام</strong>
-                          <span>الخدمات، العروض، الباقات، والبكجات كلها متاحة بدون فرض قسم محدد.</span>
-                        </div>
-                      )}
+                      ) : null}
 
                       {pickerScope === "services" ? (
                         <div className="booking-catalog-flow">
-                          {!selectedSectionId ? (
-                            <div className="booking-service-multi-empty">
-                              اختاري قسمًا من الصف العلوي لعرض الخدمات.
-                            </div>
+                          {!selectedSectionId ? null : categoryLoading ? (
+                            <p role="status" className="mv3-muted">جاري تحميل الخدمات…</p>
+                          ) : sectionError ? (
+                            <div role="alert"><p className="mv3-muted">تعذر تحميل هذا القسم.</p><button type="button" className="mv3-secondary" onClick={() => { setCategoryLoading(true); setSectionRetry((n) => n + 1); }}>إعادة المحاولة</button></div>
                           ) : (
                             <>
                               <div className="booking-picker-route-head booking-picker-route-head--sub">
@@ -9115,7 +8673,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                                           {categoryOptionsSafe.length > 1 ? (
                                             <div className="booking-service-group__title">{cat}</div>
                                           ) : null}
-                                          <div className="booking-reference-service-grid">
+                                          <div className="mv3-service-grid">
                                             {items.map((sv, serviceIndex) => {
                                               const serviceId = String(sv.id || "").trim();
                                               const isSelected = serviceIdsInCart.has(serviceId);
@@ -9123,19 +8681,20 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                                                 <button
                                                   key={sv.id}
                                                   type="button"
-                                                  className={["booking-reference-service-card", isSelected ? "is-selected" : ""]
+                                                  className={["mv3-service-card", isSelected ? "is-selected" : ""]
                                                     .filter(Boolean)
                                                     .join(" ")}
                                                   onClick={() => addServiceDirectlyToCart(serviceId)}
                                                   aria-pressed={isSelected}
+                                                  aria-label={`${isSelected ? "مضافة" : "إضافة"} ${sv.name}، ${servicePickerPriceText(sv)}`}
                                                 >
-                                                  <img src={pickBookingServiceImage(sv, serviceIndex)} alt="" />
-                                                  <span className="booking-reference-service-card__body">
+                                                  <img src={pickBookingServiceImage(sv, serviceIndex)} alt="" loading="lazy" />
+                                                  <span className="mv3-service-body">
                                                     <strong>{sv.name}</strong>
                                                     <small>{sv.durationMin ? String(Number(sv.durationMin || 0)) + " دقيقة" : "مدة الخدمة"}</small>
                                                     <span>{servicePickerPriceText(sv)}</span>
                                                   </span>
-                                                  <span className="booking-reference-plus" aria-hidden="true">{isSelected ? "✓" : "+"}</span>
+                                                  <span className="mv3-service-action" aria-hidden="true">{isSelected ? "✓ مضافة" : "+ إضافة"}</span>
                                                 </button>
                                               );
                                             })}
@@ -9326,8 +8885,8 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                         <div className="booking-reference-actions">
                           <button
                             type="button"
-                            className="booking-reference-primary-btn"
-                            disabled={!canAddPickerSelection}
+                            className="mv3-primary"
+                            disabled={!canAddPickerSelection || isLoading}
                             onClick={addCurrentPickerSelection}
                           >
                             {pickerSelectionButtonLabel}
@@ -9387,50 +8946,12 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                           ) : null}
                         </div>
                       ) : null}
-                    </section>
+                    </section> : null}
 
-                    {!pickerScope ? (
-                    <section className="booking-reference-featured" aria-label="الخدمات المميزة">
-                      <div className="booking-reference-section-head">
-                        <div>
-                          <span>مختارة لك</span>
-                          <h2>الخدمات المميزة</h2>
-                        </div>
-                        <button type="button" className="booking-reference-link" onClick={() => selectReferenceScope("services")}>
-                          عرض الكل
-                        </button>
-                      </div>
-                      <div className="booking-reference-featured-grid">
-                        {referenceFeaturedServices.map((sv) => (
-                          <article key={sv.id || sv.name} className="booking-reference-feature-card">
-                            <img src={sv.image} alt="" />
-                            <div>
-                              <h3>{sv.name}</h3>
-                              <p>{sv.priceText}</p>
-                              <span>{sv.durationLabel}</span>
-                            </div>
-                            <button
-                              type="button"
-                              aria-label={"إضافة " + sv.name}
-                              onClick={() => addReferenceFeaturedService(sv.id, sv.sectionId, sv.categoryId)}
-                            >
-                              +
-                            </button>
-                          </article>
-                        ))}
-                      </div>
-                    </section>
-                    ) : null}
-
-                    <div className="booking-reference-next">
-                      <button
-                        type="button"
-                        className="booking-reference-primary-btn"
-                        disabled={!isStep1Complete}
-                        onClick={goToReferenceAppointmentStep}
-                      >
-                        التالي: الموظفة والموعد
-                      </button>
+                    <div className="mv3-next">
+                      {!isStep1Complete ? <p className="mv3-muted" role="status">أضيفي خدمة واحدة على الأقل للمتابعة.</p> : null}
+                      <button type="button" className="mv3-primary" disabled={!isStep1Complete || isLoading}
+                        onClick={goToReferenceAppointmentStep}>التالي: المختصة والموعد</button>
                     </div>
                   </div>
                 ) : null}
@@ -10720,51 +10241,44 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
             </div>
           </main>
 
-          <aside className="booking-reference-rail">
-            <div className="booking-reference-summary" aria-label="ملخص الحجز">
-              {renderBookingSummaryPanel("desktop")}
-            </div>
 
-            <div className="booking-reference-mockups" aria-hidden="true">
-              <div className="booking-reference-phone booking-reference-phone--home">
-                <div className="booking-reference-phone__status">
-                  <span>9:41</span>
-                  <span>●●●</span>
-                </div>
-                <img src={logo} alt="" />
-                <span>مرحبًا بك في مليكات</span>
-                <strong>ماذا ترغبين اليوم؟</strong>
-                <div className="booking-reference-phone__search">ابحثي عن خدمة</div>
-                <div className="booking-reference-phone__cats">
-                  {referenceCategoryCards.slice(0, 4).map((sec) => (
-                    <span key={`mock-cat-${sec.id || sec.title}`}>
-                      <img src={sec.image} alt="" />
-                    </span>
-                  ))}
-                </div>
-              </div>
-
-              <div className="booking-reference-phone booking-reference-phone--list">
-                <div className="booking-reference-phone__status">
-                  <span>9:41</span>
-                  <span>●●●</span>
-                </div>
-                <strong>اختاري الخدمة</strong>
-                <div className="booking-reference-phone__items">
-                  {referenceFeaturedServices.slice(0, 3).map((sv) => (
-                    <span key={`mock-service-${sv.id || sv.name}`}>
-                      <img src={sv.image} alt="" />
-                      <b>{sv.name}</b>
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </aside>
         </div>
       </section>
-      {bookingFloatingCartPortal}
-      {bookingMobileSummaryPortal}
+
+      {/* Keep the floating cart outside transformed or clipped page ancestors. */}
+      {typeof document !== "undefined" ? createPortal(
+        <div className="malikat-booking-v3 mv3-cart-portal" dir="rtl">
+          <button type="button" className="mv3-floating-cart-trigger"
+            aria-haspopup="dialog" aria-controls="mv3-floating-cart-dialog" aria-expanded={cartExpanded}
+            disabled={floatingCartBlocked}
+            onClick={() => setCartExpanded(true)}>
+            <FiShoppingBag aria-hidden="true" />
+            <span className="mv3-floating-cart-label"><span>السلة</span><strong>{cartTotalLabel}</strong></span>
+            <span className="mv3-floating-cart-count" key={cartItems.length} aria-label={`عدد الخدمات: ${cartItems.length}`}>{cartItems.length}</span>
+          </button>
+          <dialog id="mv3-floating-cart-dialog" ref={floatingCartDialogRef}
+            className="mv3-floating-cart-dialog" aria-labelledby="mv3-floating-cart-title"
+            onCancel={(event) => { event.preventDefault(); setCartExpanded(false); }}
+            onClose={() => setCartExpanded(false)}>
+            <div className="mv3-floating-cart-panel">
+              <header className="mv3-floating-cart-header">
+                <h2 id="mv3-floating-cart-title"><FiShoppingBag aria-hidden="true" /> سلة الحجز ({cartItems.length})</h2>
+                <button ref={floatingCartCloseRef} type="button" className="mv3-secondary mv3-floating-cart-close"
+                  aria-label="إغلاق السلة" onClick={() => setCartExpanded(false)}>إغلاق</button>
+              </header>
+              <div className="mv3-floating-cart-scroll">{renderCartContents()}</div>
+              <footer className="mv3-floating-cart-footer">
+                {currentStep === 1 ? <button type="button" className="mv3-primary" disabled={!isStep1Complete || isLoading}
+                  onClick={goToReferenceAppointmentStep}>التالي: المختصة والموعد</button> : null}
+                <button type="button" className="mv3-secondary" onClick={() => setCartExpanded(false)}>
+                  {currentStep === 1 ? "متابعة اختيار الخدمات" : "العودة للحجز"}
+                </button>
+              </footer>
+            </div>
+          </dialog>
+        </div>,
+        document.body
+      ) : null}
     </div>
   );
 };

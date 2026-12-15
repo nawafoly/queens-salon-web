@@ -1,3 +1,4 @@
+import { isInternalBookingAvailabilityAllowed } from "../../helpers/internalBookingAvailabilityPolicy";
 import { SALON_ID } from "../../helpers/bookingSharedConstants";
 import {
   getOrCreateActiveBookingIntent,
@@ -6,6 +7,7 @@ import {
   getBookingPartyIdentity,
   registerBookingIntentManifest,
   finishVerifiedBookingIntent,
+  hasActiveBookingIntent,
 } from "../../services/bookingCreationIdentity";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1606,6 +1608,19 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
   const slotStepMin = Math.max(5, Number(bookingConfig.slotStepMin || 10));
   const bufferMin = Math.max(0, Number(bookingConfig.bufferMin || 0));
 
+  const listInternalBookableStaffForDate = useCallback(
+    async (query: Parameters<typeof listCoreBookableStaffForDate>[0]) => {
+      const rows = await listCoreBookableStaffForDate(query);
+      return rows.filter(row =>
+        isInternalBookingAvailabilityAllowed(
+          row.availability,
+          dayHours.enabled
+        )
+      );
+    },
+    [dayHours.enabled]
+  );
+
   function timeToMinutes(value: string) {
     const [hours, minutes] = String(value || "").split(":").map(Number);
     return Number.isFinite(hours) && Number.isFinite(minutes) ? hours * 60 + minutes : -1;
@@ -1708,7 +1723,7 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
     setEligibleStaffByService({});
     setAvailableTimes({});
 
-    if (!serviceRows.length || !bookingDate || !dayHours.enabled) {
+    if (!serviceRows.length || !bookingDate || !settingsReady) {
       setStaffLoading(false);
       return () => { cancelled = true; };
     }
@@ -1719,7 +1734,7 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
         const resolved = await Promise.all(serviceRows.map(async (service) => {
           const serviceKey = bookingLineKey(service);
           const canonicalServiceId = String(service.id || "").trim();
-          const rows = await listCoreBookableStaffForDate({
+          const rows = await listInternalBookableStaffForDate({
             serviceId: canonicalServiceId,
             date: bookingDate,
             slotStepMin,
@@ -1764,12 +1779,12 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
 
     void loadDatedBookableStaff();
     return () => { cancelled = true; };
-  }, [cart, bookingDate, dayHours.enabled, slotStepMin, bufferMin]);
+  }, [cart, bookingDate, settingsReady, listInternalBookableStaffForDate, slotStepMin, bufferMin]);
 
   const loadTimesForService = useCallback(async (service: CatalogService, staff: StaffRow) => {
     const serviceKey = bookingLineKey(service);
     const employeeId = staffId(staff);
-    if (!employeeId || !dayHours.enabled) {
+    if (!employeeId || !settingsReady) {
       setAvailableTimes((current) => ({ ...current, [serviceKey]: [] }));
       return;
     }
@@ -1784,6 +1799,11 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
         bufferMin,
         forceFresh: true,
       });
+
+      if (!isInternalBookingAvailabilityAllowed(availability, dayHours.enabled)) {
+        setAvailableTimes(current => ({ ...current, [serviceKey]: [] }));
+        return;
+      }
       const free = getCoreStaffBookableStartSlots(availability, {
         durationMin: duration,
         bufferMin,
@@ -1797,7 +1817,7 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
     } finally {
       setTimesLoading((current) => ({ ...current, [serviceKey]: false }));
     }
-  }, [bookingDate, dayHours.enabled, slotStepMin, bufferMin]);
+  }, [bookingDate, dayHours.enabled, settingsReady, slotStepMin, bufferMin]);
 
   useEffect(() => {
     if (restoringDraftRef.current) {
@@ -2202,7 +2222,7 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
         const staff = (eligibleStaffByService[serviceKey] || []).find((row) => staffId(row) === selection?.staffId);
         if (!selection?.time || !staff) continue;
 
-        const freshRows = await listCoreBookableStaffForDate({
+        const freshRows = await listInternalBookableStaffForDate({
           serviceId: canonicalServiceId,
           date: bookingDate,
           slotStepMin,
@@ -2566,7 +2586,6 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
       bookingClients.filter((client) => !isBookingGuest(client)).forEach(markQuickClientUsage);
 
       let financialPostingSucceeded = true;
-      let bookingCompletionSucceeded = true;
 
       if (effectivePaidAmount > 0 && createdParty.length) {
         const recordPaymentWithRetry = async (bookingId: string, method: string, amount: number) => {
@@ -2595,26 +2614,31 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
         try {
           for (let index = 0; index < createdParty.length; index += 1) {
             const bookingId = createdParty[index].parentId;
-            const plan = memberPlans[index];
             const memberPaid = paidByMember[index] || 0;
-            const memberRemaining = Math.max(0, plan.memberTotal - memberPaid);
             const memberPayments = [
               ["cash", cashByMember[index] || 0],
               ["card", cardByMember[index] || 0],
               ["transfer", transferByMember[index] || 0],
             ] as const;
 
+            // MALIKAT_PAYMENT_SINGLE_AUTHORITY_V1
+            const expectedPaidHalalas = Math.round(memberPaid * 100);
+            const allocatedHalalas = memberPayments.reduce(
+              (sum, [, amount]) => sum + Math.round(amount * 100),
+              0
+            );
+
+            if (allocatedHalalas !== expectedPaidHalalas) {
+              throw new Error("internal_booking:payment_allocation_mismatch");
+            }
+
             for (const [method, amount] of memberPayments) {
               await recordPaymentWithRetry(bookingId, method, amount);
             }
 
-            await bookingDataSource.updateBooking(bookingId, {
-              paymentType,
-              paidAmount: memberPaid,
-              remainingAmount: memberRemaining,
-              paymentMethod,
-              status,
-            } as any);
+            // Core payment posting owns invoice balances, income entries
+            // and booking payment status. Never reconcile them again
+            // through a booking edit after successful payment posting.
           }
         } catch (financialError) {
           financialPostingSucceeded = false;
@@ -2667,7 +2691,6 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
             );
           }
         } catch (completionError) {
-          bookingCompletionSucceeded = false;
 
           console.error(
             "[BookingInternalV2] full-payment auto completion failed",
@@ -2689,7 +2712,6 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
 
       const bookingIntentCompleted =
         financialPostingSucceeded &&
-        bookingCompletionSucceeded &&
         finishVerifiedBookingIntent(
           internalCreationScope,
           "internal-booking-v2",
@@ -2820,7 +2842,7 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
               continue;
             }
 
-            const freshRows = await listCoreBookableStaffForDate({
+            const freshRows = await listInternalBookableStaffForDate({
               serviceId: String(service.id || "").trim(),
               date: bookingDate,
               slotStepMin,
@@ -2946,6 +2968,7 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
     bufferMin,
     selectedSectionId,
     loadTimesForService,
+    listInternalBookableStaffForDate,
     activeDraftId,
     language,
   ]);
@@ -3007,7 +3030,23 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
     popup.focus();
   }, [createdPartyBookings, cart, scheduleByService, bookingDate, paymentType, paymentMethod, effectivePaidAmount, remainingAmount, cashAmount, cardAmount, transferAmount, selectedSectionId, discountSnapshot, bookingPriceForService]);
 
-  const resetCompletedBooking = useCallback(() => {
+  const resetCompletedBooking = useCallback(async () => {
+    const authUser = getAuth().currentUser;
+    const actorUid = String(authUser?.uid || "").trim();
+
+    if (!actorUid || hasActiveBookingIntent({
+      salonId: SALON_ID,
+      actorUid,
+      channel: "internal",
+    }, "internal-booking-v2")) {
+      setPostSaveWarning(
+        language === "en"
+          ? "Review and reconcile the previous booking before starting a new booking."
+          : "راجعي الحجز السابق ودفعاته قبل إنشاء حجز جديد."
+      );
+      return;
+    }
+
     setCart([]); setPriceAdjustments({}); setScheduleByService({}); setAvailableTimes({}); setSelectedClient(null);
     setCompanions([]); setAddingCompanion(false); setClientPickerOpen(true); setActivePartyClientKey("");
     setBookingDate(todayISO()); setShowPastDateConfirmation(false);
@@ -3017,7 +3056,7 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
     setDiscountMode("none"); setManualFixedDiscount(""); setManualPercentDiscount(""); setManualMaxDiscount("");
     setSelectedOfferByClientKey({}); setCouponInput(""); setCouponOffer(null); setCouponMessage("");
     setActiveDraftId("");
-  }, []);
+  }, [language]);
 
   return (
     <div className="bk2-page" data-booking-step={step} data-booking-mode={mode} dir={language === "en" ? "ltr" : "rtl"} lang={language}>
@@ -3468,7 +3507,7 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
                     />
                     {isPastBookingDate ? <p id="bk2-past-date-warning" className="bk2-past-date-warning" role="status">{t("أنت تقوم بإنشاء حجز بتاريخ سابق")}</p> : null}
                   </div>
-                  {!dayHours.enabled ? <p className="bk2-status-line">{t("الصالون مغلق في هذا اليوم حسب إعدادات الدوام.")}</p> : null}
+                  {!dayHours.enabled && !staffLoading && !Object.values(eligibleStaffByService).some(rows => rows.length > 0) ? <p className="bk2-status-line">{t("الصالون مغلق في هذا اليوم حسب إعدادات الدوام.")}</p> : null}
                   {staffLoading ? <p className="bk2-status-line is-loading">{t("جاري تحميل الموظفات...")}</p> : null}
                   {scheduleMessage ? <p className="bk2-status-line">{scheduleMessage}</p> : null}
                   <div className="bk2-party-schedule-groups">

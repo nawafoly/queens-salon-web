@@ -1,7 +1,7 @@
 /* MALIKAT Inventory Command Center — scoped, RTL-first, responsive */
 .inventory-command-center {
   --inv-ink: #172539;
-  --inv-muted: #6d7b8b;
+  --inv-muted: #526273;
   --inv-line: #e8edf3;
   --inv-surface: #fff;
   --inv-soft: #f7f9fc;
@@ -62,7 +62,7 @@
 .inventory-command-workspace-header { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; padding:25px 27px 19px; }
 .inventory-command-section-kicker { font-size:11px; font-weight:700; color:#a78353; }
 .inventory-command-workspace-header h3 { font-size:22px; font-weight:800; color:var(--inv-ink); margin:5px 0 0; }
-.inventory-command-workspace-hint { color:#8190a0; font-size:12px; display:inline-flex; align-items:center; gap:8px; }
+.inventory-command-workspace-hint { color:var(--inv-muted); font-size:12px; display:inline-flex; align-items:center; gap:8px; }
 .inventory-command-tabs { display:flex; gap:8px; min-width:0; width:100%; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; padding:4px 27px 15px; border-bottom:1px solid var(--inv-line); }
 .inventory-command-tab { flex:0 0 auto; border:1px solid transparent; background:#f4f6f9; color:#607185; font-weight:700; font-size:12px; white-space:nowrap; padding:11px 15px; min-height:42px; border-radius:11px; cursor:pointer; transition:background .18s,color .18s,box-shadow .18s; }
 .inventory-command-tab:hover { background:#eaf0f5; color:#24465b; }
@@ -93,8 +93,8 @@
 .inventory-command-link { background:none; border:0; color:#1a5870; text-decoration:underline; cursor:pointer; font-weight:700; }
 .inventory-command-table-wrap { border:1px solid var(--inv-line); border-radius:16px; overflow:hidden; }
 .inventory-command-table-heading { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding:18px 21px; background:#fbfcfe; border-bottom:1px solid var(--inv-line); }
-.inventory-command-table-heading h4 { margin:0 0 5px; font-size:15px; font-weight:800; }
-.inventory-command-table-heading p { margin:0; color:#82909d; font-size:12px; }
+.inventory-command-table-heading h4 { margin:0 0 5px; font-size:15px; font-weight:800; color: var(--inv-ink); }
+.inventory-command-table-heading p { margin:0; color:var(--inv-muted); font-size:12px; }
 .inventory-command-table-heading > span { color:#536e7f; background:#eef3f7; padding:6px 12px; border-radius:8px; font-size:12px; font-weight:700; }
 .inventory-command-table { width:100%; border-collapse:collapse; text-align:right; min-width:740px; font-size:13px; }
 .inventory-command-table th { font-size:12px; font-weight:750; background:#f8fafc; color:#738297; padding:15px 16px; white-space:nowrap; border-bottom:1px solid var(--inv-line); }
@@ -102,16 +102,16 @@
 .inventory-command-table tbody tr:last-child td { border-bottom:0; }
 .inventory-command-table tbody tr:hover { background:#fbfdfe; }
 .inventory-command-item-name { display:block; color:#24394d; font-size:13px; }
-.inventory-command-sku { display:block; color:#9aa5b1; margin-top:4px; font-size:11px; direction:ltr; text-align:right; }
+.inventory-command-sku { display:block; color:var(--inv-muted); margin-top:4px; font-size:11px; direction:ltr; text-align:right; }
 .inventory-command-stock { display:block; max-width:255px; line-height:1.5; overflow-wrap:anywhere; }
-.inventory-command-stock-total { display:block; margin-top:4px; color:#78909f; font-size:11px; }
+.inventory-command-stock-total { display:block; margin-top:4px; color:var(--inv-muted); font-size:11px; }
 .inventory-command-pill { display:inline-block; border-radius:999px; padding:5px 9px; font-weight:750; font-size:10px; white-space:nowrap; margin-top:4px; }
 .inventory-command-pill--success { background:#e7f7ee; color:#16745b; }
 .inventory-command-pill--warning { background:#fff1d9; color:#96631d; }
 .inventory-command-pill--muted { background:#eef1f5; color:#778698; }
 .inventory-command-edit { background:#fff; border:1px solid #d8e2eb; color:#3d6376; border-radius:9px; padding:8px 15px; font-size:12px; font-weight:700; cursor:pointer; }
 .inventory-command-edit:hover { background:#eaf2f7; }
-.inventory-command-footnote { display:flex; align-items:center; gap:8px; margin-top:17px; color:#8494a1; font-size:12px; line-height:1.7; }
+.inventory-command-footnote { display:flex; align-items:center; gap:8px; margin-top:17px; color:var(--inv-muted); font-size:12px; line-height:1.7; }
 @media (max-width:1050px) { .inventory-command-stats { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media (max-width:640px) {
   .inventory-command-hero { border-radius:18px; padding:22px 17px; }

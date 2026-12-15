@@ -8,6 +8,7 @@
 /* Fonts (مرة وحدة فقط) */
 @import url("https://fonts.googleapis.com/css2?family=Tajawal:wght@200;300;400;500;700;800;900&display=swap");
 @import url("https://fonts.googleapis.com/css2?family=Cairo:wght@200;300;400;500;600;700;800;900&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=El+Messiri:wght@600;700&display=swap");
 @import url("./styles/client-connect.css");
 
 /* ===========================
@@ -188,24 +189,37 @@ body {
   min-height: var(--qs-app-min-height, 100vh);
 }
 
-/* Public pages: unify primary button color to #253140 (exclude dashboard routes). */
+/* MALIKAT public brand tokens; shared by navigation, public pages and body portals. */
+:root {
+  --malikat-public-ink: #161616;
+  --malikat-public-hover: #292929;
+  --malikat-public-paper: #ffffff;
+  --malikat-public-bg: #f6f5f2;
+  --malikat-public-muted: #56534d;
+  --malikat-public-line: #e2ded5;
+  --malikat-public-gold: #8a671f;
+  --malikat-public-gold-light: #e5cf91;
+  --malikat-public-soft: #faf7ef;
+  --malikat-public-shadow: 0 4px 14px rgba(22,22,22,.06);
+}
+/* Public primary actions and compatibility tokens (dashboard excluded). */
 .app:not(.is-dashboard) {
-  --qs-accent: #253140;
-  --qs-accent-hover: #1f2a38;
-  --qs-wine: #253140;
-  --qs-burgundy: #253140;
-  --primary-color: #253140;
-  --bs-primary-color: #253140;
+  --qs-accent: var(--malikat-public-ink);
+  --qs-accent-hover: var(--malikat-public-hover);
+  --qs-wine: var(--malikat-public-ink);
+  --qs-burgundy: var(--malikat-public-ink);
+  --primary-color: var(--malikat-public-ink);
+  --bs-primary-color: var(--malikat-public-ink);
 }
 
-/* Any title using the wine utility should use #253140 on public pages */
+/* Any title using the wine utility should use var(--malikat-public-ink) on public pages */
 .app:not(.is-dashboard) .qs-wine:not(.contact-title-gradient) {
-  color: #253140 !important;
+  color: var(--malikat-public-ink) !important;
 }
 
 /* Contact heading gradient */
 .app:not(.is-dashboard) .contact-title-gradient {
-  background: linear-gradient(90deg, #0d0d0d, #253140);
+  background: linear-gradient(90deg, #0d0d0d, var(--malikat-public-ink));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent !important;
@@ -215,31 +229,31 @@ body {
 
 /* Public-specific custom buttons that do not use .btn-primary */
 .app:not(.is-dashboard) .about-page .qs-cv-btn {
-  background: #253140;
-  box-shadow: 0 12px 24px rgba(37, 49, 64, 0.22);
+  background: var(--malikat-public-ink);
+  box-shadow: 0 12px 24px rgba(22, 22, 22, 0.22);
 }
 
 .app:not(.is-dashboard) .about-page .qs-cv-btn:hover {
-  background: #1f2a38;
-  box-shadow: 0 16px 30px rgba(37, 49, 64, 0.3);
+  background: var(--malikat-public-hover);
+  box-shadow: 0 16px 30px rgba(22, 22, 22, 0.3);
 }
 
 /* Testimonials custom palette + primary actions */
 .app:not(.is-dashboard) .bs-testimonials {
-  --brand-primary: #253140;
-  --brand-primary-soft: rgba(37, 49, 64, 0.85);
+  --brand-primary: var(--malikat-public-ink);
+  --brand-primary-soft: rgba(22, 22, 22, 0.85);
 }
 
 .app:not(.is-dashboard) .bs-testimonials .bs-btn.primary,
 .app:not(.is-dashboard) .bs-testimonials .bs-send-btn,
 .app:not(.is-dashboard) .bs-testimonials .btn-confirm-large {
-  background: #253140;
+  background: var(--malikat-public-ink);
 }
 
 .app:not(.is-dashboard) .bs-testimonials .bs-btn.primary:hover,
 .app:not(.is-dashboard) .bs-testimonials .bs-send-btn:hover:not(:disabled),
 .app:not(.is-dashboard) .bs-testimonials .btn-confirm-large:hover {
-  background: #1f2a38;
+  background: var(--malikat-public-hover);
 }
 
 /* Track page CTA ("تتبع") inherits success styles with orange overrides; force brand color */
@@ -247,8 +261,8 @@ body {
 .app:not(.is-dashboard) .track-page .success-page .success-actions .success-btn.success-primary,
 .app:not(.is-dashboard) .track-page .success-page .success-actions .success-btn.success-primary:hover,
 .app:not(.is-dashboard) .track-page .success-page .success-actions .success-btn.success-primary:disabled {
-  background: linear-gradient(135deg, #253140, #2f3e51) !important;
-  border-color: #253140 !important;
+  background: linear-gradient(135deg, var(--malikat-public-ink), var(--malikat-public-hover)) !important;
+  border-color: var(--malikat-public-ink) !important;
 }
 
 .main-content {
@@ -491,7 +505,7 @@ body {
   padding: var(--qs-public-button-padding, 14px 34px);
   border: var(--qs-public-button-border, 1px solid rgba(37,49,64,0.55));
   border-radius: var(--qs-public-button-radius, 999px);
-  background: var(--qs-public-button-bg, linear-gradient(135deg, #253140 0%, #2f3e51 100%));
+  background: var(--qs-public-button-bg, linear-gradient(135deg, var(--malikat-public-ink) 0%, var(--malikat-public-hover) 100%));
   color: var(--qs-public-button-color, #ffffff);
   font-size: var(--qs-public-button-font-size, 16px);
   font-weight: var(--qs-public-button-font-weight, 900);
@@ -504,7 +518,7 @@ body {
 }
 
 .app.is-public :where(.services-cta-btn:hover, .offers-page .offers-cta-btn:hover) {
-  background: var(--qs-public-button-hover-bg, linear-gradient(135deg, #1f2a38 0%, #253140 100%));
+  background: var(--qs-public-button-hover-bg, linear-gradient(135deg, var(--malikat-public-hover) 0%, var(--malikat-public-ink) 100%));
   transform: var(--qs-public-button-hover-transform, translateY(-1px));
   box-shadow: var(--qs-public-button-hover-shadow, var(--qs-public-button-shadow, 0 14px 34px rgba(37,49,64,0.35)));
 }
@@ -1216,31 +1230,28 @@ textarea {
 
 /* ===== Navbar ===== */
 .navbar {
-  position: sticky;
+  position: relative;
   top: 0;
   z-index: 9999;
-  background: rgba(13, 13, 13, 0.55);
-  backdrop-filter: blur(16px) saturate(120%);
-  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  background: var(--malikat-public-ink);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   
   border-bottom: 1px solid rgba(255,255,255,0.10) !important;
   
   /* ✅ الحركة */
-  transform: translateY(0);
-  transition: transform 0.25s ease, box-shadow 0.25s ease, background 0.25s ease, padding 0.25s ease, border-color 0.25s ease;
-  will-change: transform;
+  transition: box-shadow 0.25s ease, background 0.25s ease, border-color 0.25s ease;
   
   padding: 0.7rem 1rem;
 }
 
 .navbar.scrolled {
-  background: rgba(13, 13, 13, 0.78);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  background: var(--malikat-public-ink);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
   border-bottom-color: rgba(255,255,255,0.14) !important;
 
   /* ✅ “يحسّسك يتحرك” */
-  transform: translateY(-6px);
-  padding: 0.55rem 1rem;
+  padding: 0.7rem 1rem;
 }
 
 
@@ -1296,7 +1307,7 @@ textarea {
 .navbar-toggler .bar {
   width: 100%;
   height: 3px;
-  background-color: var(--text-color);
+  background-color: var(--malikat-public-paper);
   margin: 3px 0;
   transition: all 0.3s ease;
 }
@@ -1314,26 +1325,29 @@ textarea {
 /* ===== Links ===== */
 .navbar-nav {
   display: flex;
-  gap: 1.2rem;
+  gap: clamp(4px, 1vw, 16px);
   align-items: center;
   flex-direction: row;
 }
 
 .navbar-nav a {
-  color: var(--text-color) !important;
+  color: var(--malikat-public-paper) !important;
+  -webkit-text-fill-color: var(--malikat-public-paper);
   font-weight: 500;
   text-decoration: none;
   transition: color 0.3s ease, background 0.2s ease;
   border-radius: 8px;
   padding: 6px 10px;
+  border: 1px solid transparent;
   white-space: nowrap;
 }
 
 .navbar-nav a:hover,
 .navbar-nav a.active {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--qs-offwhite);
-  border: 1px solid rgba(255,255,255,0.10);
+  background: rgba(229, 207, 145, 0.10);
+  color: var(--malikat-public-gold-light) !important;
+  -webkit-text-fill-color: var(--malikat-public-gold-light);
+  border: 1px solid rgba(229,207,145,.34);
 }
 
 
@@ -1352,7 +1366,8 @@ textarea {
   gap: 8px;
   font-weight: 500;
   font-size: 16px;
-  color: var(--text-color);
+  color: var(--malikat-public-paper);
+  -webkit-text-fill-color: var(--malikat-public-paper);
   cursor: pointer;
   font-family: "Tajawal", sans-serif;
   padding: 6px 10px;
@@ -1432,7 +1447,7 @@ textarea {
 /* ===========================
    Mobile (Panel Menu)
    =========================== */
-@media (max-width: 768px) {
+@media (max-width: 1024px) {
   .navbar-toggler {
     display: flex;
     width: 44px;
@@ -1442,7 +1457,7 @@ textarea {
   /* ✅ هنا نخلي الهيدر 3 عناصر: ☰ | لوقو | مستخدم */
   .navbar .container {
     display: grid;
-    grid-template-columns: 44px 1fr auto;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
     align-items: center;
     gap: 10px;
   }
@@ -1467,7 +1482,7 @@ textarea {
     inset-inline-start: 10px; /* ✅ يمين في RTL */
     inset-inline-end: auto;
     width: min(280px, calc(100vw - 24px));
-    background: rgba(13, 13, 13, 0.82);
+    background: var(--malikat-public-ink);
     -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
     border: 1px solid rgba(255,255,255,0.12);
@@ -1483,6 +1498,9 @@ textarea {
 
   .navbar-nav.open {
     display: flex;
+    max-height: calc(100dvh - 160px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .navbar-nav a {
@@ -1502,7 +1520,7 @@ textarea {
   }
 
   /* dropdown لا يطلع برا الشاشة */
-  .dropdown-menu {
+  .navbar .dropdown-menu {
     inset-inline-end: 0;
     min-width: 190px;
   }
@@ -1513,30 +1531,16 @@ textarea {
   .topbar {
     padding: 0.6rem 0.9rem;
   }
-  .navbar {
+  .navbar, .navbar.scrolled {
     padding: 0.6rem 0.9rem;
   }
   .navbar-logo {
-    width: 42px;
+    height: 42px;
+    width: auto;
   }
 }
 
 
-.navbar.scrolled{
-  transform: translateY(-6px);
-}
-
-.navbar.scrolled {
-  background: rgba(13, 13, 13, 0.78);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
-  border-bottom-color: rgba(255,255,255,0.14) !important;
-
-  /* ✅ لا ترفع الناف بار لفوق */
-  transform: translateY(0);
-
-  /* ✅ إحساس الحركة يكون من التخفيف */
-  padding: 0.55rem 1rem;
-}
 
 .dropdown-menu {
   background: rgba(20, 20, 20, 0.92);
@@ -1564,11 +1568,14 @@ textarea {
   object-fit: contain;
 }
 
-.navbar.is-hidden {
-  transform: translateY(-120%);
-  pointer-events: none;
-}
 
+
+/* Shared public navigation foreground; independent of page backgrounds. */
+.app.is-public .navbar .user-profile svg { color: var(--malikat-public-paper); }
+.app.is-public .navbar .user-profile:hover { background: rgba(255,255,255,.09); }
+.app.is-public .navbar :is(a,button):focus-visible { outline: 2px solid var(--malikat-public-gold-light); outline-offset: 2px; }
+.app.is-public .navbar .dropdown-menu { background: var(--malikat-public-ink); }
+.app.is-public .navbar .dropdown-menu a { -webkit-text-fill-color: var(--malikat-public-paper); }
 
 /* =========================================================
    Source: src/styles/Footer.css
@@ -2108,8 +2115,8 @@ textarea {
    ======================================== */
 
    .heroV2 {
-    --hero-primary: var(--qs-wine);
-    --hero-secondary: var(--qs-gray-700);
+    --hero-primary: var(--malikat-public-gold-light);
+    --hero-secondary: var(--malikat-public-paper);
     --hero-accent: var(--qs-gray-500);
     --hero-text: var(--qs-offwhite);
     --hero-bg: var(--qs-black);
@@ -2145,13 +2152,7 @@ textarea {
     inset: 0;
     z-index: 1;
     pointer-events: none;
-    background: linear-gradient(
-      90deg,
-      rgba(13,13,13,0.90) 0%,
-      rgba(13,13,13,0.75) 45%,
-      rgba(13,13,13,0.35) 75%,
-      rgba(13,13,13,0.00) 100%
-    );
+    background: linear-gradient(270deg, rgba(13,13,13,.88) 0%, rgba(13,13,13,.80) 42%, rgba(13,13,13,.56) 72%, rgba(13,13,13,.24) 100%);
   }
   
   /* ✅ Light pulse (رجعناه مثل القديم) */
@@ -2194,8 +2195,9 @@ textarea {
   
   /* Title */
   .heroV2__title {
+    font-family: "El Messiri", "Tajawal", "Cairo", sans-serif;
     font-size: clamp(2.05rem, 4.6vw, 3.2rem);
-    font-weight: 800;
+    font-weight: 700;
     color: #fff;
     line-height: 1.25;
     text-shadow:
@@ -2205,20 +2207,8 @@ textarea {
   
   /* ✅ Brand shimmer (نفس القديم) */
   .heroV2__brand {
-    background: linear-gradient(
-      135deg,
-      var(--hero-primary) 0%,
-      var(--hero-secondary) 50%,
-      var(--hero-primary) 0%
-    );
-    background-size: 200% 200%;
-    animation: gradient-shift 10s ease infinite;
-  
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-  
-    text-shadow: 0 2px 8px rgba(0,0,0,0.3);
+    color: var(--hero-primary);
+    text-shadow: none;
   }
   
   
@@ -2226,6 +2216,7 @@ textarea {
      ✅ Simple Age Line (خفيف جداً)
   ========================================= */
   .heroV2__ageLine{
+    font-family: "El Messiri", "Tajawal", "Cairo", sans-serif;
     margin-top: 22px;   /* ✅ كان 12 → خليناه أوسع */
   
     display: inline-block;
@@ -2237,7 +2228,7 @@ textarea {
   
     /* ✅ نص واضح */
     font-size: 1.05rem;
-    font-weight: 700;
+    font-weight: 600;
     color: #F5F5F4;
   
     /* نفس نعومة العنوان */
@@ -2254,9 +2245,9 @@ textarea {
   
   
   .heroV2__ageText{
-    font-weight: 900;
+    font-weight: 700;
     font-size: 1.35rem;
-    letter-spacing: 0.5px;
+    letter-spacing: normal;
     display: inline-block;
   }
   
@@ -2327,21 +2318,6 @@ textarea {
       align-items: center;
     }
 
-    .heroV2__overlay {
-      background:
-        linear-gradient(
-          270deg,
-          rgba(8, 8, 10, 0.95) 0%,
-          rgba(8, 8, 10, 0.84) 42%,
-          rgba(8, 8, 10, 0.56) 72%,
-          rgba(8, 8, 10, 0.24) 100%
-        ),
-        linear-gradient(
-          0deg,
-          rgba(8, 8, 10, 0.52) 0%,
-          rgba(8, 8, 10, 0) 48%
-        );
-    }
 
     .heroV2__container {
       display: flex;
@@ -2358,9 +2334,10 @@ textarea {
     }
 
     .heroV2__title {
+    font-family: "El Messiri", "Tajawal", "Cairo", sans-serif;
       margin: 0;
       font-size: clamp(2.1rem, 9.6vw, 2.8rem);
-      font-weight: 900;
+      font-weight: 700;
       line-height: 1.28;
       color: #ffffff;
       text-shadow:
@@ -2368,22 +2345,9 @@ textarea {
         0 12px 34px rgba(0, 0, 0, 0.64);
     }
 
-    .heroV2__brand {
-      background:
-        linear-gradient(
-          135deg,
-          #ffffff 0%,
-          #efbfd2 52%,
-          #ffffff 100%
-        );
-      background-size: 200% 200%;
-      -webkit-background-clip: text;
-      background-clip: text;
-      -webkit-text-fill-color: transparent;
-      text-shadow: none;
-    }
 
     .heroV2__ageLine {
+    font-family: "El Messiri", "Tajawal", "Cairo", sans-serif;
       margin-top: 18px;
       font-size: 1rem;
       color: #ffffff;
@@ -2397,6 +2361,57 @@ textarea {
     }
   }
 
+
+/* Hero text has explicit light foreground, even when public utility classes are present. */
+.app.is-public .heroV2 .heroV2__title,
+.app.is-public .heroV2 .heroV2__ageLine,
+.app.is-public .heroV2 .heroV2__agePrefix {
+  color: var(--malikat-public-paper) !important;
+  -webkit-text-fill-color: var(--malikat-public-paper) !important;
+}
+/* MALIKAT_HERO_WORDMARK_V38: original Arabic wordmark silhouette and readable diagonal gold sweep. */
+.app.is-public .heroV2 .heroV2__brand,
+.app.is-public .heroV2 .heroV2__ageText {
+  display: inline-block;
+  color: #B18B3E !important;
+  background: linear-gradient(135deg, rgba(196, 187, 170, .66) 0%, #B18B3E 50%, rgba(196, 187, 170, .66) 50%);
+  background-size: 200% 200%;
+  background-position: 0% 50%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent !important;
+  animation: gradient-shift 10s ease infinite;
+  text-shadow: none;
+}
+@supports ((mask-image: url("./assets/malikat-ar-wordmark-mask.png")) or (-webkit-mask-image: url("./assets/malikat-ar-wordmark-mask.png"))) {
+.app.is-public .heroV2 h1.heroV2__title > .heroV2__brand {
+  box-sizing: border-box;
+  width: 2.55em;
+  height: 1.12em;
+  max-width: 100%;
+  line-height: 1;
+  vertical-align: -.13em;
+  white-space: nowrap;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  -webkit-mask: url("./assets/malikat-ar-wordmark-mask.png") center / contain no-repeat;
+  mask: url("./assets/malikat-ar-wordmark-mask.png") center / contain no-repeat;
+}
+}
+@media (prefers-reduced-motion: reduce) {
+  .app.is-public .heroV2 .heroV2__brand,
+  .app.is-public .heroV2 .heroV2__ageText {
+    animation: none;
+    background: none;
+    -webkit-text-fill-color: #B18B3E !important;
+  }
+  @supports ((mask-image: url("./assets/malikat-ar-wordmark-mask.png")) or (-webkit-mask-image: url("./assets/malikat-ar-wordmark-mask.png"))) {
+  .app.is-public .heroV2 h1.heroV2__title > .heroV2__brand {
+    background: #B18B3E;
+    -webkit-text-fill-color: transparent !important;
+  }
+  }
+}
 
 /* =========================================================
    Source: src/styles/Features.css
@@ -2592,7 +2607,7 @@ textarea {
   text-align: center;
   font-size: clamp(1.6rem, 3.4vw, 2.25rem);
   font-weight: 900;
-  color: #253140;
+  color: var(--malikat-public-ink);
   margin: 0 0 12px;
   letter-spacing: -0.4px;
 }
@@ -3053,7 +3068,7 @@ textarea {
   --qs-public-button-min-height: 52px;
   --qs-public-button-radius: 999px;
   --qs-public-button-border: 1px solid rgba(37,49,64,0.55);
-  --qs-public-button-bg: linear-gradient(135deg, #253140 0%, #2f3e51 100%);
+  --qs-public-button-bg: linear-gradient(135deg, var(--malikat-public-ink) 0%, var(--malikat-public-hover) 100%);
   --qs-public-button-color: #ffffff;
   --qs-public-button-font-size: 16px;
   --qs-public-button-font-weight: 900;
@@ -3063,7 +3078,7 @@ textarea {
 }
 
 .services-cta-btn:hover{
-  --qs-public-button-hover-bg: linear-gradient(135deg, #1f2a38 0%, #253140 100%);
+  --qs-public-button-hover-bg: linear-gradient(135deg, var(--malikat-public-hover) 0%, var(--malikat-public-ink) 100%);
   --qs-public-button-hover-transform: translateY(-1px);
 }
 
@@ -3814,7 +3829,7 @@ textarea {
   --qs-public-button-min-height: 52px;
   --qs-public-button-radius: 999px;
   --qs-public-button-border: 1px solid rgba(37,49,64,0.55);
-  --qs-public-button-bg: linear-gradient(135deg, #253140 0%, #2f3e51 100%);
+  --qs-public-button-bg: linear-gradient(135deg, var(--malikat-public-ink) 0%, var(--malikat-public-hover) 100%);
   --qs-public-button-color: #ffffff;
   --qs-public-button-font-size: 16px;
   --qs-public-button-font-weight: 900;
@@ -4271,7 +4286,7 @@ textarea {
   min-height: 52px;
   border-radius: 999px !important;
   border: 1px solid rgba(37, 49, 64, 0.18);
-  background: linear-gradient(135deg, #253140 0%, #1f2a38 100%) !important;
+  background: linear-gradient(135deg, var(--malikat-public-ink) 0%, var(--malikat-public-hover) 100%) !important;
   color: #fff !important;
   font-weight: 900;
   font-size: 1.1rem;
@@ -4279,7 +4294,7 @@ textarea {
 }
 
 .offers-page .offer-card-enhanced .btn.btn-primary:hover{
-  background: linear-gradient(135deg, #1f2a38 0%, #1b2432 100%) !important;
+  background: linear-gradient(135deg, var(--malikat-public-hover) 0%, #1b2432 100%) !important;
 }
 
 @media (max-width: 768px){
@@ -4708,7 +4723,7 @@ textarea {
 .bs-testimonials-title {
   --qs-public-title-size: 1.8rem;
   --qs-public-title-weight: 900;
-  --qs-public-title-color: #253140;
+  --qs-public-title-color: var(--malikat-public-ink);
   --qs-public-title-margin: 0;
 }
 
@@ -5261,7 +5276,7 @@ textarea {
 .about-page .section-title{
   font-size: 1.85rem;
   font-weight: 900;
-  color: #253140;
+  color: var(--malikat-public-ink);
   margin-bottom: 0.35rem;
   text-align: center;
 }
@@ -5325,7 +5340,7 @@ textarea {
 .about-page .about-title{
   font-size: 2rem;
   font-weight: 900;
-  color: #253140;
+  color: var(--malikat-public-ink);
   letter-spacing: 0.2px;
 }
 
@@ -5711,7 +5726,7 @@ textarea {
 .contact-title {
   font-size: 2.2rem;
   font-weight: 900;
-  color: #253140;
+  color: var(--malikat-public-ink);
   text-align: center !important;
   width: 100%;
   display: block;
@@ -5722,8 +5737,8 @@ textarea {
 /* ✅ بدل ما نخرب text-center لكل الموقع */
 .contact-title-gradient {
   background: none;
-  color: #253140;
-  -webkit-text-fill-color: #253140;
+  color: var(--malikat-public-ink);
+  -webkit-text-fill-color: var(--malikat-public-ink);
   letter-spacing: 0.4px;
 }
 
@@ -5825,7 +5840,7 @@ textarea {
 
 /* زر الإرسال */
 .btn-submit-enhanced {
-  background: #253140;
+  background: var(--malikat-public-ink);
   color: #fff !important;
   font-weight: 800;
   font-size: 1.05rem;
@@ -5845,7 +5860,7 @@ textarea {
 }
 
 .btn-submit-enhanced:hover {
-  background: #1f2a38;
+  background: var(--malikat-public-hover);
   transform: translateY(-1px);
   box-shadow: 0 18px 42px rgba(37, 49, 64, 0.30);
 }
@@ -5927,7 +5942,7 @@ textarea {
 .contact-map-title {
   text-align: center;
   margin-bottom: 16px;
-  color: #253140;
+  color: var(--malikat-public-ink);
   font-weight: 800;
   letter-spacing: 0.2px;
 }
@@ -5951,7 +5966,7 @@ textarea {
   .contact-title {
   font-size: 2.2rem;
   font-weight: 900;
-  color: #253140;
+  color: var(--malikat-public-ink);
   text-align: center !important;
   width: 100%;
   display: block;

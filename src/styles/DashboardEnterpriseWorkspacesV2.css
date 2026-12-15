@@ -592,6 +592,11 @@
   grid-template-columns: minmax(0, 1.05fr) minmax(360px, 0.95fr);
   gap: 18px;
 }
+@media (max-width: 1199.98px) {
+  .dashboard-skin.madan-admin-shell.is-enterprise-workspace-route .day-audit-v2-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 
 .dashboard-skin.madan-admin-shell.is-enterprise-workspace-route .day-audit-v2-amount-field {
   display: grid;

@@ -272,6 +272,10 @@ function attendanceCalendarDisplayStatus(day: AttendanceCalendarDayLiveV2) {
   if (day.employmentState === "post_employment") return "بعد انتهاء الخدمة";
   const visualState = attendanceCalendarVisualState(day);
 
+  // MALIKAT_REST_ASSIGNMENT_CALENDAR_V1
+  if (visualState === "rest_assignment") {
+    return day.specialDay?.label || "تكليف يوم الراحة";
+  }
   if (visualState === "rest_work") return "دوام في راحة أسبوعية";
   if (visualState === "partial") return "غير مكتمل";
   if (visualState === "absent") return "غياب";
@@ -312,7 +316,7 @@ function attendanceCalendarVisualState(day: AttendanceCalendarDayLiveV2) {
     if (day.row?.weeklyRestTone === "partial" || hasIn || hasOut) {
       return "partial";
     }
-    return kind === "weekly_off" ? "rest" : "neutral";
+    return kind === "weekly_off" ? "rest" : "rest_assignment";
   }
 
   if (kind === "rest" || kind === "exception_off") return "rest";
@@ -332,6 +336,9 @@ function attendanceCalendarVisualState(day: AttendanceCalendarDayLiveV2) {
 }
 
 function attendanceCalendarCompactStatus(day: AttendanceCalendarDayLiveV2) {
+  if (attendanceCalendarVisualState(day) === "rest_assignment") {
+    return "تكليف";
+  }
   return compactAttendanceStatus(
     attendanceCalendarDisplayStatus(day),
     day.interactive,
@@ -1436,6 +1443,7 @@ export function EmployeeAttendanceTabLiveV2({
                 <span data-status="غير مكتمل" data-attendance-state="partial"><i />{t("غير مكتمل")}</span>
                 <span data-status="غياب" data-attendance-state="absent"><i />{t("غياب")}</span>
                 <span data-attendance-state="exempt"><i />{t("معفى من البصمة")}</span>
+                <span data-attendance-state="rest_assignment"><i />{tr("تكليف", "Assigned")}</span>
                 <span data-status="دوام في راحة أسبوعية" data-attendance-state="rest_work"><i />{t("دوام في راحة")}</span>
                 <span data-leave-type="weekly_rest" data-attendance-state="rest"><i />{t("راحة أسبوعية")}</span>
                 <span data-leave-type="compensatory" data-attendance-state="leave"><i />{t("إجازة تعويضية")}</span>

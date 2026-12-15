@@ -105,8 +105,9 @@
 }
 
 .dashboard-v2 .dsv2-payroll-page .payroll-export-option input {
-  width: 16px;
-  height: 16px;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
   margin: 0;
   accent-color: var(--dsv2-gold);
 }
@@ -1660,9 +1661,10 @@ body > .dashboard-v2.payroll-modal-backdrop {
 
 .dashboard-v2 .dsv2-payroll-page .payroll-employee-cell > small {
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  white-space: normal;
 }
 
 .dashboard-v2 .dsv2-payroll-page .payroll-money-cell,

@@ -1,3 +1,4 @@
+import { useDashboardToastV2 } from "../../components/dashboard-v2";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DashboardSelectBridgeV2 } from "../../components/dashboard-v2";
 import { useEmployeeLanguage } from "./employeeLanguage";
@@ -212,6 +213,26 @@ export default function LeaveRestManagementPanel({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
+  const { pushToast } = useDashboardToastV2();
+
+  function notifySaved(description: string) {
+    setMessage("");
+    pushToast({
+      title: tr("\u062a\u0645\u062a \u0627\u0644\u0639\u0645\u0644\u064a\u0629 \u0628\u0646\u062c\u0627\u062d", "Operation completed successfully"),
+      description,
+      tone: "success",
+    });
+  }
+
+  function notifyFailure(description: string) {
+    setMessage("");
+    pushToast({
+      title: tr("\u062a\u0639\u0630\u0631 \u0625\u0643\u0645\u0627\u0644 \u0627\u0644\u0639\u0645\u0644\u064a\u0629", "Operation failed"),
+      description,
+      tone: "danger",
+    });
+  }
+
 
   // ANNUAL_LEAVE_SERVICE_START_GOSI_BRIDGE_V1
   // GOSI is an initial suggestion only.
@@ -598,11 +619,11 @@ export default function LeaveRestManagementPanel({
 
         await load();
 
-        setMessage(
+        notifySaved(
           "تم حفظ تاريخ بداية الخدمة وأصبح المرجع الموحد لحساب الإجازة السنوية."
         );
       } catch (error) {
-        setMessage(
+        notifyFailure(
           humanError(error)
         );
       } finally {
@@ -706,11 +727,11 @@ export default function LeaveRestManagementPanel({
 
         await load();
 
-        setMessage(
+        notifySaved(
           "تم تسجيل الاستخدام السابق واحتساب الرصيد المتبقي تلقائيًا."
         );
       } catch (error) {
-        setMessage(
+        notifyFailure(
           humanError(error)
         );
       } finally {
@@ -773,11 +794,11 @@ export default function LeaveRestManagementPanel({
 
         await load();
 
-        setMessage(
+        notifySaved(
           "تم تسجيل الرصيد التاريخي للراحة التعويضية في السجل الموحد."
         );
       } catch (error) {
-        setMessage(
+        notifyFailure(
           humanError(error)
         );
       } finally {
@@ -859,13 +880,13 @@ export default function LeaveRestManagementPanel({
 
         await load();
 
-        setMessage(
+        notifySaved(
           annualAdjustmentAction === "add"
             ? "تمت إضافة التسوية إلى رصيد الإجازة السنوية."
             : "تم خصم التسوية من رصيد الإجازة السنوية."
         );
       } catch (error) {
-        setMessage(
+        notifyFailure(
           humanError(error)
         );
       } finally {
@@ -941,14 +962,14 @@ export default function LeaveRestManagementPanel({
 
         await load();
 
-        setMessage(
+        notifySaved(
           weeklyRestAdjustmentAction ===
             "credit"
             ? "تمت إضافة التسوية إلى رصيد الراحة التعويضية."
             : "تم خصم التسوية من رصيد الراحة التعويضية."
         );
       } catch (error) {
-        setMessage(
+        notifyFailure(
           humanError(error)
         );
       } finally {
@@ -978,12 +999,12 @@ export default function LeaveRestManagementPanel({
         }
       );
       setRecallReason("");
-      setMessage(
+      notifySaved(
         "تم تسجيل الاستدعاء وإعادة يوم واحد إلى رصيد الإجازة السنوية."
       );
       await load();
     } catch (error) {
-      setMessage(humanError(error));
+      notifyFailure(humanError(error));
     } finally {
       setSaving(false);
     }
@@ -1003,10 +1024,10 @@ export default function LeaveRestManagementPanel({
         recall.id,
         reason.trim()
       );
-      setMessage("تم إلغاء الاستدعاء.");
+      notifySaved("تم إلغاء الاستدعاء.");
       await load();
     } catch (error) {
-      setMessage(humanError(error));
+      notifyFailure(humanError(error));
     } finally {
       setSaving(false);
     }
@@ -1154,13 +1175,24 @@ export default function LeaveRestManagementPanel({
         );
       }
 
-      setMessage(nextMessage);
+      if (
+        result.assignmentStateFresh &&
+        result.assignment.status !== "cancelled" &&
+        (
+          result.assignment.status === "assigned" ||
+          result.reconciliation.fullyCompleted
+        )
+      ) {
+        notifySaved(nextMessage);
+      } else {
+        setMessage(nextMessage);
+      }
 
       window.dispatchEvent(
         new Event("queens:staff-updated")
       );
     } catch (error) {
-      setMessage(humanError(error));
+      notifyFailure(humanError(error));
     } finally {
       weeklyRestWorkSubmittingRef.current = false;
       setSaving(false);
@@ -1181,10 +1213,10 @@ export default function LeaveRestManagementPanel({
         employeeId,
         reason.trim()
       );
-      setMessage("تم إلغاء التكليف.");
+      notifySaved("تم إلغاء التكليف.");
       await load();
     } catch (error) {
-      setMessage(humanError(error));
+      notifyFailure(humanError(error));
     } finally {
       setSaving(false);
     }

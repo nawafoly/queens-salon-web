@@ -18,7 +18,7 @@
 
 .dashboard-v2 .dsv2-customers-eyebrow {
   margin: 0 0 var(--dsv2-space-1);
-  color: var(--dsv2-gold);
+  color: var(--dsv2-gold-text);
   font-size: 0.68rem;
   font-weight: 950;
 }
@@ -320,6 +320,7 @@
 
 .dashboard-v2 .dsv2-customers-mobile-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--dsv2-space-3);
 }
 
@@ -370,7 +371,7 @@
 .dashboard-v2 .dsv2-customers-mobile-card dl > div,
 .dashboard-v2 .dsv2-customers-history-mobile dl > div {
   display: grid;
-  grid-template-columns: 108px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 108px) minmax(0, 1fr);
   gap: var(--dsv2-space-2);
   padding-block: var(--dsv2-space-2);
   border-bottom: 1px solid var(--dsv2-divider);
@@ -379,6 +380,7 @@
 .dashboard-v2 .dsv2-customers-mobile-card dd,
 .dashboard-v2 .dsv2-customers-history-mobile dd {
   text-align: end;
+  overflow-wrap: anywhere;
 }
 
 .dashboard-v2 .dsv2-customers-empty-state {
@@ -820,6 +822,16 @@
 
   .dashboard-v2 .dsv2-customers-clear-filters {
     justify-self: start;
+  }
+}
+
+@media (min-width: 981px) and (max-width: 1200px) {
+  .dashboard-v2 .dsv2-customers-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dashboard-v2 .dsv2-customers-toolbar-actions {
+    flex-wrap: wrap;
   }
 }
 

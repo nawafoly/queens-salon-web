@@ -39,9 +39,6 @@ const Navbar: React.FC<NavbarProps> = ({ authUser, currentRole, currentUserName 
 
   // ✅ scroll states
   const [hasScrolled, setHasScrolled] = useState(false);
-  const [isHidden, setIsHidden] = useState(false);
-  const lastScrollY = useRef(0);
-  const lastScrollTarget = useRef<EventTarget | "page" | null>(null);
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -50,7 +47,6 @@ const Navbar: React.FC<NavbarProps> = ({ authUser, currentRole, currentUserName 
   const navMenuRef = useRef<HTMLElement>(null);
 
   const isInDashboard = location.pathname.startsWith("/dashboard");
-  const isChatPage = location.pathname.startsWith("/chat");
 
   useEffect(() => {
     const roleNow = normalizeRole(currentRole);
@@ -65,90 +61,32 @@ const Navbar: React.FC<NavbarProps> = ({ authUser, currentRole, currentUserName 
   useEffect(() => {
     setIsDropdownOpen(false);
     setIsMenuOpen(false);
-    setIsHidden(false);
+    setHasScrolled(false);
   }, [location.pathname]);
 
   useEffect(() => {
     if (isInDashboard) setIsMenuOpen(false);
   }, [isInDashboard]);
 
-  // ✅ track scroll for "scrolled" styling + hide/show on direction
+  // The shared shell owns sticky positioning. Scrolling changes only the shadow.
   useEffect(() => {
-    let ticking = false;
-
-    const getScrollTop = (target?: EventTarget | null) => {
-      if (target instanceof Element) {
-        const el = target as HTMLElement;
-        const style = window.getComputedStyle(el);
-        const overflowY = style.overflowY;
-        const isScrollable =
-          (overflowY === "auto" || overflowY === "scroll") &&
-          el.scrollHeight > el.clientHeight;
-        if (isScrollable) return el.scrollTop;
-      }
-
-      const scroller = document.scrollingElement || document.documentElement;
-      return scroller?.scrollTop ?? window.scrollY;
+    let frame = 0;
+    const onScroll = (event?: Event) => {
+      const target = event?.target;
+      const element = target instanceof Element ? target : document.scrollingElement;
+      const y = Math.max(element?.scrollTop ?? 0, window.scrollY || 0);
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => setHasScrolled(y > 10));
     };
-
-    const normalizeTarget = (target?: EventTarget | null) => {
-      if (!target) return "page";
-      if (target === window) return "page";
-      if (target === document || target === document.documentElement || target === document.body) {
-        return "page";
-      }
-      return target;
-    };
-
-    const onScroll = (e?: Event) => {
-      if (ticking) return;
-      ticking = true;
-
-      requestAnimationFrame(() => {
-        const target = normalizeTarget(e?.target ?? null);
-        const y = target === "page" ? getScrollTop(null) : getScrollTop(target);
-        setHasScrolled(y > 10);
-
-        // Keep navbar always visible on chat page.
-        if (isChatPage) {
-          setIsHidden(false);
-          lastScrollTarget.current = target;
-          lastScrollY.current = y;
-          ticking = false;
-          return;
-        }
-
-        if (target !== lastScrollTarget.current) {
-          lastScrollTarget.current = target;
-          lastScrollY.current = y;
-          ticking = false;
-          return;
-        }
-
-        const delta = y - lastScrollY.current;
-
-        if (y <= 20) {
-          setIsHidden(false);
-        } else if (delta > 1) {
-          setIsHidden(true);
-        } else if (delta < -1) {
-          setIsHidden(false);
-        }
-
-        lastScrollY.current = y;
-        ticking = false;
-      });
-    };
-
-    lastScrollY.current = getScrollTop(null);
-    lastScrollTarget.current = null;
+    onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     document.addEventListener("scroll", onScroll, { passive: true, capture: true });
     return () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("scroll", onScroll);
       document.removeEventListener("scroll", onScroll, true);
     };
-  }, [isChatPage]);
+  }, [location.pathname]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -301,7 +239,7 @@ const Navbar: React.FC<NavbarProps> = ({ authUser, currentRole, currentUserName 
 
   return (
     <header
-      className={`navbar ${hasScrolled ? "scrolled" : ""} ${isHidden && !isChatPage ? "is-hidden" : ""}`}
+      className={`navbar ${hasScrolled ? "scrolled" : ""}`}
     >
       <div className="container">
         <div className="nav-main-group">
@@ -309,7 +247,10 @@ const Navbar: React.FC<NavbarProps> = ({ authUser, currentRole, currentUserName 
             <button
               className={`navbar-toggler ${isMenuOpen ? "open" : ""}`}
               onClick={() => setIsMenuOpen((prev) => !prev)}
-              aria-label="Toggle navigation"
+              type="button"
+              aria-label="القائمة"
+              aria-expanded={isMenuOpen}
+              aria-controls="malikat-public-navigation"
             >
               <span className="bar"></span>
               <span className="bar"></span>
@@ -317,7 +258,7 @@ const Navbar: React.FC<NavbarProps> = ({ authUser, currentRole, currentUserName 
             </button>
           )}
 
-          <nav ref={navMenuRef} className={`navbar-nav ${isMenuOpen ? "open" : ""}`}>
+          <nav id="malikat-public-navigation" ref={navMenuRef} className={`navbar-nav ${isMenuOpen ? "open" : ""}`}>
             {navLinks.map((link) => (
               <Link
                 key={link.path}

@@ -6,6 +6,7 @@
 :where(.dashboard-v2, .bookings-v2-modal-overlay) {
   /* Brand palette approved for the dashboard. */
   --dsv2-gold: #d9a50b;
+  --dsv2-gold-text: #806000;
   --dsv2-gold-rgb: 217, 165, 11;
   --dsv2-black: #05080d;
   --dsv2-black-rgb: 5, 8, 13;
@@ -27,7 +28,7 @@
   --dsv2-accent: var(--dsv2-gold);
   --dsv2-success: var(--dsv2-green);
   --dsv2-danger: var(--dsv2-burgundy);
-  --dsv2-warning: #9b6a00;
+  --dsv2-warning: #805600;
   --dsv2-info: #245d76;
 
   /* Surfaces. */

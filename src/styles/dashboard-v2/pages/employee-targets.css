@@ -14,7 +14,7 @@
 
 .dashboard-v2 .dsv2-targets-eyebrow {
   margin: 0 0 var(--dsv2-space-1);
-  color: var(--dsv2-gold);
+  color: var(--dsv2-gold-text);
   font-size: 0.68rem;
   font-weight: 950;
   letter-spacing: 0;
@@ -46,7 +46,7 @@
 
 .dashboard-v2 .dsv2-targets-period svg,
 .dashboard-v2 .dsv2-targets-period span {
-  color: var(--dsv2-gold);
+  color: var(--dsv2-gold-text);
   font-weight: 950;
 }
 
@@ -219,7 +219,7 @@
 }
 
 .dashboard-v2 .dsv2-targets-mobile-card header > span {
-  color: var(--dsv2-gold);
+  color: var(--dsv2-gold-text);
   font-weight: 950;
   white-space: nowrap;
 }
@@ -453,7 +453,7 @@
 }
 
 .dashboard-v2 .dsv2-targets-ledger-list span {
-  color: var(--dsv2-gold);
+  color: var(--dsv2-gold-text);
   font-weight: 950;
   white-space: nowrap;
 }

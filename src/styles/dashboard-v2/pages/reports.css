@@ -347,7 +347,7 @@
 }
 
 .dashboard-v2 .dsv2-reports-page .chart-eyebrow {
-  color: var(--dsv2-gold);
+  color: var(--dsv2-gold-text);
   font-size: 0.62rem;
   font-weight: 950;
 }
@@ -652,6 +652,7 @@
 
 .dashboard-v2 .dsv2-reports-page .chart-empty-v2 p {
   margin: 0;
+  color: var(--dsv2-muted);
   font-size: 0.67rem;
   font-weight: 700;
 }

@@ -31,7 +31,7 @@
 .dashboard-v2 .dsv2-ew-tab-head__eyebrow {
   display: block;
   margin-block-end: 6px;
-  color: var(--dsv2-gold);
+  color: var(--dsv2-gold-text);
   font-size: 0.78rem;
   font-weight: 850;
   letter-spacing: 0.02em;
@@ -2909,4 +2909,24 @@
 }
 .dashboard-v2 .dsv2-shift-templates-only .dsv2-ew-table-wrap {
   overflow-x: auto;
+}
+
+/* Scheduled rest assignment: semantic state, not weekly-rest display text. */
+.dashboard-v2 .dsv2-employee-workspace .dsv2-ew-attendance-month-grid
+.dsv2-ew-calendar__day[data-attendance-state="rest_assignment"]:not([data-employment-state="pre_employment"]):not([data-employment-state="post_employment"]) {
+  --attendance-state-accent: #785711;
+  background: #fdf5df;
+  border-color: #c9a34e;
+  color: #785711;
+  box-shadow: inset 0 -3px 0 #c9a34e;
+}
+
+.dashboard-v2 .dsv2-employee-workspace .dsv2-ew-calendar-legend > span[data-attendance-state="rest_assignment"] {
+  color: #785711;
+}
+
+.dashboard-v2 .dsv2-employee-workspace .dsv2-ew-calendar-legend > span[data-attendance-state="rest_assignment"] i,
+.dashboard-v2 .dsv2-employee-workspace .dsv2-ew-calendar__day[data-attendance-state="rest_assignment"] .dsv2-ew-calendar__mobile-dot {
+  background: #785711;
+  border-color: #785711;
 }

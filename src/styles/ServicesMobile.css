@@ -1,13 +1,13 @@
 .services-page {
   --services-ink: #0d0d0d;
-  --services-muted: #515659;
-  --services-wine: #253140;
-  --services-wine-deep: #1f2a38;
-  --services-gold: #253140;
-  --services-gold-light: #e6ddd7;
+  --services-muted: var(--malikat-public-muted);
+  --services-wine: var(--malikat-public-ink);
+  --services-wine-deep: var(--malikat-public-ink);
+  --services-gold: var(--malikat-public-ink);
+  --services-gold-light: var(--malikat-public-line);
   --services-surface: #ffffff;
-  --services-canvas: #f5f5f4;
-  --services-line: rgba(37, 49, 64, 0.12);
+  --services-canvas: var(--malikat-public-bg);
+  --services-line: rgba(22, 22, 22, 0.12);
   min-height: 100vh;
   overflow: hidden;
   color: var(--services-ink);
@@ -31,7 +31,7 @@
   overflow: hidden;
   background:
     radial-gradient(circle at 12% 18%, rgba(255, 255, 255, 0.13), transparent 24rem),
-    linear-gradient(128deg, #1f2a38 0%, #253140 56%, #2f3e51 100%);
+    linear-gradient(128deg, var(--malikat-public-ink) 0%, var(--malikat-public-ink) 56%, var(--malikat-public-hover) 100%);
 }
 
 .services-hero::after {
@@ -142,13 +142,13 @@
 
 .services-primary-action {
   border: 1px solid rgba(255, 255, 255, 0.64);
-  color: #253140;
-  background: linear-gradient(135deg, #ffffff, #f5f5f4);
+  color: var(--malikat-public-ink);
+  background: linear-gradient(135deg, #ffffff, var(--malikat-public-bg));
   box-shadow: 0 16px 38px rgba(13, 13, 13, 0.22);
 }
 
 .services-primary-action:hover {
-  color: #253140;
+  color: var(--malikat-public-ink);
   transform: translateY(-2px);
   box-shadow: 0 20px 46px rgba(13, 13, 13, 0.28);
 }
@@ -234,10 +234,10 @@
   margin-top: -76px;
   margin-bottom: 28px;
   padding: 18px;
-  border: 1px solid rgba(37, 49, 64, 0.1);
+  border: 1px solid rgba(22, 22, 22, 0.1);
   border-radius: 24px;
   background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 22px 55px rgba(37, 49, 64, 0.12);
+  box-shadow: 0 22px 55px rgba(22, 22, 22, 0.12);
   backdrop-filter: blur(14px);
 }
 
@@ -247,7 +247,7 @@
   gap: 12px;
   min-height: 54px;
   padding: 0 16px;
-  border: 1px solid rgba(37, 49, 64, 0.12);
+  border: 1px solid rgba(22, 22, 22, 0.12);
   border-radius: 16px;
   color: var(--services-wine);
   background: #ffffff;
@@ -255,8 +255,8 @@
 }
 
 .services-search:focus-within {
-  border-color: rgba(37, 49, 64, 0.72);
-  box-shadow: 0 0 0 4px rgba(37, 49, 64, 0.12);
+  border-color: rgba(22, 22, 22, 0.72);
+  box-shadow: 0 0 0 4px rgba(22, 22, 22, 0.12);
 }
 
 .services-search input {
@@ -284,7 +284,7 @@
   border: 0;
   border-radius: 10px;
   color: var(--services-muted);
-  background: rgba(37, 49, 64, 0.07);
+  background: rgba(22, 22, 22, 0.07);
 }
 
 .services-section-nav {
@@ -302,7 +302,7 @@
   align-items: center;
   gap: 8px;
   padding: 8px 13px;
-  border: 1px solid rgba(37, 49, 64, 0.1);
+  border: 1px solid rgba(22, 22, 22, 0.1);
   border-radius: 999px;
   color: var(--services-wine);
   background: #fff;
@@ -324,9 +324,9 @@
   gap: 14px;
   margin-bottom: 24px;
   padding: 15px 18px;
-  border: 1px solid rgba(37, 49, 64, 0.26);
+  border: 1px solid rgba(22, 22, 22, 0.26);
   border-radius: 18px;
-  background: linear-gradient(110deg, #f5f5f4, #ffffff);
+  background: linear-gradient(110deg, var(--malikat-public-bg), #ffffff);
 }
 
 .services-season-banner__icon {
@@ -337,7 +337,7 @@
   place-items: center;
   border-radius: 13px;
   color: #fff;
-  background: linear-gradient(135deg, #253140, #1f2a38);
+  background: linear-gradient(135deg, var(--malikat-public-ink), var(--malikat-public-ink));
 }
 
 .services-season-banner strong,
@@ -346,14 +346,14 @@
 }
 
 .services-season-banner strong {
-  color: #253140;
+  color: var(--malikat-public-ink);
   font-size: 0.9rem;
   font-weight: 900;
 }
 
 .services-season-banner span {
   margin-top: 3px;
-  color: #515659;
+  color: var(--malikat-public-muted);
   font-size: 0.77rem;
   font-weight: 700;
 }
@@ -371,7 +371,7 @@
   border: 1px solid var(--services-line);
   border-radius: 28px;
   background: var(--services-surface);
-  box-shadow: 0 16px 42px rgba(37, 49, 64, 0.07);
+  box-shadow: 0 16px 42px rgba(22, 22, 22, 0.07);
   animation: services-card-in 520ms ease both;
 }
 
@@ -390,7 +390,7 @@
   position: relative;
   min-height: 100%;
   overflow: hidden;
-  background: #253140;
+  background: var(--malikat-public-ink);
 }
 
 .services-section-card__media img {
@@ -511,15 +511,15 @@
 .services-starting-price {
   min-width: 118px;
   padding: 12px 14px;
-  border: 1px solid rgba(37, 49, 64, 0.22);
+  border: 1px solid rgba(22, 22, 22, 0.22);
   border-radius: 16px;
   text-align: center;
-  background: #f5f5f4;
+  background: var(--malikat-public-bg);
 }
 
 .services-starting-price > span {
   display: block;
-  color: #515659;
+  color: var(--malikat-public-muted);
   font-size: 0.68rem;
   font-weight: 800;
 }
@@ -527,7 +527,7 @@
 .services-starting-price strong {
   display: block;
   margin-top: 4px;
-  color: #253140;
+  color: var(--malikat-public-ink);
   font-size: 1.18rem;
   font-weight: 900;
 }
@@ -539,9 +539,9 @@
 .services-hair-guide-panel {
   margin-bottom: 18px;
   padding: 14px;
-  border: 1px solid rgba(37, 49, 64, 0.24);
+  border: 1px solid rgba(22, 22, 22, 0.24);
   border-radius: 18px;
-  background: #f5f5f4;
+  background: var(--malikat-public-bg);
 }
 
 .services-hair-guide-panel__head {
@@ -579,7 +579,7 @@
   border: 0;
   border-radius: 10px;
   color: var(--services-wine);
-  background: rgba(37, 49, 64, 0.08);
+  background: rgba(22, 22, 22, 0.08);
 }
 
 .services-hair-guide-panel img {
@@ -598,15 +598,15 @@
 
 .services-category {
   overflow: hidden;
-  border: 1px solid rgba(37, 49, 64, 0.1);
+  border: 1px solid rgba(22, 22, 22, 0.1);
   border-radius: 17px;
   background: #fff;
   transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .services-category.is-open {
-  border-color: rgba(37, 49, 64, 0.34);
-  box-shadow: 0 10px 26px rgba(37, 49, 64, 0.06);
+  border-color: rgba(22, 22, 22, 0.34);
+  box-shadow: 0 10px 26px rgba(22, 22, 22, 0.06);
 }
 
 .services-category__trigger {
@@ -631,7 +631,7 @@
   place-items: center;
   border-radius: 12px;
   color: var(--services-wine);
-  background: rgba(37, 49, 64, 0.08);
+  background: rgba(22, 22, 22, 0.08);
   font-size: 0.7rem;
   font-weight: 900;
 }
@@ -672,7 +672,7 @@
   place-items: center;
   border-radius: 10px;
   color: var(--services-wine);
-  background: #f5f5f4;
+  background: var(--malikat-public-bg);
   font-size: 0.72rem;
 }
 
@@ -691,7 +691,7 @@
   gap: 7px;
   margin: 0;
   padding: 10px 0 0;
-  border-top: 1px solid rgba(37, 49, 64, 0.08);
+  border-top: 1px solid rgba(22, 22, 22, 0.08);
   list-style: none;
 }
 
@@ -703,7 +703,7 @@
   gap: 18px;
   padding: 9px 10px 9px 12px;
   border-radius: 13px;
-  background: #f5f5f4;
+  background: var(--malikat-public-bg);
 }
 
 .services-price-item__name {
@@ -723,8 +723,8 @@
   margin-top: 4px;
   padding: 3px 7px;
   border-radius: 999px;
-  color: #253140;
-  background: rgba(37, 49, 64, 0.1);
+  color: var(--malikat-public-ink);
+  background: rgba(22, 22, 22, 0.1);
   font-size: 0.6rem;
   font-weight: 900;
 }
@@ -766,7 +766,7 @@
   align-items: center;
   gap: 7px;
   padding: 7px 11px;
-  border: 1px solid rgba(37, 49, 64, 0.12);
+  border: 1px solid rgba(22, 22, 22, 0.12);
   border-radius: 11px;
   color: var(--services-wine);
   background: #fff;
@@ -788,7 +788,7 @@
   align-content: center;
   gap: 8px;
   padding: 34px;
-  border: 1px dashed rgba(37, 49, 64, 0.2);
+  border: 1px dashed rgba(22, 22, 22, 0.2);
   border-radius: 24px;
   text-align: center;
   background: #fff;
@@ -802,7 +802,7 @@
   place-items: center;
   border-radius: 16px;
   color: var(--services-wine);
-  background: rgba(37, 49, 64, 0.08);
+  background: rgba(22, 22, 22, 0.08);
 }
 
 .services-state strong {
@@ -845,7 +845,7 @@
   grid-template-columns: minmax(250px, 32%) 1fr;
   min-height: 330px;
   overflow: hidden;
-  border: 1px solid rgba(37, 49, 64, 0.08);
+  border: 1px solid rgba(22, 22, 22, 0.08);
   border-radius: 26px;
   background: #fff;
 }
@@ -903,8 +903,8 @@
   color: #fff;
   background:
     radial-gradient(circle at 8% 0%, rgba(255, 255, 255, 0.12), transparent 18rem),
-    linear-gradient(125deg, #1f2a38, #2f3e51);
-  box-shadow: 0 20px 50px rgba(37, 49, 64, 0.18);
+    linear-gradient(125deg, var(--malikat-public-ink), var(--malikat-public-hover));
+  box-shadow: 0 20px 50px rgba(22, 22, 22, 0.18);
 }
 
 .services-final-cta__inner > div > span {

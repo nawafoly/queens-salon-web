@@ -118,7 +118,7 @@
 }
 
 .dashboard-v2 .settings-contact-v2-panel__eyebrow {
-  color: var(--dsv2-gold);
+  color: var(--dsv2-gold-text);
   font-size: 0.68rem;
   font-weight: 900;
 }

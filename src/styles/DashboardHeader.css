@@ -426,6 +426,13 @@
 }
 
 @media (max-width: 420px) {
+  .dashboard-header--dashboard .dashboard-header__copy h1 {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    line-height: 1.25;
+  }
+
   .dashboard-header__copy span {
     display: none;
   }

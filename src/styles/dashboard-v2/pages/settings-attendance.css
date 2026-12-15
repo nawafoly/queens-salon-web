@@ -123,7 +123,7 @@
 }
 
 .dashboard-v2 .settings-attendance-v2-panel__eyebrow {
-  color: var(--dsv2-gold);
+  color: var(--dsv2-gold-text);
   font-size: 0.68rem;
   font-weight: 900;
 }
@@ -676,6 +676,7 @@
 
 .dashboard-v2 .settings-attendance-v2-radius-range {
   width: 100%;
+  min-height: 24px;
   margin-top: var(--dsv2-space-4);
   accent-color: var(--dsv2-burgundy);
 }

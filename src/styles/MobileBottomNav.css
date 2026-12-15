@@ -51,7 +51,7 @@
     gap: 3px;
     padding: 4px 2px;
     border-radius: 14px;
-    color: #515659;
+    color: var(--malikat-public-muted, #56534d);
     text-decoration: none;
     -webkit-tap-highlight-color: transparent;
     touch-action: manipulation;
@@ -91,8 +91,8 @@
   }
 
   .mobile-bottom-nav__item--active {
-    color: #253140;
-    background: rgba(37, 49, 64, 0.09);
+    color: var(--malikat-public-ink, #161616);
+    background: var(--malikat-public-soft, #faf7ef);
   }
 
   .mobile-bottom-nav__item--active::after {
@@ -101,7 +101,7 @@
     width: 18px;
     height: 3px;
     border-radius: 999px;
-    background: #253140;
+    background: var(--malikat-public-gold, #8a671f);
     content: "";
   }
 
@@ -118,11 +118,11 @@
     background:
       linear-gradient(
         135deg,
-        #253140,
-        #1f2a38
+        var(--malikat-public-ink, #161616),
+        var(--malikat-public-hover, #292929)
       );
     box-shadow:
-      0 8px 22px rgba(37, 49, 64, 0.32),
+      0 8px 22px rgba(22, 22, 22, 0.32),
       0 2px 6px rgba(69, 26, 45, 0.16);
     color: #fff;
   }
@@ -133,7 +133,7 @@
   }
 
   .mobile-bottom-nav__item--primary .mobile-bottom-nav__label {
-    color: #253140;
+    color: var(--malikat-public-ink, #161616);
   }
 
   .mobile-bottom-nav__item--primary.mobile-bottom-nav__item--active {

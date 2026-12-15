@@ -115,15 +115,13 @@
 
   .dashboard-v2 .dsv2-employee-workspace .dsv2-ew-calendar-legend {
     display: flex;
-    flex-wrap: nowrap;
-    gap: 14px;
-    max-width: 100%;
-    overflow-x: auto;
-    overflow-y: hidden;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow: visible;
     padding-block: 3px 8px;
-    white-space: nowrap;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
+    white-space: normal;
   }
 
   .dashboard-v2 .dsv2-ew-calendar-legend::-webkit-scrollbar {

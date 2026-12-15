@@ -579,3 +579,12 @@ export function assertBookingCreationConfirmation(
 
   return confirmedId;
 }
+
+
+export function hasActiveBookingIntent(
+  owner: BookingIntentOwner,
+  flow: string,
+  storage: IdentityStorage = globalThis.sessionStorage
+): boolean {
+  return storage.getItem(activeIntentKey(owner, flow)) !== null;
+}

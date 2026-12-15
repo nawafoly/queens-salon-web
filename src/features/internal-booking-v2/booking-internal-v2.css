@@ -1037,7 +1037,7 @@
   color:#818a9a;
   background:#fbfcfd;
 }
-.bk2-next-hint>span{color:#c49a00;font-weight:950;line-height:1.3}
+.bk2-next-hint>span{color:#806000;font-weight:950;line-height:1.3}
 .bk2-next-hint p{margin:0;font-size:.7rem;line-height:1.55}
 .bk2-stepper button.is-complete .bk2-step-number{
   animation:bk2-step-pop .28s cubic-bezier(.2,.85,.35,1.2);
