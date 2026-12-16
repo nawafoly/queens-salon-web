@@ -170,7 +170,6 @@ export async function getStaffAvailability(db, salonId, query = {}) {
   const lockedTimes = locks
     .map((row) => cleanText(row.slot_time))
     .filter((time) => timeToMinutes(time) !== null);
-  const bookedSlots = {};
 
   for (const booking of bookings) {
     const start = cleanText(booking.start_time);
@@ -178,22 +177,6 @@ export async function getStaffAvailability(db, salonId, query = {}) {
     const expanded = expandRange(start, end, slotStepMin, bufferMin);
     for (const time of expanded) {
       takenTimes.add(time);
-      if (!bookedSlots[time]) {
-        bookedSlots[time] = {
-          bookingId: cleanText(booking.booking_id),
-          publicId: cleanText(booking.public_id) || cleanText(booking.booking_id),
-          bookingItemId: cleanText(booking.booking_item_id),
-          serviceName: cleanText(booking.service_name_snapshot),
-          clientId: cleanText(booking.client_id),
-          clientName: cleanText(booking.client_name),
-          clientPhone: cleanText(booking.client_phone),
-          source: cleanText(booking.source),
-          status: cleanText(booking.status),
-          startTime: start,
-          endTime: end,
-          bufferMin: Number(booking.buffer_min || 0),
-        };
-      }
     }
   }
 
@@ -228,15 +211,15 @@ export async function getStaffAvailability(db, salonId, query = {}) {
     active: staffIsActive(staff),
     showOnBooking,
     onLeave,
-    leaveNote: onLeave ? cleanText(bookingDay.leaveNote) : "",
     availableForDate: Boolean(bookingDay.available && showOnBooking),
     unavailableReason: bookingDay.available ? "" : cleanText(bookingDay.reason),
     availabilitySource: cleanText(bookingDay.source),
     scheduleWindows,
-    blockedRanges,
+    blockedRanges: blockedRanges.map((range) => ({
+      startTime: cleanText(range.startTime),
+      endTime: cleanText(range.endTime),
+    })),
     lockedTimes,
     takenTimes: [...takenTimes].sort(),
-    bookedSlots,
-    bookings,
   };
 }

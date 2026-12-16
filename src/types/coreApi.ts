@@ -342,28 +342,9 @@ export type CoreCreateBookingInput = {
   bufferMin?: number;
 };
 
-export type CoreAvailabilityBookingSlot = {
-  bookingId: string;
-  publicId: string;
-  bookingItemId: string;
-  serviceName: string;
-  clientId: string;
-  clientName: string;
-  clientPhone: string;
-  source: string;
-  status: string;
-  startTime: string;
-  endTime: string;
-  bufferMin?: number;
-};
-
 export type CoreAvailabilityBlockedRange = {
   startTime: string;
   endTime: string;
-  source?: string;
-  reason?: string;
-  leaveId?: string;
-  leaveType?: string;
 };
 
 export type CoreStaffAvailability = {
@@ -375,7 +356,6 @@ export type CoreStaffAvailability = {
   active: boolean;
   showOnBooking: boolean;
   onLeave: boolean;
-  leaveNote: string;
   availableForDate: boolean;
   unavailableReason?: string;
   availabilitySource?: string;
@@ -383,8 +363,6 @@ export type CoreStaffAvailability = {
   blockedRanges?: CoreAvailabilityBlockedRange[];
   lockedTimes: string[];
   takenTimes: string[];
-  bookedSlots: Record<string, CoreAvailabilityBookingSlot>;
-  bookings: Array<Record<string, unknown>>;
 };
 
 export type CoreApiListResponse<T> = {

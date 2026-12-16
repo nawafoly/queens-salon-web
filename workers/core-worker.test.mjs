@@ -7250,7 +7250,7 @@ test("core migration dry-run reports verified alias conflicts as blocking", () =
   assert.match(result.stdout, /shared-verified-uid/);
 });
 
-test("availability endpoint returns D1 slot locks and booking metadata", async () => {
+test("availability endpoint returns D1 slot locks without private booking metadata", async () => {
   const fake = new FakeD1();
   seedCore(fake);
   fake.seed("staff_schedules", {
@@ -7287,7 +7287,21 @@ test("availability endpoint returns D1 slot locks and booking metadata", async (
   assert.equal(response.status, 200, JSON.stringify(body));
   assert.deepEqual(body.data.lockedTimes, ["10:00", "10:05", "10:10", "10:15", "10:20", "10:25"]);
   assert.deepEqual(body.data.takenTimes, ["10:00", "10:10", "10:20"]);
-  assert.equal(body.data.bookedSlots["10:00"].bookingId, "booking-availability");
+  assert.equal(Object.hasOwn(body.data, "bookedSlots"), false);
+  assert.equal(Object.hasOwn(body.data, "bookings"), false);
+  assert.equal(Object.hasOwn(body.data, "leaveNote"), false);
+
+  const serializedAvailability = JSON.stringify(body.data);
+
+  assert.doesNotMatch(
+    serializedAvailability,
+    /"(?:clientId|clientName|clientPhone|client_id|client_name|client_phone|bookingId|booking_id|bookingItemId|booking_item_id|publicId|public_id|leaveId|leaveType|leaveNote)"/
+  );
+
+  assert.doesNotMatch(
+    serializedAvailability,
+    /booking-availability|item-availability/
+  );
   assert.equal(body.data.scheduleWindows[0].startTime, "09:00");
   assert.equal(body.data.availableForDate, true);
 });
@@ -7595,6 +7609,11 @@ test("approved employee leave blocks booking and is exposed by availability", as
   const availabilityBody = await json(availability);
   assert.equal(availability.status, 200, JSON.stringify(availabilityBody));
   assert.equal(availabilityBody.data.onLeave, true);
+  assert.equal(Object.hasOwn(availabilityBody.data, "leaveNote"), false);
+  assert.doesNotMatch(
+    JSON.stringify(availabilityBody.data),
+    /annual leave/
+  );
   assert.equal(availabilityBody.data.availableForDate, false);
 
   const response = await worker.fetch(
@@ -7693,6 +7712,89 @@ test("authenticated client can load public /booking data without operations perm
   assert.equal(staffResponse.status, 200);
   const staffBody = await json(staffResponse);
   assert.deepEqual(staffBody.data.map((row) => row.id), ["disabled-account-staff", "visible-staff"]);
+
+  // Operational reception access must remain available.
+  const receptionAvailability = await worker.fetch(
+    request(
+      "/api/core/availability?staffId=hidden-staff&date=2027-01-12",
+      { token: "test:reception1:reception" }
+    ),
+    env(fake)
+  );
+
+  const receptionAvailabilityBody = await json(receptionAvailability);
+
+  assert.equal(
+    receptionAvailability.status,
+    200,
+    JSON.stringify(receptionAvailabilityBody)
+  );
+
+  assert.equal(
+    receptionAvailabilityBody.data.staffId,
+    "hidden-staff"
+  );
+
+  for (const field of ["bookings", "bookedSlots", "leaveNote"]) {
+    assert.equal(
+      Object.hasOwn(receptionAvailabilityBody.data, field),
+      false
+    );
+  }
+
+
+  for (const accessToken of [token, ""]) {
+    for (const staffId of [
+      "hidden-staff",
+      "inactive-staff",
+      "hr-inactive-staff",
+      "nonexistent-staff",
+    ]) {
+      for (const parameter of ["staffId", "staff_id"]) {
+        const response = await worker.fetch(
+          request(
+            "/api/core/availability?" +
+            parameter + "=" + staffId +
+            "&date=2027-01-12",
+            { token: accessToken }
+          ),
+          env(fake)
+        );
+
+        const body = await json(response);
+
+        assert.equal(
+          response.status,
+          404,
+          JSON.stringify(body)
+        );
+
+        assert.equal(body.error, "core_staff:not_found");
+      }
+    }
+
+    for (const staffId of [
+      "visible-staff",
+      "disabled-account-staff",
+    ]) {
+      const response = await worker.fetch(
+        request(
+          "/api/core/availability?staffId=" +
+          staffId + "&date=2027-01-12",
+          { token: accessToken }
+        ),
+        env(fake)
+      );
+
+      const body = await json(response);
+
+      assert.equal(response.status, 200, JSON.stringify(body));
+      assert.equal(body.data.staffId, staffId);
+      assert.equal(Object.hasOwn(body.data, "bookings"), false);
+      assert.equal(Object.hasOwn(body.data, "bookedSlots"), false);
+      assert.equal(Object.hasOwn(body.data, "leaveNote"), false);
+    }
+  }
 
   const discountsResponse = await worker.fetch(
     request("/api/core/discounts?includeDeleted=true", { token }),

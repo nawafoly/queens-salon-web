@@ -2029,6 +2029,18 @@ async function dispatch(ctx, route, method, body, query, env) {
 
     case "availability":
       if (method === "GET") {
+        if (publicConsumer) {
+          const staffId = requiredId(
+            query.staffId || query.staff_id,
+            "staffId"
+          );
+          const staff = await getStaff(db, ctx.salonId, staffId);
+
+          if (!publicStaffIsVisible(staff)) {
+            throw new AppError(404, "core_staff:not_found");
+          }
+        }
+
         return getStaffAvailability(db, ctx.salonId, query);
       }
       break;
