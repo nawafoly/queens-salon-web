@@ -1466,7 +1466,6 @@
 }
 
 .booking-added-item,
-.booking-pre-save-summary__row,
 .bk-selected-time-summary {
   display: flex;
   align-items: center;

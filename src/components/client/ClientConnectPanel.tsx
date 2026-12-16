@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   LuLoaderCircle,
   LuLockKeyhole,
@@ -12,7 +12,9 @@ import {
 import {
   ClientConnectService,
   type ConnectConversation,
+  type ConnectResponder,
 } from "../../services/ClientConnectService";
+import { useConnectMessageScroll } from "../../hooks/useConnectMessageScroll";
 import { useConnectThread } from "../../hooks/useConnectThread";
 
 function dateTime(value: string) {
@@ -34,6 +36,10 @@ function statusLabel(status: string) {
   return "نشطة";
 }
 
+function responderDisplayName(responder: ConnectResponder) {
+  return responder.responderName || (responder.responderKind === "team" ? "فريق ملكات" : "المختصة");
+}
+
 type Props = {
   enabled?: boolean;
 };
@@ -45,23 +51,35 @@ export default function ClientConnectPanel({ enabled = true }: Props) {
   const [sending, setSending] = useState(false);
   const [body, setBody] = useState("");
   const [notice, setNotice] = useState("");
+  const conversationListRequest = useRef(0);
 
   const selected = useMemo(
     () => conversations.find((item) => item.id === selectedId) || null,
     [conversations, selectedId]
   );
-  const { messages, presence, loading: threadLoading, error: threadError, refresh: refreshThread } =
+  const { messages, presence, loading: threadLoading, error: threadError, refresh: refreshThread, showSentMessage } =
     useConnectThread(selectedId, "client");
+  const { messageList, handleMessageScroll } = useConnectMessageScroll(selectedId, messages.at(-1)?.id);
   const responderName = presence
-    ? presence.responderName || (presence.responderKind === "team" ? "فريق ملكات" : "المختصة")
+    ? responderDisplayName(presence)
     : selected?.assignedStaffName || "فريق ملكات";
   const showPresence = selected?.status === "open" || selected?.status === "review";
+  const onlineResponderNames = presence?.activeResponders?.map(responderDisplayName)
+    ?? (presence?.online ? [responderName] : []);
+  const someoneOnline = onlineResponderNames.length > 0;
+  const presenceLabel = presence
+    ? someoneOnline ? `${onlineResponderNames.join(" و")} داخل المحادثة` : `${responderName} خارج المحادثة`
+    : "حالة التواجد غير متاحة";
 
-  const loadConversations = async () => {
-    setLoading(true);
-    setNotice("");
+  const loadConversations = async (background = false) => {
+    const request = ++conversationListRequest.current;
+    if (!background) {
+      setLoading(true);
+      setNotice("");
+    }
     try {
       const rows = await ClientConnectService.listClientConversations();
+      if (request !== conversationListRequest.current) return;
       setConversations(rows);
       setSelectedId((current) =>
         current && rows.some((row) => row.id === current)
@@ -69,9 +87,11 @@ export default function ClientConnectPanel({ enabled = true }: Props) {
           : rows[0]?.id || ""
       );
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "تعذر تحميل محادثاتك.");
+      if (!background && request === conversationListRequest.current) {
+        setNotice(error instanceof Error ? error.message : "تعذر تحميل محادثاتك.");
+      }
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   };
 
@@ -110,15 +130,19 @@ export default function ClientConnectPanel({ enabled = true }: Props) {
     try {
       const result = await ClientConnectService.sendClientMessage(selected.id, text);
       if (result.blocked) {
+        setConversations((rows) => rows.map((row) =>
+          row.id === selected.id ? { ...row, status: result.conversationStatus } : row
+        ));
         setNotice(
           result.userMessage ||
             "لم يتم إرسال الرسالة لأنها تحتوي على بيانات تواصل خارج منصة ملكات."
         );
-        await loadConversations();
+        void loadConversations(true);
         return;
       }
-      setBody("");
-      await Promise.all([refreshThread(), loadConversations()]);
+      showSentMessage(result);
+      setBody((current) => current === body ? "" : current);
+      void loadConversations(true);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "تعذر إرسال الرسالة.");
     } finally {
@@ -219,14 +243,14 @@ export default function ClientConnectPanel({ enabled = true }: Props) {
                 <span>{selected ? statusLabel(selected.status) : ""}</span>
               </div>
               {showPresence ? (
-                <span className="malikat-connect-presence" data-online={presence?.online === true} role="status">
-                  {presence ? (presence.online ? "داخل المحادثة" : "خارج المحادثة") : "حالة التواجد غير متاحة"}
+                <span className="malikat-connect-presence" data-online={someoneOnline} role="status">
+                  {presenceLabel}
                 </span>
               ) : null}
               {selected?.status === "restricted" ? <LuLockKeyhole /> : <LuShieldCheck />}
             </div>
 
-            <div className="malikat-connect-messages" aria-live="polite">
+            <div className="malikat-connect-messages" ref={messageList} onScroll={handleMessageScroll} aria-live="polite">
               {threadLoading ? (
                 <div className="malikat-connect-empty compact">
                   <LuLoaderCircle className="is-spinning" />
@@ -235,16 +259,22 @@ export default function ClientConnectPanel({ enabled = true }: Props) {
               ) : messages.length ? (
                 messages.map((message) => {
                   const mine = message.senderKind === "client";
+                  const senderName = message.senderKind === "staff" ? message.senderStaffName || "المختصة" : "فريق ملكات";
+                  const timestamp = message.createdAt ? dateTime(message.createdAt) : "";
                   return (
                     <article
                       key={message.id}
                       className={`malikat-connect-message ${mine ? "is-mine" : "is-staff"}`}
                     >
+                      {!mine ? <strong className="malikat-connect-message__sender">{senderName}</strong> : null}
                       <div>{message.body}</div>
-                      <small>
-                        {mine ? "أنتِ" : message.senderKind === "admin" ? "إدارة ملكات" : selected?.assignedStaffName || "ملكات"}
-                        {message.createdAt ? ` · ${dateTime(message.createdAt)}` : ""}
-                      </small>
+                      {mine || timestamp ? (
+                        <small>
+                          {mine ? "أنتِ" : ""}
+                          {mine && timestamp ? " · " : ""}
+                          {timestamp}
+                        </small>
+                      ) : null}
                     </article>
                   );
                 })
@@ -290,10 +320,10 @@ export default function ClientConnectPanel({ enabled = true }: Props) {
                   type="button"
                   onClick={() => void send()}
                   disabled={sendDisabled}
-                  aria-label="إرسال"
+                  aria-label={sending ? "جاري الإرسال" : "إرسال"}
                 >
                   {sending ? <LuLoaderCircle className="is-spinning" /> : <LuSend />}
-                  <span>{sending ? "إرسال..." : "إرسال"}</span>
+                  <span>{sending ? "جاري الإرسال..." : "إرسال"}</span>
                 </button>
               </div>
             )}

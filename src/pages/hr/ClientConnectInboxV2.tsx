@@ -16,6 +16,7 @@ import {
   type ConnectSecurityContext,
   type ConnectSecurityEvent,
 } from "../../services/ClientConnectService";
+import { useConnectMessageScroll } from "../../hooks/useConnectMessageScroll";
 import { useConnectResponderPresence, useConnectThread } from "../../hooks/useConnectThread";
 import { CoreStaffService } from "../../services/CoreStaffService";
 import type { CoreStaff } from "../../types/coreApi";
@@ -75,25 +76,31 @@ export default function ClientConnectInboxV2({
   const [securityEvents, setSecurityEvents] = useState<ConnectSecurityEvent[]>([]);
   const [securityContext, setSecurityContext] = useState<ConnectSecurityContext | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [operation, setOperation] = useState<"send" | "assign" | "review" | null>(null);
   const [notice, setNotice] = useState("");
+  const conversationListRequest = useRef(0);
+  const busy = operation !== null;
 
   const selectedConversation = useMemo(
     () => conversations.find((item) => item.id === selectedConversationId) || null,
     [conversations, selectedConversationId]
   );
   const visibleConversationId = mode === "conversations" ? selectedConversationId : "";
-  const { messages, loading: threadLoading, error: threadError, refresh: refreshThread } =
+  const { messages, loading: threadLoading, error: threadError, refresh: refreshThread, showSentMessage } =
     useConnectThread(visibleConversationId, "staff");
-  const messageList = useRef<HTMLDivElement>(null);
+  const { messageList, handleMessageScroll } = useConnectMessageScroll(visibleConversationId, messages.at(-1)?.id);
   const sendable = selectedConversation?.status === "open" || selectedConversation?.status === "review";
   useConnectResponderPresence(sendable ? visibleConversationId : "", messageList);
 
-  const loadConversations = async () => {
-    setLoading(true);
-    setNotice("");
+  const loadConversations = async (background = false) => {
+    const request = ++conversationListRequest.current;
+    if (!background) {
+      setLoading(true);
+      setNotice("");
+    }
     try {
       const rows = await ClientConnectService.listStaffConversations({ limit: 300 });
+      if (request !== conversationListRequest.current) return;
       setConversations(rows);
       setSelectedConversationId((current) =>
         current && rows.some((row) => row.id === current)
@@ -101,22 +108,26 @@ export default function ClientConnectInboxV2({
           : rows[0]?.id || ""
       );
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "تعذر تحميل محادثات العميلات.");
+      if (!background && request === conversationListRequest.current) {
+        setNotice(error instanceof Error ? error.message : "تعذر تحميل محادثات العميلات.");
+      }
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   };
 
-  const loadSecurity = async () => {
+  const loadSecurity = async (background = false) => {
     if (!management) return;
-    setLoading(true);
-    setNotice("");
+    if (!background) {
+      setLoading(true);
+      setNotice("");
+    }
     try {
       setSecurityEvents(await ClientConnectService.listSecurityEvents({ limit: 300 }));
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "تعذر تحميل التنبيهات الأمنية.");
+      if (!background) setNotice(error instanceof Error ? error.message : "تعذر تحميل التنبيهات الأمنية.");
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   };
 
@@ -135,7 +146,7 @@ export default function ClientConnectInboxV2({
 
   const send = async () => {
     if (!selectedConversation || !body.trim() || busy) return;
-    setBusy(true);
+    setOperation("send");
     setNotice("");
     try {
       const result = await ClientConnectService.sendStaffMessage(
@@ -143,28 +154,30 @@ export default function ClientConnectInboxV2({
         body.trim()
       );
       if (result.blocked) {
+        setConversations((rows) => rows.map((row) =>
+          row.id === selectedConversation.id ? { ...row, status: result.conversationStatus } : row
+        ));
         setNotice(
           result.userMessage ||
             "لم يتم إرسال الرسالة لأنها تحتوي على بيانات تواصل خارج منصة ملكات."
         );
-        await Promise.all([loadConversations(), loadSecurity()]);
+        void loadConversations(true);
+        void loadSecurity(true);
         return;
       }
-      setBody("");
-      await Promise.all([
-        refreshThread(),
-        loadConversations(),
-      ]);
+      showSentMessage(result);
+      setBody((current) => current === body ? "" : current);
+      void loadConversations(true);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "تعذر إرسال الرسالة.");
     } finally {
-      setBusy(false);
+      setOperation(null);
     }
   };
 
   const assign = async (staffId: string) => {
     if (!management || !selectedConversation || !staffId || busy) return;
-    setBusy(true);
+    setOperation("assign");
     setNotice("");
     try {
       await ClientConnectService.assignConversation(selectedConversation.id, staffId);
@@ -173,20 +186,20 @@ export default function ClientConnectInboxV2({
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "تعذر تغيير المختصة.");
     } finally {
-      setBusy(false);
+      setOperation(null);
     }
   };
 
   const openSecurityEvent = async (event: ConnectSecurityEvent) => {
     if (!management) return;
-    setBusy(true);
+    setOperation("review");
     setNotice("");
     try {
       setSecurityContext(await ClientConnectService.getSecurityEvent(event.id));
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "تعذر فتح المراجعة الأمنية.");
     } finally {
-      setBusy(false);
+      setOperation(null);
     }
   };
 
@@ -194,7 +207,7 @@ export default function ClientConnectInboxV2({
     status: "safe" | "warning_issued" | "restricted" | "closed"
   ) => {
     if (!management || !securityContext || busy) return;
-    setBusy(true);
+    setOperation("review");
     setNotice("");
     try {
       const updated = await ClientConnectService.reviewSecurityEvent(
@@ -207,7 +220,7 @@ export default function ClientConnectInboxV2({
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "تعذر حفظ قرار المراجعة.");
     } finally {
-      setBusy(false);
+      setOperation(null);
     }
   };
 
@@ -345,7 +358,7 @@ export default function ClientConnectInboxV2({
                   ) : null}
                 </header>
 
-                <div className="client-connect-inbox-v2__messages" ref={messageList}>
+                <div className="client-connect-inbox-v2__messages" ref={messageList} onScroll={handleMessageScroll}>
                   {threadLoading ? (
                     <div className="client-connect-inbox-v2__empty">جاري تحميل المحادثة...</div>
                   ) : messages.length ? (
@@ -399,7 +412,7 @@ export default function ClientConnectInboxV2({
                     />
                     <button type="button" onClick={() => void send()} disabled={!canSend}>
                       <FontAwesomeIcon icon={faPaperPlane} />
-                      إرسال
+                      {operation === "send" ? "جاري الإرسال..." : "إرسال"}
                     </button>
                   </div>
                 )}

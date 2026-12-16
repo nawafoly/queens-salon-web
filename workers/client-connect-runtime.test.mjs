@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -7,7 +8,9 @@ import { Miniflare } from 'miniflare';
 import {
   conversationStatusForSecurityReview,
   isActiveConnectConversationStatus,
+  listConnectMessages,
   sendConnectMessage,
+  setConnectResponderPresence,
 } from './core/repositories/client-connect.js';
 import { inspectContactExchange } from './core/repositories/contact-exchange-guard.js';
 
@@ -40,6 +43,7 @@ async function setupConnectRuntime() {
   for (const name of [
     '0001_core_schema.sql',
     '0080_client_connect_foundation.sql',
+    '0141_client_connect_responder_presence.sql',
   ]) {
     const raw = await readFile(
       new URL(`../migrations/core/${name}`, import.meta.url),
@@ -109,6 +113,92 @@ async function setupConnectRuntime() {
 
   return { mf, db };
 }
+
+test('Connect client history identifies each specialist after reassignment', async (t) => {
+  const { mf, db } = await setupConnectRuntime();
+  t.after(() => mf.dispose());
+
+  const now = '2026-09-21T14:00:00.000Z';
+  await db.prepare(`
+    INSERT INTO staff (id, salon_id, name, created_at, updated_at)
+    VALUES ('specialist-a', 'main', 'المختصة أ', ?, ?),
+           ('specialist-b', 'main', 'المختصة ب', ?, ?),
+           ('other-salon-staff', 'other', 'Other salon', ?, ?)
+  `).bind(now, now, now, now, now, now).run();
+  await db.prepare(`
+    INSERT INTO client_connect_messages
+      (id, salon_id, conversation_id, sender_kind, sender_staff_id, body, created_at)
+    VALUES ('message-1', 'main', 'conversation-1', 'admin', NULL, 'Welcome', ?),
+           ('message-2', 'main', 'conversation-1', 'staff', 'specialist-a', 'First reply', ?),
+           ('message-3', 'main', 'conversation-1', 'staff', 'other-salon-staff', 'Historical reply', ?),
+           ('message-4', 'main', 'conversation-1', 'staff', 'specialist-b', 'Latest reply', ?)
+  `).bind(now, now, now, now).run();
+  await db.prepare(`
+    UPDATE client_connect_conversations SET assigned_staff_id = 'specialist-b'
+    WHERE salon_id = 'main' AND id = 'conversation-1'
+  `).run();
+
+  const { messages, presence } = await listConnectMessages(
+    db, 'main', 'conversation-1', { actorKind: 'client', clientId: 'client-connect-1' }, { includePresence: '1' }
+  );
+
+  assert.equal(presence.responderName, 'المختصة ب');
+  assert.deepEqual(messages.map(({ sender_kind, sender_staff_name }) => [sender_kind, sender_staff_name]), [
+    ['admin', null],
+    ['staff', 'المختصة أ'],
+    ['staff', null],
+    ['staff', 'المختصة ب'],
+  ]);
+});
+
+test('Connect presence includes the team and assigned specialist independently', async (t) => {
+  const { mf, db } = await setupConnectRuntime();
+  t.after(() => mf.dispose());
+
+  const now = '2026-09-21T14:00:00.000Z';
+  await db.prepare(`
+    INSERT INTO staff (id, salon_id, name, created_at, updated_at)
+    VALUES ('specialist-a', 'main', 'المختصة أ', ?, ?)
+  `).bind(now, now).run();
+  await db.prepare(`
+    UPDATE client_connect_conversations SET assigned_staff_id = 'specialist-a'
+    WHERE salon_id = 'main' AND id = 'conversation-1'
+  `).run();
+
+  const teamSession = randomUUID();
+  const specialistSession = randomUUID();
+  const setTeamPresence = (active) => setConnectResponderPresence(
+    db, 'main', 'conversation-1', { sessionId: teamSession, active }, { uid: 'uid-admin' }, { manageAll: true }
+  );
+  const setSpecialistPresence = (active) => setConnectResponderPresence(
+    db, 'main', 'conversation-1', { sessionId: specialistSession, active },
+    { uid: 'uid-specialist', employeeId: 'specialist-a' }, { manageAll: false }
+  );
+  const readPresence = async () => (await listConnectMessages(
+    db, 'main', 'conversation-1', { actorKind: 'client', clientId: 'client-connect-1' }, { includePresence: '1' }
+  )).presence;
+
+  const team = { responderKind: 'team', responderName: '' };
+  const specialist = { responderKind: 'specialist', responderName: 'المختصة أ' };
+  assert.equal((await setTeamPresence(true)).active, true);
+  const teamOnly = await readPresence();
+  assert.equal(teamOnly.responderName, specialist.responderName);
+  assert.deepEqual(teamOnly.activeResponders, [team]);
+
+  await assert.rejects(setConnectResponderPresence(
+    db, 'main', 'conversation-1', { sessionId: randomUUID(), active: true },
+    { uid: 'uid-other', employeeId: 'specialist-b' }, { manageAll: false }
+  ), { code: 'core_client_connect:conversation_forbidden' });
+
+  assert.equal((await setSpecialistPresence(true)).active, true);
+  assert.deepEqual((await readPresence()).activeResponders, [team, specialist]);
+
+  await setTeamPresence(false);
+  assert.deepEqual((await readPresence()).activeResponders, [specialist]);
+
+  await setSpecialistPresence(false);
+  assert.deepEqual((await readPresence()).activeResponders, []);
+});
 
 test('MALIKAT Connect security review maps to conversation lifecycle', () => {
   assert.equal(conversationStatusForSecurityReview('under_review'), 'review');

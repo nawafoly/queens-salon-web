@@ -3,10 +3,14 @@ import { coreApiRequest } from "./coreApiClient";
 
 export type ConnectConversationStatus = "open" | "review" | "restricted" | "closed";
 
-export type ConnectResponderPresence = {
+export type ConnectResponder = {
   responderKind: "specialist" | "team";
   responderName: string;
+};
+
+export type ConnectResponderPresence = ConnectResponder & {
   online: boolean;
+  activeResponders?: ConnectResponder[];
 };
 
 export type ConnectConversation = {
@@ -29,6 +33,7 @@ export type ConnectMessage = {
   senderUid: string;
   senderClientId: string;
   senderStaffId: string;
+  senderStaffName: string;
   body: string;
   deliveryStatus: "sent" | "blocked" | string;
   createdAt: string;
@@ -107,6 +112,7 @@ function mapMessage(row: Record<string, unknown>): ConnectMessage {
     senderUid: text(row.senderUid ?? row.sender_uid),
     senderClientId: text(row.senderClientId ?? row.sender_client_id),
     senderStaffId: text(row.senderStaffId ?? row.sender_staff_id),
+    senderStaffName: text(row.senderStaffName ?? row.sender_staff_name),
     body: text(row.body),
     deliveryStatus: text(row.deliveryStatus ?? row.delivery_status) || "sent",
     createdAt: text(row.createdAt ?? row.created_at),

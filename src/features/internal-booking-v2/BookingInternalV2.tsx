@@ -2586,6 +2586,7 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
       bookingClients.filter((client) => !isBookingGuest(client)).forEach(markQuickClientUsage);
 
       let financialPostingSucceeded = true;
+      let bookingCompletionSucceeded = true;
 
       if (effectivePaidAmount > 0 && createdParty.length) {
         const recordPaymentWithRetry = async (bookingId: string, method: string, amount: number) => {
@@ -2691,6 +2692,7 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
             );
           }
         } catch (completionError) {
+          bookingCompletionSucceeded = false;
 
           console.error(
             "[BookingInternalV2] full-payment auto completion failed",
@@ -2712,6 +2714,7 @@ export default function BookingInternalV2({ language = "ar" }: { language?: Dash
 
       const bookingIntentCompleted =
         financialPostingSucceeded &&
+        bookingCompletionSucceeded &&
         finishVerifiedBookingIntent(
           internalCreationScope,
           "internal-booking-v2",

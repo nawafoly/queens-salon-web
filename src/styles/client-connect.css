@@ -217,6 +217,16 @@
   overflow: hidden;
 }
 
+.malikat-connect-thread__head > div,
+.malikat-connect-thread__head .malikat-connect-presence {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.malikat-connect-thread__head > svg {
+  flex-shrink: 0;
+}
+
 .malikat-connect-thread__head .malikat-connect-presence {
   display: inline-flex;
   align-items: center;
@@ -287,6 +297,13 @@
 .malikat-connect-message.is-staff,
 .client-connect-security-v2__messages article.is-staff {
   align-self: flex-end;
+}
+
+.malikat-connect-message__sender {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
 }
 
 .malikat-connect-message small,

@@ -254,10 +254,16 @@ export async function listConnectMessages(db, salonId, conversationId, access = 
   const limit = clampLimit(query.limit, 200, 500);
   const includePresence = query.includePresence === '1' && access.actorKind === 'client';
   const latest = includePresence || query.latest === '1';
-  const order = latest ? 'created_at DESC, id DESC' : 'created_at ASC, id ASC';
+  const order = latest ? 'm.created_at DESC, m.id DESC' : 'm.created_at ASC, m.id ASC';
   const messages = await dbAll(
     db,
-    `SELECT id, salon_id, conversation_id, sender_kind, sender_uid, sender_client_id, sender_staff_id, body, delivery_status, created_at FROM client_connect_messages WHERE salon_id = ? AND conversation_id = ? AND delivery_status = 'sent' ORDER BY ${order} LIMIT ?`,
+    `SELECT m.id, m.salon_id, m.conversation_id, m.sender_kind, m.sender_uid,
+            m.sender_client_id, m.sender_staff_id, s.name AS sender_staff_name,
+            m.body, m.delivery_status, m.created_at
+       FROM client_connect_messages m
+       LEFT JOIN staff s ON m.sender_kind = 'staff' AND s.salon_id = m.salon_id AND s.id = m.sender_staff_id
+      WHERE m.salon_id = ? AND m.conversation_id = ? AND m.delivery_status = 'sent'
+      ORDER BY ${order} LIMIT ?`,
     [salonId, conversation.id, limit]
   );
   if (latest) messages.reverse();
@@ -266,25 +272,34 @@ export async function listConnectMessages(db, salonId, conversationId, access = 
   const presence = await dbFirst(
     db,
     `SELECT c.assigned_staff_id, s.name AS staff_name,
-            CASE WHEN c.status IN ('open', 'review') AND EXISTS (
-              SELECT 1 FROM client_connect_responder_presence p
-               WHERE p.salon_id = c.salon_id AND p.conversation_id = c.id
-                 AND p.active = 1 AND p.expires_at > ?
-                 AND ((c.assigned_staff_id IS NOT NULL AND p.employee_id = c.assigned_staff_id)
-                   OR (c.assigned_staff_id IS NULL AND p.manage_all = 1))
-            ) THEN 1 ELSE 0 END AS online
+            MAX(CASE WHEN p.manage_all = 1 THEN 1 ELSE 0 END) AS team_online,
+            MAX(CASE WHEN p.manage_all = 0 AND p.employee_id = c.assigned_staff_id THEN 1 ELSE 0 END) AS specialist_online
        FROM client_connect_conversations c
        LEFT JOIN staff s ON s.salon_id = c.salon_id AND s.id = c.assigned_staff_id
-      WHERE c.salon_id = ? AND c.id = ? AND c.client_id = ?`,
+       LEFT JOIN client_connect_responder_presence p ON p.salon_id = c.salon_id AND p.conversation_id = c.id
+        AND c.status IN ('open', 'review') AND p.active = 1 AND p.expires_at > ?
+      WHERE c.salon_id = ? AND c.id = ? AND c.client_id = ?
+      GROUP BY c.id, c.assigned_staff_id, s.name`,
     [Date.now(), salonId, conversation.id, access.clientId]
   );
+  if (!presence) return { messages, presence: null };
+
+  const hasSpecialist = Boolean(presence.assigned_staff_id);
+  const specialistName = cleanText(presence.staff_name);
+  const specialistOnline = Number(presence.specialist_online) === 1;
+  const teamOnline = Number(presence.team_online) === 1;
+  const activeResponders = [];
+  if (teamOnline) activeResponders.push({ responderKind: 'team', responderName: '' });
+  if (specialistOnline) activeResponders.push({ responderKind: 'specialist', responderName: specialistName });
+
   return {
     messages,
-    presence: presence ? {
-      responderKind: presence.assigned_staff_id ? 'specialist' : 'team',
-      responderName: presence.assigned_staff_id ? cleanText(presence.staff_name) : '',
-      online: Number(presence.online) === 1,
-    } : null,
+    presence: {
+      responderKind: hasSpecialist ? 'specialist' : 'team',
+      responderName: hasSpecialist ? specialistName : '',
+      online: hasSpecialist ? specialistOnline : teamOnline,
+      activeResponders,
+    },
   };
 }
 
@@ -303,8 +318,7 @@ export async function setConnectResponderPresence(db, salonId, conversationId, i
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId) || typeof input.active !== 'boolean') {
     throw new AppError(400, 'core_client_connect:invalid_presence');
   }
-  if (input.active && (!SENDABLE_CONVERSATION_STATUSES.has(conversation.status) ||
-      (conversation.assigned_staff_id && conversation.assigned_staff_id !== employeeId))) {
+  if (input.active && !SENDABLE_CONVERSATION_STATUSES.has(conversation.status)) {
     return { active: false };
   }
 

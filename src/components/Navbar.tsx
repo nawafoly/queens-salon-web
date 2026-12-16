@@ -1,7 +1,7 @@
 ﻿// src/components/Navbar.tsx
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import logoNavbar from "../assets/images/ssunnamed.png";
+import logoNavbar from "../assets/images/ssunnamed2.png";
 import UserIcon from "./icons/UserIcon";
 import { resolveDashboardLandingPath } from "../helpers/routePaths";
 
@@ -265,6 +265,7 @@ const Navbar: React.FC<NavbarProps> = ({ authUser, currentRole, currentUserName 
                 to={link.path}
                 onClick={() => setIsMenuOpen(false)}
                 className={location.pathname === link.path ? "active" : ""}
+                aria-current={location.pathname === link.path ? "page" : undefined}
               >
                 {link.label}
               </Link>
@@ -273,12 +274,15 @@ const Navbar: React.FC<NavbarProps> = ({ authUser, currentRole, currentUserName 
         </div>
 
         <Link to="/" className="logo-link" onClick={() => setIsMenuOpen(false)}>
-          <img src={logoNavbar} alt="Body Salon Logo" className="navbar-logo" />
+          <img src={logoNavbar} alt="صالون ملكات" className="navbar-logo" />
         </Link>
 
         <div className="profile-container" ref={dropdownRef}>
           <button
             className="user-profile"
+            type="button"
+            aria-label={isLoggedIn ? "قائمة الحساب" : "تسجيل الدخول"}
+            aria-expanded={isDropdownOpen}
             onClick={() => {
               if (!hasDropdownContent) return;
               setIsDropdownOpen((prev) => !prev);

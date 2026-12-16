@@ -2,10 +2,12 @@
 .booking-page.malikat-booking-v3,
 .malikat-booking-v3.mv3-cart-portal {
   --mv3-ink: var(--malikat-public-ink, #161616);
+  --mv3-paper: var(--malikat-public-paper, #ffffff);
   --mv3-muted: var(--malikat-public-muted, #56534d);
   --mv3-gold: var(--malikat-public-gold, #8a671f);
   --mv3-line: var(--malikat-public-line, #e2ded5);
   --mv3-soft: var(--malikat-public-soft, #faf7ef);
+  --mv3-section-gap: 16px;
 }
 .malikat-booking-v3.mv3-cart-portal {
   font-family: "Tajawal", sans-serif;
@@ -50,9 +52,11 @@
 .malikat-booking-v3 .mv3-service-card.is-selected .mv3-service-action { background: #e9dfc2; color: #60440e; -webkit-text-fill-color: #60440e; }
 .malikat-booking-v3 .mv3-search-result { grid-template-columns: minmax(0,1fr) auto; min-height: 64px; }
 .malikat-booking-v3 .mv3-search-result .mv3-service-action { grid-column: 2; }
-.malikat-booking-v3 .mv3-primary { width: 100%; min-height: 48px; padding: 11px 12px; border: 1px solid #161616; border-radius: 11px; background: #161616; color: #fff; -webkit-text-fill-color: #fff; font-weight: 850; font-size: .9rem; white-space: normal; }
+.malikat-booking-v3 .mv3-primary { width: 100%; min-height: 48px; padding: 11px 12px; border: 1px solid var(--mv3-ink); border-radius: 11px; background: var(--mv3-ink); color: var(--mv3-paper); -webkit-text-fill-color: var(--mv3-paper); font-weight: 850; font-size: .9rem; white-space: normal; }
+.malikat-booking-v3 .mv3-primary:not(:disabled):hover { background: var(--malikat-public-hover, #292929); }
 .malikat-booking-v3 .mv3-primary:disabled { opacity: 1; border-color: #d4d1ca; background: #e9e6e0; color: #56534d; -webkit-text-fill-color: #56534d; }
-.malikat-booking-v3 .mv3-next { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--mv3-line); }
+.malikat-booking-v3 .mv3-next { display: grid; gap: 8px; }
+.malikat-booking-v3 .booking-step-card-shell .mv3-next { margin-block-start: var(--mv3-section-gap); }
 .malikat-booking-v3 .mv3-cart-contents { display: grid; gap: 12px; min-width: 0; }
 .malikat-booking-v3 .mv3-cart-list { display: grid; gap: 0; list-style: none; margin: 0; padding: 0; }
 .malikat-booking-v3 .mv3-cart-row { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--mv3-line); }
@@ -63,9 +67,6 @@
 .malikat-booking-v3 .mv3-total { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 0 0; border-top: 1px solid var(--mv3-line); font-size: .9rem; }
 .malikat-booking-v3 .mv3-total strong { color: var(--mv3-ink); font-size: 1.05rem; }
 .malikat-booking-v3 :is(.mv3-primary,.mv3-secondary,.mv3-remove,.mv3-option,.mv3-step,.mv3-service-card,.mv3-floating-cart-trigger):focus-visible { outline: 3px solid #987229; outline-offset: 2px; }
-/* Existing step 2–4 buttons use the global .btn dark exceptions; explicit disabled labels remain legible. */
-.malikat-booking-v3 .booking-step-action-bar .btn:disabled,
-.malikat-booking-v3 .booking-submit-btn:disabled { opacity: 1; background: #e9e6e0 !important; color: #56534d !important; -webkit-text-fill-color: #56534d !important; box-shadow: none !important; }
 @media (max-width: 991.98px) {
   .malikat-booking-v3 .booking-reference-page { width: min(760px, calc(100% - 20px)); }
   .malikat-booking-v3 .booking-reference-layout { display: block; }
@@ -172,7 +173,85 @@
 .booking-page.malikat-booking-v3 .booking-step-card-shell__header { flex-wrap: wrap; gap: 8px; }
 .booking-page.malikat-booking-v3 .booking-step-card-shell__header > div { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
 .booking-page.malikat-booking-v3 .booking-step-card-shell__subtitle { line-height: 1.6; color: var(--mv3-muted); -webkit-text-fill-color: var(--mv3-muted); }
-.booking-page.malikat-booking-v3 .booking-step-action-bar .btn { min-height: 48px; border-radius: 11px; white-space: normal; }
+
+.booking-page.malikat-booking-v3 .booking-reference-form {
+  display: grid;
+  gap: var(--mv3-section-gap);
+  min-width: 0;
+}
+
+.booking-page.malikat-booking-v3 .booking-step-card-shell {
+  min-width: 0;
+  padding: clamp(12px, 2vw, 18px);
+  border-radius: 14px;
+  background: var(--mv3-paper);
+}
+
+.booking-page.malikat-booking-v3 :is(.booking-step-card-shell__title, .mv3-picker h2) {
+  color: var(--mv3-ink);
+  -webkit-text-fill-color: var(--mv3-ink);
+  font-size: clamp(1rem, 2vw, 1.2rem);
+  line-height: 1.4;
+}
+
+.booking-page.malikat-booking-v3 :is(
+  .booking-date-field, .booking-date-shell, .booking-cart-item-locked,
+  .booking-pre-save-summary, .booking-calendar-toggle
+) {
+  background: var(--mv3-paper);
+  border-color: var(--mv3-line);
+  box-shadow: none;
+}
+
+.booking-page.malikat-booking-v3 :is(
+  .booking-calendar-toggle__btn.is-active, .booking-quick-date.is-active,
+  .booking-item-quick-date.is-active, .bk-staff-card-btn.is-selected:not(.is-disabled),
+  .bk-time-chip.is-selected:not(:disabled)
+) {
+  border-color: var(--mv3-gold) !important;
+  background: var(--mv3-soft) !important;
+  color: var(--mv3-gold) !important;
+  -webkit-text-fill-color: var(--mv3-gold) !important;
+  box-shadow: none;
+}
+
+.booking-page.malikat-booking-v3 :is(.booking-quick-date.is-active, .booking-item-quick-date.is-active) :is(span, strong, small) {
+  color: var(--mv3-gold) !important;
+  -webkit-text-fill-color: var(--mv3-gold) !important;
+}
+
+.booking-page.malikat-booking-v3 .booking-calendar-toggle__btn:focus-visible {
+  outline: 2px solid var(--mv3-gold);
+  outline-offset: 2px;
+}
+
+.booking-page.malikat-booking-v3 .booking-cart-item-locked__badge {
+  margin-block-start: 8px;
+  background: var(--mv3-soft);
+  color: var(--mv3-gold) !important;
+  -webkit-text-fill-color: var(--mv3-gold) !important;
+}
+
+.booking-page.malikat-booking-v3 .booking-client-prefill-note {
+  border-color: var(--mv3-line);
+  background: var(--malikat-public-bg, #f6f5f2);
+  color: var(--mv3-muted);
+  -webkit-text-fill-color: var(--mv3-muted);
+  box-shadow: none;
+}
+
+.booking-page.malikat-booking-v3 .booking-step-card-shell--final-action .booking-summary {
+  margin: 0;
+  background: var(--mv3-paper) !important;
+  border-color: var(--mv3-line) !important;
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+.booking-page.malikat-booking-v3 .booking-step-card-shell--final-action .booking-summary strong {
+  color: var(--mv3-ink) !important;
+  -webkit-text-fill-color: var(--mv3-ink) !important;
+}
 @media (max-width: 768px) {
   .booking-page.malikat-booking-v3 .mv3-scope-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .booking-page.malikat-booking-v3 .booking-reference-step-one { gap: 12px; }

@@ -10,14 +10,14 @@ import {
   faTiktok,
 } from "@fortawesome/free-brands-svg-icons";
 
-import logo from "../assets/images/ssunnamed.png";
+import logo from "../assets/images/ssunnamed2.png";
 
 const INSTAGRAM_URL =
   "https://www.instagram.com/malikat_sallon?utm_source=ig_web_button_share_sheet&igsh=ZDNlZDc0MzIxNw==";
 
 const Footer: React.FC = () => {
   return (
-    <footer className="footer-dark" dir="rtl">
+    <footer className="public-footer" dir="rtl">
       <div className="footer-inner">
         {/* Logo */}
         <div className="footer-col footer-col--logo">

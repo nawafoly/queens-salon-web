@@ -7692,7 +7692,7 @@ test("authenticated client can load public /booking data without operations perm
   );
   assert.equal(staffResponse.status, 200);
   const staffBody = await json(staffResponse);
-  assert.deepEqual(staffBody.data.map((row) => row.id), ["visible-staff"]);
+  assert.deepEqual(staffBody.data.map((row) => row.id), ["disabled-account-staff", "visible-staff"]);
 
   const discountsResponse = await worker.fetch(
     request("/api/core/discounts?includeDeleted=true", { token }),

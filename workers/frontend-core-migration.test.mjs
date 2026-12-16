@@ -1087,7 +1087,12 @@ test("client mobile routes and bottom navigation expose packages instead of Inst
   assert.match(profile, /باقاتي/);
   assert.doesNotMatch(profile, /Instagram|انستغرام|إنستغرام/i);
   assert.match(app, /path="\/client\/\*"/);
-  assert.match(css, /\.client-app-shell\s*\{[\s\S]*?max-width:\s*480px/);
+  assert.match(css, /\.client-app-shell\s*\{[^}]*width:\s*100%/);
+  assert.match(css, /\.client-app-shell\s*\{[^}]*min-height:\s*100dvh/);
+  assert.match(css, /\.client-app-shell\s+\.client-mobile-page\s*\{[^}]*max-width:\s*none/);
+  assert.match(css, /@media\s*\(min-width:\s*760px\)/);
+  assert.match(css, /@media\s*\(min-width:\s*960px\)/);
+  assert.match(css, /\.client-app-shell\s+\.p-bookings-layout\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(0,\s*2fr\)/);
   assert.match(css, /min-height:\s*100dvh/);
   assert.match(css, /safe-area-inset-bottom/);
   assert.doesNotMatch(css, /^main\s*\{[\s\S]*?max-width:\s*480px/m);

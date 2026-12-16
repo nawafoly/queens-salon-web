@@ -116,12 +116,47 @@ export async function registerClientWithEmail(params: {
   return cred.user;
 }
 
-/** (اختياري) لو تحتاج تسجيل خروج من Firebase */
-export async function logoutFirebase() {
-  clearStoredAuthSession();
+const BEFORE_LOGOUT_TIMEOUT_MS = 2_000;
+const beforeLogoutTasks = new Set<() => Promise<void>>();
+let logoutInFlight: Promise<void> | null = null;
+
+export function registerBeforeLogoutTask(task: () => Promise<void>) {
+  beforeLogoutTasks.add(task);
+  return () => {
+    beforeLogoutTasks.delete(task);
+  };
+}
+
+export function isLogoutInProgress() {
+  return logoutInFlight !== null;
+}
+
+async function runBeforeLogoutTasks() {
+  if (beforeLogoutTasks.size === 0) return;
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await signOut(auth);
+    await Promise.race([
+      Promise.allSettled(Array.from(beforeLogoutTasks, async (task) => task())),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, BEFORE_LOGOUT_TIMEOUT_MS);
+      }),
+    ]);
   } finally {
-    clearStoredAuthSession();
+    clearTimeout(timer);
   }
+}
+
+export async function logoutFirebase() {
+  logoutInFlight ??= Promise.resolve().then(async () => {
+    try {
+      await runBeforeLogoutTasks();
+      clearStoredAuthSession();
+      await signOut(auth);
+    } finally {
+      clearStoredAuthSession();
+      logoutInFlight = null;
+    }
+  });
+  return logoutInFlight;
 }

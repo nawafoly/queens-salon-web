@@ -1233,11 +1233,11 @@ textarea {
   position: relative;
   top: 0;
   z-index: 9999;
-  background: var(--malikat-public-ink);
+  background: var(--malikat-public-paper);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   
-  border-bottom: 1px solid rgba(255,255,255,0.10) !important;
+  border-bottom: 1px solid var(--malikat-public-line) !important;
   
   /* ✅ الحركة */
   transition: box-shadow 0.25s ease, background 0.25s ease, border-color 0.25s ease;
@@ -1246,9 +1246,7 @@ textarea {
 }
 
 .navbar.scrolled {
-  background: var(--malikat-public-ink);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
-  border-bottom-color: rgba(255,255,255,0.14) !important;
+  box-shadow: var(--malikat-public-shadow);
 
   /* ✅ “يحسّسك يتحرك” */
   padding: 0.7rem 1rem;
@@ -1307,7 +1305,7 @@ textarea {
 .navbar-toggler .bar {
   width: 100%;
   height: 3px;
-  background-color: var(--malikat-public-paper);
+  background-color: var(--malikat-public-ink);
   margin: 3px 0;
   transition: all 0.3s ease;
 }
@@ -1331,8 +1329,8 @@ textarea {
 }
 
 .navbar-nav a {
-  color: var(--malikat-public-paper) !important;
-  -webkit-text-fill-color: var(--malikat-public-paper);
+  color: var(--malikat-public-ink) !important;
+  -webkit-text-fill-color: var(--malikat-public-ink);
   font-weight: 500;
   text-decoration: none;
   transition: color 0.3s ease, background 0.2s ease;
@@ -1344,10 +1342,10 @@ textarea {
 
 .navbar-nav a:hover,
 .navbar-nav a.active {
-  background: rgba(229, 207, 145, 0.10);
-  color: var(--malikat-public-gold-light) !important;
-  -webkit-text-fill-color: var(--malikat-public-gold-light);
-  border: 1px solid rgba(229,207,145,.34);
+  background: var(--malikat-public-soft);
+  color: var(--malikat-public-gold) !important;
+  -webkit-text-fill-color: var(--malikat-public-gold);
+  border-color: var(--malikat-public-gold-light);
 }
 
 
@@ -1366,8 +1364,8 @@ textarea {
   gap: 8px;
   font-weight: 500;
   font-size: 16px;
-  color: var(--malikat-public-paper);
-  -webkit-text-fill-color: var(--malikat-public-paper);
+  color: var(--malikat-public-ink);
+  -webkit-text-fill-color: var(--malikat-public-ink);
   cursor: pointer;
   font-family: "Tajawal", sans-serif;
   padding: 6px 10px;
@@ -1482,11 +1480,11 @@ textarea {
     inset-inline-start: 10px; /* ✅ يمين في RTL */
     inset-inline-end: auto;
     width: min(280px, calc(100vw - 24px));
-    background: var(--malikat-public-ink);
+    background: var(--malikat-public-paper);
     -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
-    border: 1px solid rgba(255,255,255,0.12);
-    box-shadow: 0 18px 60px rgba(0,0,0,0.55) !important;
+    border: 1px solid var(--malikat-public-line);
+    box-shadow: var(--malikat-public-shadow) !important;
     border-radius: 14px;
     flex-direction: column;
     align-items: flex-start;
@@ -1571,30 +1569,35 @@ textarea {
 
 
 /* Shared public navigation foreground; independent of page backgrounds. */
-.app.is-public .navbar .user-profile svg { color: var(--malikat-public-paper); }
-.app.is-public .navbar .user-profile:hover { background: rgba(255,255,255,.09); }
-.app.is-public .navbar :is(a,button):focus-visible { outline: 2px solid var(--malikat-public-gold-light); outline-offset: 2px; }
-.app.is-public .navbar .dropdown-menu { background: var(--malikat-public-ink); }
-.app.is-public .navbar .dropdown-menu a { -webkit-text-fill-color: var(--malikat-public-paper); }
+.app.is-public .navbar .user-profile svg { color: var(--malikat-public-ink); }
+.app.is-public .navbar .user-profile:hover { background: var(--malikat-public-bg); }
+.app.is-public :is(.navbar, .public-footer) :is(a, button):focus-visible {
+  outline: 2px solid var(--malikat-public-gold);
+  outline-offset: 2px;
+}
+.app.is-public .navbar .dropdown-menu {
+  background: var(--malikat-public-paper);
+  border-color: var(--malikat-public-line);
+  box-shadow: var(--malikat-public-shadow) !important;
+}
+.app.is-public .navbar .dropdown-menu a {
+  color: var(--malikat-public-ink) !important;
+  -webkit-text-fill-color: var(--malikat-public-ink);
+}
+.app.is-public .navbar .dropdown-menu .dropdown-logout-btn {
+  color: #9c2936 !important;
+  -webkit-text-fill-color: #9c2936;
+}
+.app.is-public .navbar .dropdown-menu :is(a, button):hover { background: var(--malikat-public-soft); }
 
 /* =========================================================
    Source: src/styles/Footer.css
 ========================================================= */
-/* =========================================
-   Footer - DARK Unified (Queens)
-   File: src/styles/Footer.css
-   ✅ Matches CTA DARK section style
-========================================= */
-
-.footer-dark{
-  background:
-    radial-gradient(900px 520px at 18% 0%, rgba(64,1,13,0.18), transparent 60%),
-    radial-gradient(900px 520px at 85% 20%, rgba(136,140,140,0.08), transparent 55%),
-    linear-gradient(180deg, #0D0D0D 0%, #090909 100%) !important;
-
-  color: rgba(245,245,244,0.88);
+.public-footer{
+  background: var(--malikat-public-paper);
+  color: var(--malikat-public-muted);
   padding: 22px 0 14px;
-  border-top: 1px solid rgba(255,255,255,0.10);
+  border-top: 1px solid var(--malikat-public-line);
 }
 
 .footer-inner{
@@ -1610,7 +1613,7 @@ textarea {
   margin: 0 0 10px;
   font-size: 14px;
   font-weight: 900;
-  color: rgba(245,245,244,0.96);
+  color: var(--malikat-public-ink);
   letter-spacing: 0.2px;
 }
 
@@ -1618,7 +1621,7 @@ textarea {
   margin: 0;
   font-size: 13px;
   line-height: 1.7;
-  color: rgba(245,245,244,0.72);
+  color: var(--malikat-public-muted);
 }
 
 .footer-col ul{
@@ -1630,14 +1633,14 @@ textarea {
 }
 
 .footer-col ul li a{
-  color: rgba(245,245,244,0.78);
+  color: var(--malikat-public-muted);
   text-decoration: none;
   font-size: 13px;
   transition: color 0.18s ease;
 }
 
 .footer-col ul li a:hover{
-  color: #ffffff;
+  color: var(--malikat-public-gold);
 }
 
 /* Logo */
@@ -1671,22 +1674,20 @@ textarea {
   align-items: center;
   justify-content: center;
 
-  background: rgba(255,255,255,0.08);
-  border: 1px solid rgba(255,255,255,0.14);
+  background: var(--malikat-public-paper);
+  border: 1px solid var(--malikat-public-line);
 
-  color: rgba(245,245,244,0.90);
+  color: var(--malikat-public-ink);
   font-size: 16px;
-
-  box-shadow: 0 8px 22px rgba(0,0,0,0.35);
 
   transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease, filter 0.18s ease;
 }
 
 .social-links a:hover{
   transform: translateY(-2px);
-  background: rgba(255,255,255,0.12);
-  border-color: rgba(255,255,255,0.22);
-  filter: brightness(1.02);
+  background: var(--malikat-public-soft);
+  border-color: var(--malikat-public-gold-light);
+  color: var(--malikat-public-gold);
 }
 
 /* Bottom */
@@ -1694,14 +1695,14 @@ textarea {
   width: min(1200px, calc(100% - 36px));
   margin: 14px auto 0;
   padding-top: 12px;
-  border-top: 1px solid rgba(255,255,255,0.10);
+  border-top: 1px solid var(--malikat-public-line);
   text-align: center;
 }
 
 .footer-bottom p{
   margin: 0;
   font-size: 12px;
-  color: rgba(245,245,244,0.60);
+  color: var(--malikat-public-muted);
 }
 
 /* Responsive */
@@ -7884,6 +7885,9 @@ textarea.form-control {
 }
 
 .booking-page .booking-pre-save-summary__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
   padding: 13px;
   border: 1px solid rgba(13, 13, 13, 0.08);
   border-radius: 18px;
@@ -7923,9 +7927,8 @@ textarea.form-control {
 }
 
 .booking-page .booking-pre-save-summary__row-meta {
-  margin-top: 10px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
   gap: 8px;
   color: rgba(13, 13, 13, 0.68);
   font-size: 0.9rem;
@@ -8849,7 +8852,7 @@ textarea.form-control {
   }
 
   .booking-page .booking-pre-save-summary__row-meta {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -10463,6 +10466,10 @@ textarea.form-control {
 
 .booking-page .booking-step-card-shell--review .booking-pre-save-summary {
   box-shadow: none;
+}
+
+.booking-page .booking-step-card-shell--final-action .booking-step-card-shell__subtitle {
+  display: block;
 }
 
 .booking-page .booking-step-card-shell--final-action .booking-summary {

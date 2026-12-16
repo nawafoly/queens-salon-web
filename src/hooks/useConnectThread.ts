@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { isLogoutInProgress, registerBeforeLogoutTask } from "../services/authService";
 import { captureAuthSession } from "../services/authSessionGuard";
 import {
   ClientConnectService,
@@ -7,7 +8,7 @@ import {
 } from "../services/ClientConnectService";
 
 const PRESENCE_HEARTBEAT_MS = 10_000;
-const THREAD_REFRESH_MS = 8_000;
+const THREAD_REFRESH_MS = 2_000;
 
 type ThreadState = {
   conversationId: string;
@@ -24,6 +25,7 @@ function emptyThread(conversationId: string): ThreadState {
 export function useConnectThread(conversationId: string, audience: "client" | "staff") {
   const [thread, setThread] = useState<ThreadState>(() => emptyThread(conversationId));
   const refreshRef = useRef<() => Promise<void>>(async () => {});
+  const showSentMessageRef = useRef<(message: ConnectMessage) => void>(() => {});
 
   useEffect(() => {
     setThread(emptyThread(conversationId));
@@ -37,21 +39,39 @@ export function useConnectThread(conversationId: string, audience: "client" | "s
     }
     let disposed = false;
     let pending: Promise<void> | null = null;
+    let readVersion = 0;
+
+    showSentMessageRef.current = (message) => {
+      if (disposed || !session.isCurrent() || message.conversationId !== conversationId) return;
+
+      // A read started before the send was confirmed can be missing this message.
+      readVersion += 1;
+      setThread((current) => {
+        if (current.conversationId !== conversationId || current.messages.some(({ id }) => id === message.id)) {
+          return current;
+        }
+        const messages = [...current.messages, message].sort((first, second) =>
+          first.createdAt.localeCompare(second.createdAt) || first.id.localeCompare(second.id)
+        );
+        return { ...current, messages, loading: false, error: "" };
+      });
+    };
 
     const fetchThread = () => {
       if (disposed || !session.isCurrent()) return Promise.resolve();
       if (pending) return pending;
+      const version = readVersion;
 
       pending = (async () => {
         try {
           const result = audience === "client"
             ? await ClientConnectService.readClientThread(conversationId)
             : { messages: await ClientConnectService.listStaffMessages(conversationId), presence: null };
-          if (!disposed && session.isCurrent()) {
+          if (!disposed && session.isCurrent() && version === readVersion) {
             setThread({ conversationId, ...result, loading: false, error: "" });
           }
         } catch (error: unknown) {
-          if (!disposed && session.isCurrent()) {
+          if (!disposed && session.isCurrent() && version === readVersion) {
             setThread((current) => ({
               ...current,
               presence: null,
@@ -71,7 +91,7 @@ export function useConnectThread(conversationId: string, audience: "client" | "s
     };
 
     refreshRef.current = async () => {
-      // A refresh after sending must start after any earlier read has finished.
+      // A manual refresh must start after any earlier read has finished.
       await pending;
       await fetchThread();
     };
@@ -88,7 +108,11 @@ export function useConnectThread(conversationId: string, audience: "client" | "s
   }, [conversationId, audience]);
 
   const current = thread.conversationId === conversationId ? thread : emptyThread(conversationId);
-  return { ...current, refresh: () => refreshRef.current() };
+  return {
+    ...current,
+    refresh: () => refreshRef.current(),
+    showSentMessage: (message: ConnectMessage) => showSentMessageRef.current(message),
+  };
 }
 
 export function useConnectResponderPresence(conversationId: string, messageList: RefObject<HTMLDivElement | null>) {
@@ -107,19 +131,24 @@ export function useConnectResponderPresence(conversationId: string, messageList:
     let disposed = false;
     let sessionId = "";
     let pendingSession = "";
+    const pendingLeaves = new Set<Promise<unknown>>();
 
-    const endPresence = () => {
+    const endPresence = async () => {
       const previous = sessionId;
       sessionId = "";
       if (previous && navigator.onLine && authSession.isCurrent()) {
-        void ClientConnectService.setStaffPresence(conversationId, previous, false).catch(() => {});
+        const leave = ClientConnectService.setStaffPresence(conversationId, previous, false);
+        const forgetLeave = () => pendingLeaves.delete(leave);
+        pendingLeaves.add(leave);
+        void leave.then(forgetLeave, forgetLeave);
       }
+      await Promise.allSettled(pendingLeaves);
     };
 
     const heartbeat = () => {
-      if (disposed) return;
+      if (disposed || isLogoutInProgress()) return;
       if (!visible || document.visibilityState !== "visible" || !navigator.onLine || !authSession.isCurrent()) {
-        endPresence();
+        void endPresence();
         return;
       }
       sessionId ||= crypto.randomUUID();
@@ -139,6 +168,7 @@ export function useConnectResponderPresence(conversationId: string, messageList:
     }, { threshold: 0.1 });
     observer.observe(target);
     const timer = window.setInterval(heartbeat, PRESENCE_HEARTBEAT_MS);
+    const unregisterBeforeLogout = registerBeforeLogoutTask(endPresence);
     document.addEventListener("visibilitychange", heartbeat);
     window.addEventListener("online", heartbeat);
     window.addEventListener("offline", endPresence);
@@ -153,7 +183,7 @@ export function useConnectResponderPresence(conversationId: string, messageList:
       window.removeEventListener("offline", endPresence);
       window.removeEventListener("pagehide", endPresence);
       window.removeEventListener("pageshow", heartbeat);
-      endPresence();
+      void endPresence().finally(unregisterBeforeLogout);
     };
   }, [conversationId, messageList]);
 }

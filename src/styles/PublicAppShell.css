@@ -10,7 +10,7 @@
 .public-app-shell__header {
   position: sticky;
   top: 0;
-  background: var(--malikat-public-ink);
+  background: var(--malikat-public-paper);
   z-index: 1000;
   width: 100%;
   flex: 0 0 auto;

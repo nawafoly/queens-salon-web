@@ -42,7 +42,6 @@ import servicesImg from "../assets/images/services.png";
 import {
   faCalendarAlt,
   faPen,
-  faUser,
   faSpinner,
 } from "@fortawesome/free-solid-svg-icons";
 
@@ -620,7 +619,7 @@ type TimeSlotCard = {
   reason: string;
   isSelected: boolean;
 };
-const AR_SA_LATN_LOCALE = "ar-SA-u-nu-latn";
+const bookingAmountFormatter = new Intl.NumberFormat("ar-SA-u-nu-latn", { maximumFractionDigits: 2 });
 const BOOKING_CALENDAR_PREF_KEY = "booking_calendar_view";
 
 function minutesToTime24(totalMin: number) {
@@ -6026,15 +6025,6 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
     return Math.max(0, basePrice - appliedDiscountTotal);
   }, [basePrice, appliedDiscountTotal]);
 
-  const previewCreatedAtLabel = useMemo(
-    () =>
-      new Intl.DateTimeFormat(AR_SA_LATN_LOCALE, {
-        dateStyle: "medium",
-        timeStyle: "short",
-      }).format(new Date()),
-    []
-  );
-
   const bookingPreviewItems = useMemo(
     () =>
       (formData.items || []).map((it, idx) => ({
@@ -7895,13 +7885,13 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
     String(formData.note || "").trim() ? "تمت إضافة ملاحظة" : "",
     appliedCoupons.length > 0 ? "تم تطبيق كود خصم" : "",
   ].filter(Boolean).join(" - ") || "أدخلي الاسم والجوال";
-  const step4SummaryText = `${finalPrice.toFixed(0)} ريال`;
+  const step4SummaryText = `${bookingAmountFormatter.format(finalPrice)} ريال`;
   const step1HintText = `عدد الخدمات المضافة (${cartItems.length})`;
   const stepRows: Array<{ id: BookingStep; title: string; hint: string; summary: string; action: string }> = [
     { id: 1, title: "الخدمات", hint: step1HintText, summary: step1SummaryText, action: "اختيار وإضافة" },
     { id: 2, title: "الموعد", hint: "اختاري المختصة والتاريخ والوقت", summary: step2SummaryText, action: "تحديد الموعد" },
     { id: 3, title: "البيانات", hint: "أكملي بيانات التواصل", summary: step3SummaryText, action: "إكمال البيانات" },
-    { id: 4, title: "المراجعة والدفع", hint: "راجعي التفاصيل واضغطي تأكيد", summary: step4SummaryText, action: "مراجعة نهائية" },
+    { id: 4, title: "المراجعة والدفع", hint: "راجعي التفاصيل قبل إرسال الطلب", summary: step4SummaryText, action: "مراجعة نهائية" },
   ];
   const bookingSummaryDurationMin = cartItems.reduce(
     (sum, item) => sum + Math.max(0, Number(item.durationMin || 0)),
@@ -8329,29 +8319,10 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                 </div>
               )}
 
-              {isSignedClient && currentStep === 3 ? (
-                <div className="booking-signed-client-card mb-3" role="status" aria-live="polite">
-                  <div className="booking-signed-client-card__icon" aria-hidden="true">
-                    <FontAwesomeIcon icon={faUser} />
-                  </div>
-                  <div className="booking-signed-client-card__body">
-                    <div className="booking-signed-client-card__eyebrow">الحساب المسجل</div>
-                    <div className="booking-signed-client-card__name">
-                      {String(formData.name || "").trim() || "العميلة المسجلة"}
-                    </div>
-                    <div className="booking-signed-client-card__meta">
-                      {String(formData.phone || "").trim()
-                        ? `الجوال ${String(formData.phone || "").trim()}`
-                        : "بياناتك محفوظة وجاهزة لإتمام الحجز"}
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-
               <form className="booking-form booking-reference-form" onSubmit={handleSubmit}>
 
                 {currentStep === 2 ? (
-                  <div className="booking-step-card-shell booking-step-card-shell--date mb-4">
+                  <div className="booking-step-card-shell booking-step-card-shell--date">
                     <div className="booking-step-card-shell__header">
                       <div>
                         <div className="booking-step-card-shell__title">
@@ -8361,7 +8332,6 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                           اختاري تاريخ الحجز، ثم حددي موظفة ووقت كل خدمة من كرتها.
                         </p>
                       </div>
-                      <span className="booking-step-card-shell__badge">02</span>
                     </div>
                     <div className="row">
                       <div className="col-12 mb-4">
@@ -8372,6 +8342,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                               <button
                                 type="button"
                                 className={`booking-calendar-toggle__btn ${calendarViewMode === "gregorian" ? "is-active" : ""}`}
+                                aria-pressed={calendarViewMode === "gregorian"}
                                 onClick={() => {
                                   setCalendarViewMode("gregorian");
                                   setHijriPickerOpen(false);
@@ -8382,6 +8353,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                               <button
                                 type="button"
                                 className={`booking-calendar-toggle__btn ${calendarViewMode === "hijri" ? "is-active" : ""}`}
+                                aria-pressed={calendarViewMode === "hijri"}
                                 onClick={() => {
                                   setCalendarViewMode("hijri");
                                   const base = normalizeISODate(bookingDate) || todayISO();
@@ -8517,7 +8489,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
 
 
                 {currentStep === 1 ? (
-                  <div className="booking-reference-step-one">
+                  <div className="booking-step-card-shell booking-reference-step-one">
                     <section className="mv3-picker" aria-label="نوع الحجز">
                       <h2>اختاري نوع الحجز</h2>
                       <div className="mv3-scope-grid">
@@ -8967,7 +8939,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
 
                 {/* ✅ الخدمات المختارة (السلة) */}
                 {currentStep === 2 ? (
-                  <div className="booking-step-card-shell booking-step-card-shell--cart mb-4">
+                  <div className="booking-step-card-shell booking-step-card-shell--cart">
                     <div className="booking-step-card-shell__header booking-cart-head">
                       <div>
                         <div className="booking-step-card-shell__title">الموعد</div>
@@ -9321,10 +9293,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                                     </button>
                                   </div>
 
-                                  <div className="booking-cart-item-locked__note">
-                                    <span className="booking-cart-item-locked__badge">✅ مؤكد</span>
-                                    <span>تم إغلاق البطاقة يمكنك اضافه خدمه اخرى .</span>
-                                  </div>
+                                  <span className="booking-cart-item-locked__badge">تم تحديد الموعد</span>
                                 </div>
                               </Fragment>
                             );
@@ -9895,7 +9864,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                                           <div className="mt-3 text-center">
                                             <button
                                               type="button"
-                                              className="btn btn-success w-100 py-2 fw-bold"
+                                              className="mv3-primary"
                                               onClick={() => updateItem(it.id, { locked: true })}
                                             >
                                               تأكيد الموظفة والوقت لهذه الخدمة
@@ -9920,21 +9889,20 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                 ) : null}
 
                 {currentStep === 4 ? (
-                  <div className="booking-step-card-shell booking-step-card-shell--review mb-4">
+                  <div className="booking-step-card-shell booking-step-card-shell--review">
                     <div className="booking-step-card-shell__header">
                       <div>
-                        <div className="booking-step-card-shell__title">التأكيد</div>
+                        <div className="booking-step-card-shell__title">مراجعة طلب الحجز</div>
                         <p className="booking-step-card-shell__subtitle">
-                          تأكدي من الخدمة، الموظفة، الوقت، والسعر قبل إرسال الحجز النهائي.
+                          راجعي الخدمات والمختصات والمواعيد قبل إرسال الطلب.
                         </p>
                       </div>
-                      <span className="booking-step-card-shell__badge">04</span>
                     </div>
                   <div className="booking-pre-save-summary mb-0">
                     <div className="booking-pre-save-summary__head">
                       <div className="booking-pre-save-summary__title">الملخص</div>
                       <div className="booking-pre-save-summary__count">
-                        مؤكد: <span dir="ltr">{lockedPreviewCount} / {totalPreviewCount}</span>
+                        المواعيد المحددة <span dir="ltr">{lockedPreviewCount} / {totalPreviewCount}</span>
                       </div>
                     </div>
                     <div className="booking-pre-save-summary__meta">
@@ -9946,33 +9914,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                         <span className="booking-pre-save-summary__meta-label">الجوال</span>
                         <strong className="booking-pre-save-summary__meta-value">{phone10Digits(String(formData.phone || "").trim()) || "-"}</strong>
                       </div>
-                      <div className="booking-pre-save-summary__meta-item">
-                        <span className="booking-pre-save-summary__meta-label">وقت إنشاء الحجز</span>
-                        <strong className="booking-pre-save-summary__meta-value">{previewCreatedAtLabel}</strong>
-                      </div>
                     </div>
-
-                    {appliedDiscountTotal > 0 ? (
-                      <div className="booking-pre-save-summary__discount">
-                        <div className="booking-pre-save-summary__discount-title">
-                          الخصم المطبق ({appliedCoupons.length})
-                        </div>
-                        <div className="booking-pre-save-summary__discount-lines">
-                          <div className="booking-pre-save-summary__discount-line is-before">
-                            <span>قبل الخصم</span>
-                            <strong>{basePrice.toFixed(0)} ريال</strong>
-                          </div>
-                          <div className="booking-pre-save-summary__discount-line is-discount">
-                            <span>قيمة الخصم</span>
-                            <strong>-{Number(appliedDiscountTotal || 0).toFixed(0)} ريال</strong>
-                          </div>
-                          <div className="booking-pre-save-summary__discount-line is-after">
-                            <span>بعد الخصم</span>
-                            <strong>{finalPrice.toFixed(0)} ريال</strong>
-                          </div>
-                        </div>
-                      </div>
-                    ) : null}
 
                     <div className="booking-pre-save-summary__rows">
                       {bookingPreviewItems.map((row) => (
@@ -10013,19 +9955,15 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                       ))}
                     </div>
 
-                    <div className="booking-pre-save-summary__total">
-                      <span>الإجمالي النهائي</span>
-                      <strong>{finalPrice.toFixed(0)} ريال</strong>
-                    </div>
                   </div>
                   </div>
                 ) : null}
 
                 {currentStep === 2 ? (
-                  <div className="booking-step-action-bar mb-4">
+                  <div className="mv3-next">
                     <button
                       type="button"
-                      className="btn btn-dark"
+                      className="mv3-primary"
                       disabled={!isStep2ReadyForNext}
                       onClick={() => setCurrentStep(3)}
                     >
@@ -10041,7 +9979,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
 
                 {currentStep === 3 ? (
                   <>
-                    <div className="booking-step-card-shell mb-4">
+                    <div className="booking-step-card-shell">
                       <div className="booking-step-card-shell__header">
                         <div>
                           <div className="booking-step-card-shell__title">بياناتك</div>
@@ -10049,7 +9987,6 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                             نحتاج الاسم ورقم الجوال لإرسال تفاصيل الحجز وتأكيد الموعد.
                           </p>
                         </div>
-                        <span className="booking-step-card-shell__badge">03</span>
                       </div>
                       <div
                         className={`booking-client-prefill-note ${isSignedClient ? "is-signed" : ""}`}
@@ -10057,7 +9994,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                         aria-live="polite"
                       >
                         {isSignedClient
-                          ? "تم تعبئة بياناتك."
+                          ? "تم تعبئة البيانات من حسابك."
                           : "الاسم والجوال لإتمام الحجز."}
                       </div>
 
@@ -10100,7 +10037,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                       </div>
                     </div>
 
-                    <div className="booking-step-card-shell mb-4">
+                    <div className="booking-step-card-shell">
                       <div className="booking-step-card-shell__header">
                         <div>
                           <div className="booking-step-card-shell__title">إضافات</div>
@@ -10178,14 +10115,14 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                         )}
                       </div>
                     </div>
-                    <div className="booking-step-action-bar mb-4">
+                    <div className="mv3-next">
                       <button
                         type="button"
-                        className="btn btn-dark"
+                        className="mv3-primary"
                         disabled={!isStep3Complete}
                         onClick={() => setCurrentStep(4)}
                       >
-                        التالي: التأكيد
+                        التالي: مراجعة الطلب
                       </button>
                       {!isStep3Complete ? (
                         <div className="small text-warning mt-2 text-center">
@@ -10197,43 +10134,49 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                 ) : null}
 
                 {currentStep === 4 ? (
-                  <div className="booking-step-card-shell booking-step-card-shell--final-action mb-4">
+                  <div className="booking-step-card-shell booking-step-card-shell--final-action">
                     <div className="booking-step-card-shell__header">
                       <div>
-                        <div className="booking-step-card-shell__title">الدفع</div>
+                        <div className="booking-step-card-shell__title">ملخص المبلغ</div>
                         <p className="booking-step-card-shell__subtitle">
-                          عند الضغط على التأكيد سيتم إرسال الحجز بالبيانات الظاهرة أعلاه.
+                          {finalPrice > 0
+                            ? "بعد إرسال الطلب، تظهر حالة الحجز وتعليمات الدفع."
+                            : "بعد إرسال الطلب، تظهر حالة الحجز ورقم المرجع."}
                         </p>
                       </div>
                     </div>
-                    <div className="booking-summary mb-4 qs-black">
-                      <div className="d-flex justify-content-between">
-                        <span>السعر</span>
-                        <strong>{basePrice} ريال</strong>
-                      </div>
+                    <div className="booking-summary qs-black">
                       {appliedDiscountTotal > 0 && (
-                        <div className="d-flex justify-content-between mt-1">
-                          <span>الخصم (كود واحد)</span>
-                          <strong>-{Number(appliedDiscountTotal || 0)} ريال</strong>
-                        </div>
+                        <>
+                          <div className="d-flex justify-content-between">
+                            <span>المجموع قبل الخصم</span>
+                            <strong>{bookingAmountFormatter.format(basePrice)} ريال</strong>
+                          </div>
+                          <div className="d-flex justify-content-between">
+                            <span>الخصم</span>
+                            <strong>-{bookingAmountFormatter.format(appliedDiscountTotal)} ريال</strong>
+                          </div>
+                        </>
                       )}
-                      <div className="d-flex justify-content-between mt-2">
+                      <div className="d-flex justify-content-between">
                         <span>الإجمالي</span>
-                        <strong>{finalPrice} ريال</strong>
+                        <strong>{step4SummaryText}</strong>
                       </div>
                     </div>
 
-                    <button
-                      type="submit"
-                      className="btn btn-primary w-100 booking-submit-btn"
-                      disabled={isLoading || !allPreviewLocked}
-                    >
-                      {isLoading ? (
-                        <><FontAwesomeIcon icon={faSpinner} spin /> جاري تأكيد الحجز…</>
-                      ) : (
-                        "تأكيد الحجز النهائي"
-                      )}
-                    </button>
+                    <div className="mv3-next">
+                      <button
+                        type="submit"
+                        className="mv3-primary"
+                        disabled={isLoading || !allPreviewLocked}
+                      >
+                        {isLoading ? (
+                          <><FontAwesomeIcon icon={faSpinner} spin /> جاري إرسال الطلب…</>
+                        ) : (
+                          "إرسال طلب الحجز"
+                        )}
+                      </button>
+                    </div>
                   </div>
                 ) : null}
               </form>
