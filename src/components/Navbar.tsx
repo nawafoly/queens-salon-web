@@ -173,7 +173,7 @@ const Navbar: React.FC<NavbarProps> = ({ authUser, currentRole, currentUserName 
       return (
         <>
           <Link to="/profile" onClick={() => setIsDropdownOpen(false)}>
-            بيانات العميل
+            حسابي
           </Link>
           <button onClick={handleLogout} className="dropdown-logout-btn">
             تسجيل الخروج
@@ -186,7 +186,7 @@ const Navbar: React.FC<NavbarProps> = ({ authUser, currentRole, currentUserName 
       return (
         <>
           <Link to="/profile" onClick={() => setIsDropdownOpen(false)}>
-            بيانات العميل
+            حسابي
           </Link>
           <button onClick={handleLogout} className="dropdown-logout-btn">
             تسجيل الخروج

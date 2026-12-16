@@ -47,6 +47,11 @@ export function shouldUseIdempotency(request, operationId) {
 
   const pathname = new URL(request.url).pathname;
 
+  // Heartbeats update an expiring view session and require live authorization.
+  if (method === "PUT" && /^\/api\/core\/hr\/client-connect\/conversations\/[^/]+\/presence$/.test(pathname)) {
+    return false;
+  }
+
   // Employee-request creation performs live route authorization and domain
   // replay checks in the request repositories. Do not let the generic HTTP
   // ledger short-circuit those checks or retain authorization failures.

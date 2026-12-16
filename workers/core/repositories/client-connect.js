@@ -2,6 +2,7 @@
 // The salon owns the relationship and conversation. Personal contact exchange is blocked before delivery.
 
 import {
+  changes,
   cleanText,
   dbAll,
   dbBatch,
@@ -18,6 +19,8 @@ import { inspectContactExchange } from './contact-exchange-guard.js';
 
 const ACTIVE_CONVERSATION_STATUSES = new Set(['open', 'review', 'restricted']);
 const SENDABLE_CONVERSATION_STATUSES = new Set(['open', 'review']);
+const RESPONDER_PRESENCE_TTL_MS = 30_000;
+const RESPONDER_PRESENCE_LEAVE_TTL_MS = 60_000;
 const SECURITY_REVIEW_STATUSES = new Set([
   'new',
   'under_review',
@@ -249,11 +252,84 @@ export async function listConnectMessages(db, salonId, conversationId, access = 
   const conversation = await getConversation(db, salonId, conversationId);
   assertConversationAccess(conversation, access);
   const limit = clampLimit(query.limit, 200, 500);
-  return dbAll(
+  const includePresence = query.includePresence === '1' && access.actorKind === 'client';
+  const latest = includePresence || query.latest === '1';
+  const order = latest ? 'created_at DESC, id DESC' : 'created_at ASC, id ASC';
+  const messages = await dbAll(
     db,
-    "SELECT id, salon_id, conversation_id, sender_kind, sender_uid, sender_client_id, sender_staff_id, body, delivery_status, created_at FROM client_connect_messages WHERE salon_id = ? AND conversation_id = ? AND delivery_status = 'sent' ORDER BY created_at ASC, id ASC LIMIT ?",
+    `SELECT id, salon_id, conversation_id, sender_kind, sender_uid, sender_client_id, sender_staff_id, body, delivery_status, created_at FROM client_connect_messages WHERE salon_id = ? AND conversation_id = ? AND delivery_status = 'sent' ORDER BY ${order} LIMIT ?`,
     [salonId, conversation.id, limit]
   );
+  if (latest) messages.reverse();
+  if (!includePresence) return messages;
+
+  const presence = await dbFirst(
+    db,
+    `SELECT c.assigned_staff_id, s.name AS staff_name,
+            CASE WHEN c.status IN ('open', 'review') AND EXISTS (
+              SELECT 1 FROM client_connect_responder_presence p
+               WHERE p.salon_id = c.salon_id AND p.conversation_id = c.id
+                 AND p.active = 1 AND p.expires_at > ?
+                 AND ((c.assigned_staff_id IS NOT NULL AND p.employee_id = c.assigned_staff_id)
+                   OR (c.assigned_staff_id IS NULL AND p.manage_all = 1))
+            ) THEN 1 ELSE 0 END AS online
+       FROM client_connect_conversations c
+       LEFT JOIN staff s ON s.salon_id = c.salon_id AND s.id = c.assigned_staff_id
+      WHERE c.salon_id = ? AND c.id = ? AND c.client_id = ?`,
+    [Date.now(), salonId, conversation.id, access.clientId]
+  );
+  return {
+    messages,
+    presence: presence ? {
+      responderKind: presence.assigned_staff_id ? 'specialist' : 'team',
+      responderName: presence.assigned_staff_id ? cleanText(presence.staff_name) : '',
+      online: Number(presence.online) === 1,
+    } : null,
+  };
+}
+
+export async function setConnectResponderPresence(db, salonId, conversationId, input, actor, access) {
+  const uid = actorUid(actor);
+  if (!uid) throw new AppError(401, 'core_auth:login_required');
+  const employeeId = actorEmployeeId(actor);
+  const manageAll = access.manageAll === true;
+  if (!manageAll && !employeeId) {
+    throw new AppError(403, 'core_client_connect:employee_link_required');
+  }
+  const conversation = await getConversation(db, salonId, conversationId);
+  assertConversationAccess(conversation, { employeeId, manageAll });
+
+  const sessionId = cleanText(input.sessionId);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId) || typeof input.active !== 'boolean') {
+    throw new AppError(400, 'core_client_connect:invalid_presence');
+  }
+  if (input.active && (!SENDABLE_CONVERSATION_STATUSES.has(conversation.status) ||
+      (conversation.assigned_staff_id && conversation.assigned_staff_id !== employeeId))) {
+    return { active: false };
+  }
+
+  const now = Date.now();
+  const expiresAt = now + (input.active ? RESPONDER_PRESENCE_TTL_MS : RESPONDER_PRESENCE_LEAVE_TTL_MS);
+  const [, saved] = await dbBatch(db, [
+    {
+      sql: 'DELETE FROM client_connect_responder_presence WHERE salon_id = ? AND expires_at <= ?',
+      params: [salonId, now],
+    },
+    {
+      // Keep a short leave marker so a delayed heartbeat cannot reopen this viewing session.
+      sql: `INSERT INTO client_connect_responder_presence
+              (salon_id, conversation_id, actor_uid, session_id, employee_id, manage_all, active, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (salon_id, conversation_id, actor_uid, session_id) DO UPDATE SET
+              employee_id = excluded.employee_id,
+              manage_all = excluded.manage_all,
+              active = excluded.active,
+              expires_at = excluded.expires_at
+            WHERE excluded.active = 0 OR client_connect_responder_presence.active = 1`,
+      params: [salonId, conversation.id, uid, sessionId, employeeId || null, Number(manageAll), Number(input.active), expiresAt],
+    },
+  ]);
+  return { active: input.active && changes(saved) > 0 };
 }
 
 export async function sendConnectMessage(db, salonId, conversationId, input = {}, actor = {}, access = {}) {

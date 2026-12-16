@@ -21,6 +21,37 @@
   gap: 14px;
 }
 
+.client-app-shell .malikat-connect-client {
+  --qs-text: var(--malikat-public-ink, #161616);
+  --qs-text-muted: var(--malikat-public-muted, #56534d);
+  --qs-card: var(--malikat-public-paper, #ffffff);
+  --qs-card-2: var(--malikat-public-bg, #f6f5f2);
+  --qs-border: var(--malikat-public-line, #e2ded5);
+  --qs-control-bg: var(--qs-card);
+  --qs-control-placeholder-color: var(--qs-text-muted);
+  --qs-shadow-soft: var(--malikat-public-shadow, 0 4px 14px rgba(22, 22, 22, 0.06));
+  --malikat-connect-control-border: #8a847d;
+  color: var(--qs-text);
+}
+
+.client-app-shell .malikat-connect-icon-btn,
+.client-app-shell .malikat-connect-composer textarea {
+  border-color: var(--malikat-connect-control-border);
+}
+
+.client-app-shell .malikat-connect-client button:focus-visible,
+.client-app-shell .malikat-connect-composer textarea:focus-visible {
+  outline: 2px solid var(--qs-accent);
+  outline-offset: 2px;
+}
+
+.client-app-shell .malikat-connect-composer button:disabled {
+  background: var(--qs-card-2);
+  color: var(--qs-text-muted);
+  border: 1px solid var(--qs-border);
+  opacity: 1;
+}
+
 .malikat-connect-client__hero,
 .malikat-connect-policy,
 .malikat-connect-notice,
@@ -184,6 +215,27 @@
 
 .malikat-connect-thread {
   overflow: hidden;
+}
+
+.malikat-connect-thread__head .malikat-connect-presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.malikat-connect-presence::before {
+  content: "";
+  flex: 0 0 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.client-app-shell .malikat-connect-presence[data-online="true"] {
+  color: #166534;
 }
 
 .malikat-connect-thread__head,

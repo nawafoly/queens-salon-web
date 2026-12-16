@@ -23,6 +23,28 @@ export class CoreApiError extends Error {
   }
 }
 
+function clientRegistrationConflictMessage(code: string, payload: unknown): string | undefined {
+  const phoneMessage = "رقم الجوال مستخدم في حساب موجود. سجّلي الدخول بالحساب المرتبط به أو تواصلي مع الإدارة لاستعادة الوصول.";
+  const emailMessage = "البريد الإلكتروني مستخدم في حساب موجود. سجّلي الدخول بالبريد المرتبط بحسابك أو تواصلي مع الإدارة لاستعادة الوصول.";
+
+  switch (code) {
+    case "core_client:phone_conflict":
+      return phoneMessage;
+    case "ACCOUNT_EMAIL_ROLE_CONFLICT":
+    case "core_auth:identity_link_required":
+      return emailMessage;
+    case "core_client:identity_link_required": {
+      // Older Workers use the same code for both fields. Recognize only the known messages.
+      const message = readOwnDataProperty(payload, "message").value;
+      if (message === "This phone belongs to a client requiring verified identity linking.") return phoneMessage;
+      if (message === "This email belongs to a client requiring verified identity linking.") return emailMessage;
+      return "بيانات التسجيل مرتبطة بملف موجود. سجّلي الدخول بحسابك أو تواصلي مع الإدارة لاستعادة الوصول.";
+    }
+    default:
+      return undefined;
+  }
+}
+
 type CoreApiRequestOptions = {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: Record<string, unknown>;
@@ -298,6 +320,9 @@ async function requestOnce<T>(
       const code = typeof payloadError === "string" && payloadError
         ? payloadError
         : `core_api:http_${response.status}`;
+      const registrationMessage = response.status === 409 && url.pathname === "/api/core/auth/ensure-client"
+        ? clientRegistrationConflictMessage(code, payload)
+        : undefined;
       console.warn("[core-api-error]", {
         requestId,
         method,
@@ -308,7 +333,7 @@ async function requestOnce<T>(
       throw new CoreApiError(
         response.status,
         code,
-        localizedCoreApiMessage(response.status, code, ""),
+        registrationMessage ?? localizedCoreApiMessage(response.status, code, ""),
         readOwnDataProperty(payload, "details").value
       );
     }

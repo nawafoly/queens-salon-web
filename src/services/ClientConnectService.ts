@@ -3,6 +3,12 @@ import { coreApiRequest } from "./coreApiClient";
 
 export type ConnectConversationStatus = "open" | "review" | "restricted" | "closed";
 
+export type ConnectResponderPresence = {
+  responderKind: "specialist" | "team";
+  responderName: string;
+  online: boolean;
+};
+
 export type ConnectConversation = {
   id: string;
   clientId: string;
@@ -178,6 +184,19 @@ export const ClientConnectService = {
     return rows.map(mapMessage);
   },
 
+  async readClientThread(conversationId: string) {
+    const result = await coreApiRequest<
+      Record<string, unknown>[] | {
+        messages: Record<string, unknown>[];
+        presence: ConnectResponderPresence | null;
+      }
+    >(`/api/core/client/connect/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      query: { limit: 300, includePresence: "1" },
+    });
+    if (Array.isArray(result)) return { messages: result.map(mapMessage), presence: null };
+    return { messages: result.messages.map(mapMessage), presence: result.presence };
+  },
+
   async sendClientMessage(conversationId: string, body: string) {
     const row = await coreApiRequest<Record<string, unknown>>(
       `/api/core/client/connect/conversations/${encodeURIComponent(conversationId)}/messages`,
@@ -202,9 +221,16 @@ export const ClientConnectService = {
   async listStaffMessages(conversationId: string, limit = 300) {
     const rows = await coreApiRequest<Record<string, unknown>[]>(
       `/api/core/hr/client-connect/conversations/${encodeURIComponent(conversationId)}/messages`,
-      { query: { limit } }
+      { query: { limit, latest: "1" } }
     );
     return rows.map(mapMessage);
+  },
+
+  async setStaffPresence(conversationId: string, sessionId: string, active: boolean) {
+    return coreApiRequest<{ active: boolean }>(
+      `/api/core/hr/client-connect/conversations/${encodeURIComponent(conversationId)}/presence`,
+      { method: "PUT", body: { sessionId, active }, timeoutMs: 5000 }
+    );
   },
 
   async sendStaffMessage(conversationId: string, body: string) {

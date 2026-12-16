@@ -19,6 +19,7 @@ import {
   faCircleCheck,
 } from "@fortawesome/free-solid-svg-icons";
 import { faWhatsapp } from "@fortawesome/free-brands-svg-icons";
+import { onAuthStateChanged, type User } from "firebase/auth";
 import LoadingBrand from "../components/LoadingBrand";
 import { readBookingTotalAmount } from "../helpers/bookingPaymentUtils";
 import { printPackageDocument } from "../components/packages/packageFormat";
@@ -797,14 +798,15 @@ export default function Success() {
   const successMode: SuccessMode = locationSuccessMode || readSuccessModeFromStorage();
 
   const [loading, setLoading] = useState(true);
-  const [views, setViews] = useState<UiBookingView[]>([]);
+  const [viewer, setViewer] = useState<User | null>();
+  const [bookingResult, setBookingResult] = useState<{ viewer: User | null; views: UiBookingView[] } | null>(null);
+  const views = bookingResult && bookingResult.viewer === viewer && auth.currentUser === viewer ? bookingResult.views : [];
   const [error, setError] = useState("");
 
   const [toastMsg, setToastMsg] = useState<string>("");
   const [toastType, setToastType] = useState<"success" | "error">("success");
 
   const activeRunRef = useRef(0);
-  const resolvedOnceRef = useRef(false);
 
   const showToast = (msg: string, type: "success" | "error" = "success") => {
     setToastMsg(msg);
@@ -816,6 +818,8 @@ export default function Success() {
   useEffect(() => {
     localStorage.setItem(SUCCESS_MODE_KEY, successMode);
   }, [successMode]);
+
+  useEffect(() => onAuthStateChanged(auth, setViewer), []);
 
   const queryBookingRefs = useMemo(() => readQueryBookingRefs(location.search), [location.search]);
   const stateBookingRefs = useMemo(() => readStateBookingRefs(location.state), [location.state]);
@@ -861,13 +865,14 @@ export default function Success() {
   ]);
 
   useEffect(() => {
+    if (viewer === undefined) return;
     let mounted = true;
     const runId = ++activeRunRef.current;
 
-    async function run() {
+    async function run(currentViewer: User | null) {
       try {
-        if (resolvedOnceRef.current) return;
         setLoading(true);
+        setBookingResult(null);
         setError("");
 
         const localSnapshots = [
@@ -980,10 +985,8 @@ export default function Success() {
               id: `${booking.id}${item?.id ? `:${item.id}` : `:${index}`}`,
               publicId: String(booking.publicId || hintSnapshot.publicId || "").trim() || undefined,
               bookingPublicId: String(booking.publicId || hintSnapshot.bookingPublicId || "").trim() || undefined,
-              clientName:
-                String(booking.clientName || hintSnapshot.clientName || hintSnapshot.customerName || "-").trim() || "-",
-              clientPhone:
-                String(booking.clientPhone || hintSnapshot.clientPhone || hintSnapshot.customerPhone || hintSnapshot.phone || "-").trim() || "-",
+              clientName: String(booking.clientName || "").trim(),
+              clientPhone: String(booking.clientPhone || "").trim(),
               serviceId: String(item?.serviceId || hintSnapshot.serviceId || "").trim(),
               serviceName: toArabicLabel(
                 String(
@@ -1078,10 +1081,12 @@ export default function Success() {
 
         let selfBookingsPromise: Promise<ClientPortalBooking[]> | null = null;
         const selfBookings = async () => {
-          if (!auth.currentUser?.uid) return [];
+          if (!currentViewer || currentViewer.isAnonymous || auth.currentUser !== currentViewer) return [];
           if (!selfBookingsPromise) {
+            // Booking confirmation can follow an older portal snapshot from autofill.
+            ClientPortalService.invalidateSnapshot();
             selfBookingsPromise = ClientPortalService.snapshot()
-              .then((snapshot) => snapshot.bookings || [])
+              .then((snapshot) => auth.currentUser === currentViewer ? snapshot.bookings : [])
               .catch((error) => {
                 log("clientSelf.recovery.error", debugErrorInfo(error));
                 return [];
@@ -1092,33 +1097,30 @@ export default function Success() {
 
         const resolveRef = async (ref: LocalBookingRef): Promise<CoreBooking | null> => {
           const tokens = normalizeRefTokens(ref);
+          const publicIds = new Set(tokens.map(normalizeMkLookup).filter(Boolean));
+          const mine = await selfBookings();
 
-          for (const token of tokens) {
-            const publicId = normalizeMkLookup(token);
-            if (!publicId) continue;
+          for (const publicId of publicIds) {
             try {
               const tracked = await CoreBookingService.trackPublic(publicId);
+              const owned = mine.find((booking) => booking.id === tracked.id);
               log("core.publicTrack.hit", { incomingId: publicId, bookingId: tracked.id });
-              return tracked;
+              return {
+                ...tracked,
+                clientName: owned?.clientName || null,
+                clientPhone: owned?.clientPhone || null,
+              };
             } catch (error) {
               log("core.publicTrack.miss", { incomingId: publicId, error: debugErrorInfo(error) });
             }
           }
 
-          const mine = await selfBookings();
-          if (!mine.length) return null;
-          const normalizedPublicCandidates = new Set(
-            tokens.map(normalizeMkLookup).filter(Boolean)
-          );
-          const exact = mine.find((booking) => {
+          const ownedBooking = mine.find((booking) => {
             const id = String(booking.id || "").trim();
             const publicId = normalizeMkLookup(String(booking.publicId || ""));
-            return (
-              tokens.includes(id) ||
-              (publicId && normalizedPublicCandidates.has(publicId))
-            );
+            return tokens.includes(id) || (publicId && publicIds.has(publicId));
           });
-          return exact ? clientBookingToCoreShape(exact) : null;
+          return ownedBooking ? clientBookingToCoreShape(ownedBooking) : null;
         };
 
         const refs = bookingRefs.length
@@ -1141,7 +1143,7 @@ export default function Success() {
             const booking = await resolveRef(ref);
             if (booking?.id) resolved.set(booking.id, booking);
           }
-          if (!refs.length && auth.currentUser?.uid) {
+          if (!refs.length) {
             const mine = await selfBookings();
             const recent = [...mine]
               .sort(
@@ -1179,22 +1181,20 @@ export default function Success() {
             );
           });
 
-        if (!mounted || runId !== activeRunRef.current) return;
+        if (!mounted || runId !== activeRunRef.current || auth.currentUser !== currentViewer) return;
         if (!results.length) {
           setError("لم يتم العثور على تفاصيل الحجز");
           return;
         }
 
-        resolvedOnceRef.current = true;
-        setViews(results);
+        setBookingResult({ viewer: currentViewer, views: results });
         log("loader.done.core", {
           queryResultCount: results.length,
-          finalMappedState: results,
         });
       } catch (e: any) {
         console.error(e);
         logSuccessDebug(debugEnabled, "loader.error", debugErrorInfo(e));
-        if (mounted && runId === activeRunRef.current && !resolvedOnceRef.current) {
+        if (mounted && runId === activeRunRef.current) {
           setError(e?.message || "صار خطأ أثناء تحميل بيانات الحجز");
         }
       } finally {
@@ -1202,11 +1202,11 @@ export default function Success() {
       }
     }
 
-    run();
+    run(viewer);
     return () => {
       mounted = false;
     };
-  }, [bookingRefs, debugEnabled, stateBookingSnapshots]);
+  }, [bookingRefs, debugEnabled, stateBookingSnapshots, viewer]);
 
   const copyOne = async (publicIdRaw: string) => {
     const publicId = String(publicIdRaw || "").trim();
@@ -1317,7 +1317,7 @@ export default function Success() {
 
   const summaryStatus = summary.statusValues.length === 1 ? summary.statusValues[0] : "متعدد";
   const bookingIdLabel = summary.bookingIds.length > 1 ? "أرقام الحجز:" : "رقم الحجز:";
-  const clientLabel = summary.clientNames.length > 1 ? "العميلات" : "الملكة";
+  const clientLabel = summary.clientNames.length > 1 ? "أسماء العميلات" : "اسم العميلة";
   const phoneLabel = summary.clientPhones.length > 1 ? "أرقام الجوال" : "الجوال";
   const serviceLabel = summary.serviceNames.length > 1 ? "الخدمات" : "الخدمة";
   const sectionLabelText = summary.sectionValues.length > 1 ? "الأقسام" : "القسم";
@@ -1331,7 +1331,7 @@ export default function Success() {
   const successState = (location.state || {}) as SuccessLocationState;
   const isPackageReceipt = successState.packageReceipt === true;
 
-  if (loading) {
+  if (loading || viewer === undefined || (bookingResult && bookingResult.viewer !== viewer)) {
     return <LoadingBrand text="جاري تحميل البيانات..." />;
   }
 
@@ -1417,17 +1417,21 @@ export default function Success() {
               </div>
             </div>
 
-            <div className="detail-row">
-              <FontAwesomeIcon icon={faUser} className="detail-ico" />
-              <span className="detail-label">{clientLabel}</span>
-              <span className="detail-value">{formatDisplayValues(summary.clientNames)}</span>
-            </div>
+            {summary.clientNames.length > 0 && (
+              <div className="detail-row">
+                <FontAwesomeIcon icon={faUser} className="detail-ico" />
+                <span className="detail-label">{clientLabel}</span>
+                <span className="detail-value">{formatDisplayValues(summary.clientNames)}</span>
+              </div>
+            )}
 
-            <div className="detail-row">
-              <FontAwesomeIcon icon={faPhone} className="detail-ico" />
-              <span className="detail-label">{phoneLabel}</span>
-              <span className="detail-value">{formatDisplayValues(summary.clientPhones)}</span>
-            </div>
+            {summary.clientPhones.length > 0 && (
+              <div className="detail-row">
+                <FontAwesomeIcon icon={faPhone} className="detail-ico" />
+                <span className="detail-label">{phoneLabel}</span>
+                <span className="detail-value">{formatDisplayValues(summary.clientPhones)}</span>
+              </div>
+            )}
 
             <div className="detail-row">
               <FontAwesomeIcon icon={faScissors} className="detail-ico" />

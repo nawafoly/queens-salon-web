@@ -19679,12 +19679,11 @@ textarea.form-control {
 }
 
 /* =========================================================
-   Client portal mobile application shell
+   Client portal application shell
    Strictly scoped: never affects dashboard/admin/employee.
 ========================================================= */
 .client-app-shell {
   width: 100%;
-  max-width: 480px;
   min-height: 100dvh;
   margin-inline: auto;
   padding-top: env(safe-area-inset-top);
@@ -19696,11 +19695,21 @@ textarea.form-control {
 
 .client-app-shell .client-mobile-page {
   width: 100%;
-  max-width: 480px;
+  max-width: none;
+  min-width: 0;
   min-height: 100dvh;
   margin-inline: auto;
   padding: 14px clamp(12px, 4vw, 20px) calc(112px + env(safe-area-inset-bottom));
   box-sizing: border-box;
+}
+
+.client-app-shell .p-bookings-layout {
+  display: grid;
+  gap: inherit;
+}
+
+.client-app-shell .p-bookings-layout > section {
+  min-width: 0;
 }
 
 .client-app-shell button,
@@ -19727,6 +19736,7 @@ textarea.form-control {
   margin-inline: calc(-1 * clamp(12px, 4vw, 20px));
   padding: 8px clamp(12px, 4vw, 20px);
   background: color-mix(in srgb, var(--qs-soft-bg) 88%, transparent);
+  border-block-end: 1px solid #c5c3bf;
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
 }
@@ -20053,14 +20063,81 @@ textarea.form-control {
 
 .client-app-shell .client-bottom-navigation {
   width: min(calc(100vw - 20px), 440px);
-  max-width: calc(480px - 20px);
   bottom: max(10px, env(safe-area-inset-bottom));
 }
 
-@media (min-width: 601px) {
-  .client-app-shell {
-    border-inline: 1px solid rgba(37, 49, 64, 0.07);
-    box-shadow: 0 0 48px rgba(15, 23, 42, 0.08);
+.client-app-shell .client-bottom-navigation button > span {
+  display: none;
+}
+
+@media (min-width: 760px) {
+  .client-app-shell .client-mobile-page {
+    padding: 24px clamp(16px, 2vw, 32px) 48px;
+  }
+
+  .client-app-shell .p-quick-booking-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .client-app-shell .p-nav-header {
+    margin-inline: 0;
+    padding-inline: 0;
+  }
+
+  .client-app-shell .client-bottom-navigation {
+    position: static;
+    transform: none;
+    width: 100%;
+    height: auto;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+    padding: 8px;
+  }
+
+  .client-app-shell .client-bottom-navigation::before,
+  .client-app-shell .p-bottom-item.is-active::after {
+    display: none;
+  }
+
+  .client-app-shell .client-bottom-navigation button {
+    min-width: 0;
+    width: 100%;
+    height: auto;
+    min-height: 48px;
+    padding: 8px;
+    gap: 8px;
+    font-size: 1rem;
+  }
+
+  .client-app-shell .client-bottom-navigation button > span {
+    display: inline;
+  }
+
+  .client-app-shell .p-bottom-item.is-active,
+  .client-app-shell .p-bottom-item.is-active:hover {
+    transform: none;
+    background: rgba(255, 255, 255, 0.14);
+  }
+
+  .client-app-shell .p-bottom-center {
+    left: auto;
+    margin: 0;
+    border: 0;
+    border-radius: 14px;
+    box-shadow: none;
+  }
+}
+
+@media (min-width: 960px) {
+  .client-app-shell .p-stats-grid,
+  .client-app-shell .p-quick-booking-actions {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .client-app-shell .p-bookings-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    align-items: start;
   }
 }
 

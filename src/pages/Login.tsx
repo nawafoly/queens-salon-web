@@ -400,11 +400,9 @@ const Login: React.FC = () => {
           navigate(clientLandingPath, { replace: true });
           return;
         } catch (loginError) {
-          setErrorMsg(
-            loginError instanceof Error
-              ? loginError.message
-              : "هذا البريد مسجل مسبقًا. جرّب تسجيل الدخول."
-          );
+          const existingEmail = "هذا البريد الإلكتروني مستخدم بالفعل.";
+          const loginMessage = loginError instanceof Error ? loginError.message : "";
+          setErrorMsg(`${existingEmail} ${loginMessage || "سجّلي الدخول بالحساب المرتبط به."}`);
         }
       } else if (code.includes("auth/operation-not-allowed")) {
         setErrorMsg(

@@ -983,25 +983,13 @@ const Profile: React.FC = () => {
   // =======================
   if (!authChecked || !firebaseUser) {
     return (
-      <div className="p-root">
-        <div className="p-wrapper">
+      <div className="p-root client-app-shell">
+        <div className="p-wrapper client-mobile-page">
           <div className="p-loader">جاري تحميل الحساب...</div>
         </div>
       </div>
     );
   }
-
-  const pageTitle = activeTab === "bookings"
-    ? "حجوزاتي"
-    : activeTab === "packages"
-      ? "باقاتي"
-      : activeTab === "offers"
-        ? "العروض الخاصة"
-        : activeTab === "connect"
-          ? "تواصلي مع مختصتك"
-          : activeTab === "loyalty"
-            ? "حسابي"
-            : "الرئيسية";
 
   const money = (value?: number) => `${Number(value || 0).toFixed(2).replace(/\.00$/, "")} ريال`;
   const paymentMethodLabel = (value?: string) => {
@@ -1026,11 +1014,53 @@ const Profile: React.FC = () => {
           <button className="p-icon-btn" type="button" onClick={() => navigate(-1)} aria-label="رجوع">
             <LuArrowLeft />
           </button>
-          <h1 className="p-nav-title">{pageTitle}</h1>
+          <h1 className="p-nav-title">حسابي</h1>
           <button className="p-icon-btn" type="button" onClick={handleLogout} aria-label="تسجيل الخروج">
             <LuLogOut />
           </button>
         </div>
+
+        <nav className="p-bottom-nav client-bottom-navigation" aria-label="تنقل الحساب">
+          <button
+            className={`p-bottom-item ${activeTab === "profile" ? "is-active" : ""}`}
+            type="button"
+            onClick={handleBottomProfile}
+            aria-current={activeTab === "profile" ? "page" : undefined}
+            aria-label="نظرة عامة"
+          >
+            <LuHouse /><span>نظرة عامة</span>
+          </button>
+          <button
+            className={`p-bottom-item ${activeTab === "bookings" ? "is-active" : ""}`}
+            type="button"
+            onClick={handleBottomBookings}
+            aria-current={activeTab === "bookings" ? "page" : undefined}
+            aria-label="حجوزاتي"
+          >
+            <LuCalendarCheck /><span>حجوزاتي</span>
+          </button>
+          <button className="p-bottom-center" type="button" onClick={() => navigate("/booking")} aria-label="حجز جديد">
+            <LuScissors /><span>حجز جديد</span>
+          </button>
+          <button
+            className={`p-bottom-item ${activeTab === "packages" ? "is-active" : ""}`}
+            type="button"
+            onClick={handleBottomPackages}
+            aria-current={activeTab === "packages" ? "page" : undefined}
+            aria-label="باقاتي"
+          >
+            <LuPackage /><span>باقاتي</span>
+          </button>
+          <button
+            className={`p-bottom-item ${activeTab === "loyalty" ? "is-active" : ""}`}
+            type="button"
+            onClick={handleBottomLoyalty}
+            aria-current={activeTab === "loyalty" ? "page" : undefined}
+            aria-label="الولاء"
+          >
+            <LuUser /><span>الولاء</span>
+          </button>
+        </nav>
 
         {bookingsErr ? (
           <div className="p-alert" role="alert">
@@ -1295,7 +1325,7 @@ const Profile: React.FC = () => {
         ) : null}
 
         {activeTab === "bookings" ? (
-          <>
+          <div className="p-bookings-layout">
             <section className="p-section-container">
               <div className="p-section-header"><h3>الحجز القادم</h3>{cashbackData?.enabled ? <span className="p-info-chip">كاش باك {money(cashbackData.balanceHalalas / 100)}</span> : null}</div>
               {!upcomingBooking && !portalLoading && !bookingsErr ? (
@@ -1351,7 +1381,7 @@ const Profile: React.FC = () => {
                 ))}
               </div>
             </section>
-          </>
+          </div>
         ) : null}
 
         {activeTab === "packages" ? (
@@ -1388,14 +1418,6 @@ const Profile: React.FC = () => {
           </section>
         ) : null}
       </div>
-
-      <nav className="p-bottom-nav client-bottom-navigation" aria-label="تنقل بوابة العميلة">
-        <button className={`p-bottom-item ${activeTab === "profile" ? "is-active" : ""}`} type="button" onClick={handleBottomProfile} aria-label="الرئيسية"><LuHouse /></button>
-        <button className={`p-bottom-item ${activeTab === "bookings" ? "is-active" : ""}`} type="button" onClick={handleBottomBookings} aria-label="حجوزاتي"><LuCalendarCheck /></button>
-        <button className="p-bottom-center" type="button" onClick={() => navigate("/booking")} aria-label="حجز جديد"><LuScissors /></button>
-        <button className={`p-bottom-item ${activeTab === "packages" ? "is-active" : ""}`} type="button" onClick={handleBottomPackages} aria-label="باقاتي"><LuPackage /></button>
-        <button className={`p-bottom-item ${activeTab === "loyalty" ? "is-active" : ""}`} type="button" onClick={handleBottomLoyalty} aria-label="حسابي"><LuUser /></button>
-      </nav>
 
       {/* ===== Edit Modal (Modernized) ===== */}
       {isEditOpen ? (

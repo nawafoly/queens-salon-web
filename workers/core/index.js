@@ -194,6 +194,7 @@ import {
   openClientConnectConversation,
   reviewConnectSecurityEvent,
   sendConnectMessage,
+  setConnectResponderPresence,
 } from './repositories/client-connect.js';
 
 import {
@@ -665,6 +666,10 @@ function match(url, method) {
   const staffConnectMessages = /^\/api\/core\/hr\/client-connect\/conversations\/([^/]+)\/messages$/.exec(path);
   if (staffConnectMessages && ["GET", "POST"].includes(method)) {
     return { name: "client-connect:staff-messages", id: staffConnectMessages[1] };
+  }
+  const staffConnectPresence = /^\/api\/core\/hr\/client-connect\/conversations\/([^/]+)\/presence$/.exec(path);
+  if (staffConnectPresence && method === "PUT") {
+    return { name: "client-connect:staff-presence", id: staffConnectPresence[1] };
   }
 
   if (path === "/api/core/admin/client-connect/security-events" && method === "GET") {
@@ -1711,6 +1716,13 @@ async function dispatch(ctx, route, method, body, query, env) {
     case "client-connect:staff-conversations": {
       requireAnyPermission(ctx, ["messages.view", "messages.manage", "workspace.employee_portal.view"]);
       return listStaffConnectConversations(db, ctx.salonId, actorInfo, query, {
+        manageAll: ctx.permissions.includes("messages.manage"),
+      });
+    }
+
+    case "client-connect:staff-presence": {
+      requireAnyPermission(ctx, ["messages.view", "messages.manage", "workspace.employee_portal.view"]);
+      return setConnectResponderPresence(db, ctx.salonId, route.id, body, actorInfo, {
         manageAll: ctx.permissions.includes("messages.manage"),
       });
     }

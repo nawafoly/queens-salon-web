@@ -12,8 +12,8 @@ import {
 import {
   ClientConnectService,
   type ConnectConversation,
-  type ConnectMessage,
 } from "../../services/ClientConnectService";
+import { useConnectThread } from "../../hooks/useConnectThread";
 
 function dateTime(value: string) {
   if (!value) return "";
@@ -41,9 +41,7 @@ type Props = {
 export default function ClientConnectPanel({ enabled = true }: Props) {
   const [conversations, setConversations] = useState<ConnectConversation[]>([]);
   const [selectedId, setSelectedId] = useState("");
-  const [messages, setMessages] = useState<ConnectMessage[]>([]);
   const [loading, setLoading] = useState(true);
-  const [threadLoading, setThreadLoading] = useState(false);
   const [sending, setSending] = useState(false);
   const [body, setBody] = useState("");
   const [notice, setNotice] = useState("");
@@ -52,6 +50,12 @@ export default function ClientConnectPanel({ enabled = true }: Props) {
     () => conversations.find((item) => item.id === selectedId) || null,
     [conversations, selectedId]
   );
+  const { messages, presence, loading: threadLoading, error: threadError, refresh: refreshThread } =
+    useConnectThread(selectedId, "client");
+  const responderName = presence
+    ? presence.responderName || (presence.responderKind === "team" ? "فريق ملكات" : "المختصة")
+    : selected?.assignedStaffName || "فريق ملكات";
+  const showPresence = selected?.status === "open" || selected?.status === "review";
 
   const loadConversations = async () => {
     setLoading(true);
@@ -71,29 +75,9 @@ export default function ClientConnectPanel({ enabled = true }: Props) {
     }
   };
 
-  const loadMessages = async (conversationId: string) => {
-    if (!conversationId) {
-      setMessages([]);
-      return;
-    }
-    setThreadLoading(true);
-    setNotice("");
-    try {
-      setMessages(await ClientConnectService.listClientMessages(conversationId));
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "تعذر تحميل المحادثة.");
-    } finally {
-      setThreadLoading(false);
-    }
-  };
-
   useEffect(() => {
     void loadConversations();
   }, []);
-
-  useEffect(() => {
-    void loadMessages(selectedId);
-  }, [selectedId]);
 
   const openConversation = async () => {
     if (!enabled) {
@@ -134,7 +118,7 @@ export default function ClientConnectPanel({ enabled = true }: Props) {
         return;
       }
       setBody("");
-      await Promise.all([loadMessages(selected.id), loadConversations()]);
+      await Promise.all([refreshThread(), loadConversations()]);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "تعذر إرسال الرسالة.");
     } finally {
@@ -166,7 +150,7 @@ export default function ClientConnectPanel({ enabled = true }: Props) {
         <button
           type="button"
           className="malikat-connect-icon-btn"
-          onClick={() => void loadConversations()}
+          onClick={() => void Promise.all([loadConversations(), refreshThread()])}
           disabled={loading}
           aria-label="تحديث المحادثات"
         >
@@ -190,7 +174,9 @@ export default function ClientConnectPanel({ enabled = true }: Props) {
         </div>
       ) : null}
 
-      {notice ? <div className="malikat-connect-notice" role="status">{notice}</div> : null}
+      {notice || threadError ? (
+        <div className="malikat-connect-notice" role="status">{notice || threadError}</div>
+      ) : null}
 
       {loading && conversations.length === 0 ? (
         <div className="malikat-connect-empty">
@@ -229,9 +215,14 @@ export default function ClientConnectPanel({ enabled = true }: Props) {
           <div className="malikat-connect-thread">
             <div className="malikat-connect-thread__head">
               <div>
-                <strong>{selected?.assignedStaffName || "فريق ملكات"}</strong>
+                <strong>{responderName}</strong>
                 <span>{selected ? statusLabel(selected.status) : ""}</span>
               </div>
+              {showPresence ? (
+                <span className="malikat-connect-presence" data-online={presence?.online === true} role="status">
+                  {presence ? (presence.online ? "داخل المحادثة" : "خارج المحادثة") : "حالة التواجد غير متاحة"}
+                </span>
+              ) : null}
               {selected?.status === "restricted" ? <LuLockKeyhole /> : <LuShieldCheck />}
             </div>
 

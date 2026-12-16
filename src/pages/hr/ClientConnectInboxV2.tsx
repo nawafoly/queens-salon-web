@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DashboardSelectBridgeV2 } from "../../components/dashboard-v2";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
@@ -13,10 +13,10 @@ import {
 import {
   ClientConnectService,
   type ConnectConversation,
-  type ConnectMessage,
   type ConnectSecurityContext,
   type ConnectSecurityEvent,
 } from "../../services/ClientConnectService";
+import { useConnectResponderPresence, useConnectThread } from "../../hooks/useConnectThread";
 import { CoreStaffService } from "../../services/CoreStaffService";
 import type { CoreStaff } from "../../types/coreApi";
 import type { HrSession } from "./shared";
@@ -70,13 +70,11 @@ export default function ClientConnectInboxV2({
   const [mode, setMode] = useState<Mode>("conversations");
   const [conversations, setConversations] = useState<ConnectConversation[]>([]);
   const [selectedConversationId, setSelectedConversationId] = useState("");
-  const [messages, setMessages] = useState<ConnectMessage[]>([]);
   const [body, setBody] = useState("");
   const [staff, setStaff] = useState<CoreStaff[]>([]);
   const [securityEvents, setSecurityEvents] = useState<ConnectSecurityEvent[]>([]);
   const [securityContext, setSecurityContext] = useState<ConnectSecurityContext | null>(null);
   const [loading, setLoading] = useState(true);
-  const [threadLoading, setThreadLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
 
@@ -84,6 +82,12 @@ export default function ClientConnectInboxV2({
     () => conversations.find((item) => item.id === selectedConversationId) || null,
     [conversations, selectedConversationId]
   );
+  const visibleConversationId = mode === "conversations" ? selectedConversationId : "";
+  const { messages, loading: threadLoading, error: threadError, refresh: refreshThread } =
+    useConnectThread(visibleConversationId, "staff");
+  const messageList = useRef<HTMLDivElement>(null);
+  const sendable = selectedConversation?.status === "open" || selectedConversation?.status === "review";
+  useConnectResponderPresence(sendable ? visibleConversationId : "", messageList);
 
   const loadConversations = async () => {
     setLoading(true);
@@ -100,22 +104,6 @@ export default function ClientConnectInboxV2({
       setNotice(error instanceof Error ? error.message : "تعذر تحميل محادثات العميلات.");
     } finally {
       setLoading(false);
-    }
-  };
-
-  const loadMessages = async (conversationId: string) => {
-    if (!conversationId) {
-      setMessages([]);
-      return;
-    }
-    setThreadLoading(true);
-    setNotice("");
-    try {
-      setMessages(await ClientConnectService.listStaffMessages(conversationId));
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "تعذر تحميل المحادثة.");
-    } finally {
-      setThreadLoading(false);
     }
   };
 
@@ -142,12 +130,6 @@ export default function ClientConnectInboxV2({
   }, [management]);
 
   useEffect(() => {
-    if (mode === "conversations") {
-      void loadMessages(selectedConversationId);
-    }
-  }, [mode, selectedConversationId]);
-
-  useEffect(() => {
     if (management && mode === "security") void loadSecurity();
   }, [management, mode]);
 
@@ -170,7 +152,7 @@ export default function ClientConnectInboxV2({
       }
       setBody("");
       await Promise.all([
-        loadMessages(selectedConversation.id),
+        refreshThread(),
         loadConversations(),
       ]);
     } catch (error) {
@@ -252,7 +234,7 @@ export default function ClientConnectInboxV2({
           type="button"
           className="dsv2-btn dsv2-btn--secondary"
           onClick={() =>
-            mode === "security" ? void loadSecurity() : void loadConversations()
+            mode === "security" ? void loadSecurity() : void Promise.all([loadConversations(), refreshThread()])
           }
           disabled={loading || busy}
         >
@@ -287,7 +269,7 @@ export default function ClientConnectInboxV2({
         </div>
       ) : null}
 
-      {notice ? <div className="client-connect-inbox-v2__notice">{notice}</div> : null}
+      {notice || threadError ? <div className="client-connect-inbox-v2__notice">{notice || threadError}</div> : null}
 
       {mode === "conversations" ? (
         <section className="client-connect-inbox-v2__workspace">
@@ -363,7 +345,7 @@ export default function ClientConnectInboxV2({
                   ) : null}
                 </header>
 
-                <div className="client-connect-inbox-v2__messages">
+                <div className="client-connect-inbox-v2__messages" ref={messageList}>
                   {threadLoading ? (
                     <div className="client-connect-inbox-v2__empty">جاري تحميل المحادثة...</div>
                   ) : messages.length ? (
