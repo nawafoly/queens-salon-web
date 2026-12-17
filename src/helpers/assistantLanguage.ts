@@ -79,7 +79,7 @@ export function bareDurationCandidate(value: string): number | undefined {
 export function assistantSearchTokens(value: string): string[] {
   const words = normalizeArabic(value)
     .replace(durationPattern, " ")
-    .replace(/(?:ب\s*)?\d+\s*(?:ريال(?:ات)?|sar)(?!\p{L})/giu, " ")
+    .replace(/(?:ب\s*)?\d+(?:\.\d{1,2})?\s*(?:ريال(?:ات)?|sar)(?!\p{L})/giu, " ")
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .split(/\s+/)
     .filter(Boolean);

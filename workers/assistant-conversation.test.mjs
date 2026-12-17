@@ -696,3 +696,50 @@ test("combined unavailable time cannot produce booking handoff", async () => {
   assert.match(reply().text, /غير متاح/);
   assert.ok(!reply().actions.some(a => a.type === "booking"));
 });
+
+test("compound time survives explicit staff selection without early booking", async () => {
+  for (const typed of [true, false]) {
+    const { submit, context, action, reply } = fixture();
+    await submit("ابي صبغة شعر يوم " + date + " الساعة ٣ العصر");
+    assert.deepEqual(context(), { ...color, date });
+    assert.ok(!reply().actions.some(a => a.type === "booking"));
+    assert.equal(await submit(typed ? "امل" : action("staff", "a")), null);
+    assert.deepEqual(context(), complete);
+    assert.match(reply().text, /راجعي/);
+  }
+});
+test("compound clock before service or date is extracted", async () => {
+  for (const text of ["الساعة ٣ العصر ابي صبغة شعر يوم " + date, "ابي صبغة شعر الساعة ٣ العصر يوم " + date]) {
+    const { submit, staff, context } = fixture();
+    staff.pop();
+    await submit(text);
+    assert.deepEqual(context(), complete);
+  }
+});
+test("ambiguous compound clock asks for period after staff choice", async () => {
+  const { submit, context, action, reply } = fixture();
+  await submit("ابي صبغة شعر يوم " + date + " الساعة ٣");
+  await submit(action("staff", "a"));
+  assert.deepEqual(context(), { ...complete, time: null });
+  assert.match(reply().text, /صباحًا أو مساءً/);
+  await submit(reply().actions.find(a => a.type === "send" && a.value === "3:00 م"));
+  assert.deepEqual(context(), complete);
+});
+test("changing date discards pending compound clock", async () => {
+  const { submit, context, action } = fixture();
+  await submit("ابي صبغة شعر يوم " + date + " الساعة ٣ العصر");
+  await submit(action("changeDate"));
+  await submit(date);
+  await submit(action("staff", "a"));
+  assert.deepEqual(context(), { ...complete, time: null });
+});
+test("quoted price mismatch requires acceptance of current Core price", async () => {
+  const { submit, context, action, reply, staff } = fixture();
+  staff.pop();
+  await submit("ابي صبغة شعر بـ٢٠٠ ريال يوم " + date + " الساعة ٣ العصر");
+  assert.deepEqual(context(), createAssistantContext());
+  assert.match(reply().text, /250 ريال/);
+  assert.ok(!reply().actions.some(a => a.type === "booking"));
+  await submit(action("service", "color"));
+  assert.deepEqual(context(), complete);
+});

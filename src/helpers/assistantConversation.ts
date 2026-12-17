@@ -18,7 +18,8 @@ type Sources = Pick<typeof import("../services/bookingAssistant"),
 
 // A date requested before choosing a service is only a menu option. Once
 // selected, service, date, staff and time come exclusively from AssistantContext.
-type Menu = { pricing: boolean; requestedDate?: string; offers?: boolean };
+type ClockRequest = { time: string } | { ambiguous: string };
+type Menu = { pricing: boolean; requestedDate?: string; offers?: boolean; clock?: ClockRequest };
 export type AssistantAction =
   | { type: "send"; label: string; value: string }
   | { type: "route"; label: string; value: string }
@@ -30,7 +31,7 @@ export type AssistantAction =
   | { type: "more"; label: string; offset: number }
   | { type: "changeDate" | "changeStaff"; label: string };
 
-type Reply = { text: string; actions: AssistantAction[]; offset?: number };
+type Reply = { text: string; actions: AssistantAction[]; offset?: number; pendingClock?: ClockRequest };
 type Message = { text: string; sender: "user" | "bot" };
 type Turn = { context: AssistantContext; reply: Reply; booking?: AssistantBooking };
 type Snapshot = {
@@ -226,6 +227,20 @@ async function selectTime(api: Sources, context: AssistantContext, time: string,
   };
 }
 
+async function applyClock(api: Sources, result: Turn, clock?: ClockRequest): Promise<Turn> {
+  if (!clock || !result.context.date) return result;
+  if (!result.context.staffId) {
+    if (!result.reply.actions.some(a => a.type === "staff")) return result;
+    return { ...result, reply: { ...result.reply, pendingClock: clock } };
+  }
+  if ("time" in clock) return selectTime(api, result.context, clock.time, false);
+  const label = clock.ambiguous;
+  return { context: updateAssistantContext(result.context, { type: "clearTime" }), reply: {
+    text: "تقصدين الساعة " + label + " صباحًا أو مساءً؟",
+    actions: [send(label + " صباحًا", label + " ص"), send(label + " مساءً", label + " م"), changeDate],
+  } };
+}
+
 async function contactPrompt(api: Sources): Promise<Reply> {
   const value = await api.loadAssistantContact();
   const field = (raw: unknown) => typeof raw === "string" ? raw.trim() : "";
@@ -326,15 +341,20 @@ async function answer(api: Sources, action: AssistantAction, previous: Snapshot)
   let { context } = previous;
   const rawQuery = action.type === "send" ? normalizedText(action.value) : "";
 
-  const embeddedClock = /\s+(?:الساعه|ساعه)\s+(\d{1,2}(?::\d{2})?(?:\s+و?(?:نص|نصف|ربع))?\s*(?:صباحا?|مساء?|العصر|المغرب|الليل|الظهر|ظهرا|الفجر|الصبح|ص|م|am|pm)?)$/.exec(rawQuery);
-
-  const requestedClock = !typedTime(rawQuery) && embeddedClock
-    ? typedTime(embeddedClock[1].trim())
-    : undefined;
-
-  const query = requestedClock && embeddedClock
-    ? rawQuery.slice(0, embeddedClock.index).trim()
-    : rawQuery;
+  // Only an explicit clock marker can occur in the middle of a service request.
+  const embeddedClock = /(?:^|\s)الساعه\s+(\d{1,2}(?::[0-5]\d)?(?:\s+و?(?:نص|نصف|ربع))?\s*(?:صباحا?|مساء?|العصر|المغرب|الليل|الظهر|ظهرا|الفجر|الصبح|ص|م|am|pm)?)(?=\s|$)/.exec(rawQuery);
+  const standalone = /^(?:لا\s+)?(?:(?:ابي|ابغي|ابغا|اريد|ودي|خليها|خلي)\s+)?(?:الساعه|ساعه)\s+/.test(rawQuery);
+  const remainder = embeddedClock ? (rawQuery.slice(0, embeddedClock.index) + " " + rawQuery.slice(embeddedClock.index + embeddedClock[0].length)).trim() : rawQuery;
+  const compound = embeddedClock && !typedTime(rawQuery) && !(standalone && !assistantSearchTokens(remainder).length && !parseAssistantDate(remainder));
+  let requestedClock: ClockRequest | undefined;
+  if (compound && embeddedClock) {
+    const value = embeddedClock[1].trim();
+    const ambiguous = /^(0?[1-9]|1[0-2])(?::([0-5]\d)|\s+و?(نص|نصف|ربع))?$/.exec(value);
+    const time = typedTime(value);
+    if (ambiguous) requestedClock = { ambiguous: Number(ambiguous[1]) + ":" + (ambiguous[2] ?? (ambiguous[3] === "ربع" ? "15" : ambiguous[3] ? "30" : "00")) };
+    else if (time) requestedClock = { time };
+  }
+  const query = requestedClock ? remainder : rawQuery;
   const ambiguousClock = /^(?:لا\s+)?(?:(?:ابي|ابغي|ابغا|اريد|ودي|خليها|خلي)\s+)?(?:الساعه|ساعه)\s+(0?[1-9]|1[0-2])(?::([0-5]\d)|\s+و?(نص|نصف|ربع))?$/.exec(query);
 
   if (ambiguousClock && context.serviceId && context.date && context.staffId) {
@@ -423,7 +443,7 @@ async function answer(api: Sources, action: AssistantAction, previous: Snapshot)
   const match = contextual ? { kind: variants.length > 1 ? "ambiguous" : "unique", matches: variants } : resolveAssistantServices(query, catalog);
   const requestedDate = action.type === "day" ? action.date : parseAssistantDate(query);
   if (match.kind === "ambiguous") {
-    const reply = serviceMenu(match.matches, { pricing, requestedDate: requestedDate ?? undefined, offers });
+    const reply = serviceMenu(match.matches, { pricing, requestedDate: requestedDate ?? undefined, offers, clock: requestedClock });
     return {
       context: offers ? context : createAssistantContext(),
       reply: { ...reply, text: "فيه أكثر من خدمة تطابق طلبك. أي وحدة تقصدين؟" },
@@ -450,12 +470,14 @@ async function answer(api: Sources, action: AssistantAction, previous: Snapshot)
     const name = query.replace(/^(?:ابي |ابغي |ابغا )?(?:مع |المختصه )/, "");
     if (selected && context.date && !requestedDate && !pricing && !duration && !booking && !offers &&
         !/^(ابي|ابغي|ابغا|ودي|اريد) /.test(name)) {
-      return dayPrompt(api, context, selected, { name, explicit: name !== query });
+      const result = await dayPrompt(api, context, selected, { name, explicit: name !== query });
+      const pending = previous.reply.actions.some(a => a.type === "staff") ? previous.reply.pendingClock : undefined;
+      return result.reply.text.startsWith("ما لقيت خدمة مطابقة") ? result : applyClock(api, result, requestedClock ?? pending);
     }
     return unknownService(context);
   }
   if (!service) {
-    return { context, reply: catalogMenu(catalog, { pricing, requestedDate: requestedDate ?? undefined }) };
+    return { context, reply: catalogMenu(catalog, { pricing, requestedDate: requestedDate ?? undefined, clock: requestedClock }) };
   }
   const menuChoice = action.type === "service" ? action : previous.reply.actions.find((option) =>
     explicit && ("menu" in option) && (option.type !== "service" || option.id === explicit.id));
@@ -465,6 +487,10 @@ async function answer(api: Sources, action: AssistantAction, previous: Snapshot)
     const reply = offerPrompt(await api.loadAssistantOffers(service), service, selected);
     if (!selected) context = updateAssistantContext(context, { type: "service", serviceId: service.id });
     return { context, reply };
+  }
+  const quotedPrice = /(?:^|\s)(?:ب\s*)?(\d+(?:[.,]\d{1,2})?)\s*(?:ريال(?:ات)?|sar)(?!\p{L})/iu.exec(query);
+  if (quotedPrice && Number(quotedPrice[1].replace(",", ".")) !== Number(service.basePrice)) {
+    return { context: pricing || duration ? context : createAssistantContext(), reply: { text: "السعر الحالي من النظام: " + serviceLabel(service) + "\nهل يناسبك السعر؟", actions: [{ type: "service", id: service.id, label: "متابعة بالسعر الحالي", menu: { pricing: false, requestedDate: requestedDate ?? undefined, clock: requestedClock } }, ...quickActions] } };
   }
   if (explicit) context = updateAssistantContext(context, { type: "service", serviceId: explicit.id });
 
@@ -493,11 +519,8 @@ async function answer(api: Sources, action: AssistantAction, previous: Snapshot)
     switchingStaff
   );
 
-  if (requestedClock && result.context.staffId && result.context.date) {
-    return selectTime(api, result.context, requestedClock, false);
-  }
-
-  return result;
+  const pending = action.type === "staff" ? previous.reply.pendingClock : undefined;
+  return applyClock(api, result, requestedClock ?? menu?.clock ?? pending);
 }
 
 function initialSnapshot(): Snapshot {
