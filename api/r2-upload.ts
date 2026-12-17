@@ -1,4 +1,4 @@
-﻿type VercelRequest = { method?: string; body?: any };
+type VercelRequest = { method?: string; body?: any };
 type VercelResponse = {
   setHeader(name: string, value: string): void;
   status(code: number): VercelResponse;
@@ -23,6 +23,13 @@ function isSafeKey(key: string) {
 export const config = { api: { bodyParser: { sizeLimit: "8mb" } } };
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+    if (process.env.VERCEL_ENV !== "production") {
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(403).json({
+        ok: false,
+        error: "legacy_upload_disabled_in_preview"
+      });
+    }
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");

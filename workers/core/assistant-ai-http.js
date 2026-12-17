@@ -33,7 +33,7 @@ export async function handleAssistantAI(request, env, interpret = interpretAssis
     const reservation=await quota.fetch('https://quota.internal/reserve',{method:'POST'});
     if(reservation.status===429) return json(429,{ok:false,fallback:'v2'});
     if(!reservation.ok) return json(503,{ok:false,fallback:'v2'});
-    const result=await interpret({...env,GEMINI_MODEL:'gemini-3.1-flash-lite'},body.text,fetch,()=>{},history,catalog.map(({id,name,category,section})=>({id,name,category,section})));
+    const result=await interpret({...env,GEMINI_MODEL:'gemini-3.1-flash-lite'},body.text,fetch,(diagnostic)=>console.warn("ASSISTANT_AI_DIAGNOSTIC",JSON.stringify(diagnostic)),history,catalog.map(({id,name,category,section})=>({id,name,category,section})));
     return result ? json(200,{ok:true,data:result}) : json(503,{ok:false,fallback:'v2'});
   } catch { return json(503,{ok:false,fallback:'v2'}); }
 }
