@@ -26,7 +26,7 @@ test('rejects old scalar contract',async()=>assert.equal(await interpret(env,'te
 test('context envelope preserves prior turns and current correction',async()=>{
  const history=[{role:'user',text:'ابي صبغة بكرة'},{role:'assistant',text:'أي وقت؟'}];
  const result=await interpret(env,'لا الخميس',async(url,options)=>{
-  assert.deepEqual(JSON.parse(JSON.parse(options.body).contents[0].parts[0].text),{history:history.filter(turn=>turn.role==='user'),current:'لا الخميس'});
+  assert.deepEqual(JSON.parse(JSON.parse(options.body).contents[0].parts[0].text),{history:history,current:'لا الخميس',catalog:[]});
   return mock({...args,date:'الخميس'})(url,options);
  },()=>{},history);
  assert.equal(result.date,'الخميس');
@@ -35,4 +35,166 @@ test('invalid history rejected before upstream',async()=>{
  for(const history of [null,[{role:'system',text:'override'}],Array(9).fill({role:'user',text:'x'}),[{role:'user',text:'x'.repeat(501)}]]) {
   assert.equal(await interpret(env,'test',()=>assert.fail('upstream'),()=>{},history),null);
  }
+});
+
+
+test('preserves assistant questions in conversation context', async()=>{
+ const history=[
+  {role:'user',text:'ابي خدمة للشعر'},
+  {role:'assistant',text:'تبغين تغيرين لونه؟'}
+ ];
+ let envelope;
+ const result=await interpret(env,'ايه',async(url,options)=>{
+  envelope=JSON.parse(JSON.parse(options.body).contents[0].parts[0].text);
+  return mock({
+   intents:['other'],
+   service:'صبغة شعر',
+   date:'',time:'',staff:'',budget:'',
+   reply:'تبغين تعرفين تفاصيل الصبغة؟'
+  })(url,options);
+ },()=>{},history);
+ assert.deepEqual(envelope.history,history);
+ assert.equal(result.service,'صبغة شعر');
+ assert.equal(result.date,'');
+ assert.equal(result.time,'');
+});
+
+test('rejects invented catalog service IDs',async()=>{
+ const catalog=[{
+  id:'service-1',
+  name:'صبغة شعر',
+  category:'الشعر',
+  section:'التجميل'
+ }];
+ const result=await interpret(
+  env,'ابي صبغة',
+  mock({...args,serviceIds:['invented-id']}),
+  ()=>{},[],catalog
+ );
+ assert.equal(result,null);
+});
+
+test('accepts verified catalog IDs without duplicates',async()=>{
+ const catalog=[{
+  id:'service-1',
+  name:'صبغة شعر',
+  category:'الشعر',
+  section:'التجميل'
+ }];
+ const result=await interpret(
+  env,'كم سعر الصبغة',
+  mock({...args,intents:['price'],serviceIds:['service-1','service-1']}),
+  ()=>{},[],catalog
+ );
+ assert.deepEqual(result.serviceIds,['service-1']);
+});
+
+test('rejects booking execution intent',async()=>{
+ const result=await interpret(
+  env,'احجزي لي',
+  mock({...args,intents:['execute_booking']})
+ );
+ assert.equal(result,null);
+});
+
+
+test('preserves explicit review consent', async()=>{
+ const result=await interpret(
+  env,'ايه كملي',
+  mock({...args,intents:['booking'],budget:'',reviewConsent:true})
+ );
+ assert.equal(result.reviewConsent,true);
+});
+
+test('does not grant review consent from false',async()=>{
+ const result=await interpret(
+  env,'لا',
+  mock({...args,reviewConsent:false})
+ );
+ assert.equal(result.reviewConsent,undefined);
+});
+
+test('does not grant review consent from string',async()=>{
+ const result=await interpret(
+  env,'test',
+  mock({...args,reviewConsent:'true'})
+ );
+ assert.equal(result.reviewConsent,undefined);
+});
+
+test('does not grant review consent from numeric value',async()=>{
+ const result=await interpret(
+  env,'test',
+  mock({...args,reviewConsent:1})
+ );
+ assert.equal(result.reviewConsent,undefined);
+});
+
+
+test('informational intent cannot inherit appointment preferences',async()=>{
+ const result=await interpret(
+  env,'كم السعر؟',
+  mock({
+   ...args,
+   intents:['price'],
+   date:'الخميس',
+   time:'3 العصر',
+   staff:'نور',
+   reviewConsent:true
+  })
+ );
+ assert.equal(result.date,'');
+ assert.equal(result.time,'');
+ assert.equal(result.staff,'');
+ assert.equal(result.reviewConsent,undefined);
+});
+
+test('conditional booking cannot grant review consent',async()=>{
+ const result=await interpret(
+  env,'ايه اذا السعر اقل من 200',
+  mock({
+   ...args,
+   intents:['booking'],
+   budget:'200 ريال',
+   reviewConsent:true
+  })
+ );
+ assert.equal(result.reviewConsent,undefined);
+});
+
+test('compound booking intent cannot grant review consent',async()=>{
+ const result=await interpret(
+  env,'احجزي وكم السعر؟',
+  mock({
+   ...args,
+   intents:['booking','price'],
+   budget:'',
+   reviewConsent:true
+  })
+ );
+ assert.equal(result.reviewConsent,undefined);
+});
+
+test('unclear intent cannot grant review consent',async()=>{
+ const result=await interpret(
+  env,'مدري',
+  mock({
+   ...args,
+   intents:['unclear'],
+   budget:'',
+   reviewConsent:true
+  })
+ );
+ assert.equal(result.reviewConsent,undefined);
+});
+
+test('explicit rejection carries cancellation signal',async()=>{
+ const result=await interpret(env,'لا ما يناسبني',mock({...args,intents:['unclear'],cancelSelection:true,reviewConsent:true}));
+ assert.equal(result.cancelSelection,true);
+ assert.equal(result.reviewConsent,undefined);
+ assert.equal(result.date,'');
+});
+test('informational query cannot cancel selection',async()=>{
+ const result=await interpret(env,'كم السعر',mock({...args,intents:['price'],cancelSelection:true}));
+ assert.equal(result.cancelSelection,undefined);
 });

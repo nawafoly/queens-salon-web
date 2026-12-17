@@ -1,3 +1,4 @@
+import { localAssistantInterpreter } from "../helpers/assistantAIQA";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -15,7 +16,7 @@ const ChatBot: React.FC = () => {
   const [hintsOpen, setHintsOpen] = useState(false);
   const [conversation] = useState(() => createAssistantConversation({
     loadAssistantCatalog, loadAssistantContact, loadAssistantDay, loadAssistantOffers, verifyAssistantBooking,
-  }));
+  }, localAssistantInterpreter()));
   const { messages, pending, reply } = useSyncExternalStore(conversation.subscribe, conversation.getSnapshot);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -70,7 +71,7 @@ const ChatBot: React.FC = () => {
     setHintsOpen(false);
   };
 
-  const handleAction = async (action: AssistantAction) => {
+  const handleAction = async (action: AssistantAction, typed = false) => {
     if (isResetAction(action)) {
       handleClearChat();
       return;
@@ -85,7 +86,7 @@ const ChatBot: React.FC = () => {
       navigate(action.value);
       return;
     }
-    const suggestion = await conversation.submit(action);
+    const suggestion = await conversation.submit(typed && action.type === "send" ? action.value : action);
     if (suggestion) {
       handleClearChat();
       setOpen(false);
@@ -97,7 +98,7 @@ const ChatBot: React.FC = () => {
     const text = input.trim();
     if (!text || conversation.getSnapshot().pending) return;
     setInput("");
-    void handleAction({ type: "send", value: text, label: text });
+    void handleAction({ type: "send", value: text, label: text }, true);
   };
 
   const handleCloseChat = () => {
@@ -328,8 +329,8 @@ const ChatBot: React.FC = () => {
             {messages.map((message, index) => (
               <div key={index} className={`chatbot-msg ${message.sender}`}>
                 <div className="bubble">
-                  <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.text}</div>
-                  {!pending && index === messages.length - 1 && message.sender === "bot" && (
+                  <div dir="auto" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", textAlign: "start" }}>{message.text}</div>
+                  {!pending && index === messages.length - 1 && message.sender === "bot" && visibleActions(reply).length > 0 && (
                     <div className="chatbot-actions">
                       {visibleActions(reply).map((action, i) => (
                         <button key={i} className="chatbot-action" type="button"
@@ -380,6 +381,7 @@ const ChatBot: React.FC = () => {
               </button>
               <input
                 ref={inputRef}
+                 dir="auto"
                 readOnly={pending}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}

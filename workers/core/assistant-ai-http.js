@@ -18,20 +18,22 @@ export async function handleAssistantAI(request, env, interpret = interpretAssis
       const {done,value}=await reader.read();
       if(done) break;
       bytes+=value.byteLength;
-      if(bytes>16384) { await reader.cancel(); return json(413,{ok:false}); }
+      if(bytes>262144) { await reader.cancel(); return json(413,{ok:false}); }
       text+=decoder.decode(value,{stream:true});
     }
     body=JSON.parse(text+decoder.decode());
   } catch { return json(400,{ok:false}); }
   if(body?.synthetic !== true || typeof body.text !== 'string' || !body.text.trim() || body.text.length>500) return json(400,{ok:false});
   const history=body.history === undefined ? [] : body.history;
+  const catalog=body.catalog ?? [];
+  if(!Array.isArray(catalog) || catalog.length>500 || catalog.some(s=>!s || typeof s.id!=='string' || typeof s.name!=='string' || !s.id.trim() || !s.name.trim() || s.id.length>200 || s.name.length>300 || typeof s.category!=='string' || s.category.length>200 || typeof s.section!=='string' || s.section.length>200)) return json(400,{ok:false});
   if(!validAssistantHistory(history)) return json(400,{ok:false});
   try {
     const quota=env.ASSISTANT_AI_QUOTA.get(env.ASSISTANT_AI_QUOTA.idFromName('gemini-3.1-flash-lite'));
     const reservation=await quota.fetch('https://quota.internal/reserve',{method:'POST'});
     if(reservation.status===429) return json(429,{ok:false,fallback:'v2'});
     if(!reservation.ok) return json(503,{ok:false,fallback:'v2'});
-    const result=await interpret({...env,GEMINI_MODEL:'gemini-3.1-flash-lite'},body.text,fetch,()=>{},history);
+    const result=await interpret({...env,GEMINI_MODEL:'gemini-3.1-flash-lite'},body.text,fetch,()=>{},history,catalog.map(({id,name,category,section})=>({id,name,category,section})));
     return result ? json(200,{ok:true,data:result}) : json(503,{ok:false,fallback:'v2'});
   } catch { return json(503,{ok:false,fallback:'v2'}); }
 }
