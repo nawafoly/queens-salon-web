@@ -29,6 +29,13 @@ export default async function handler(req: Request, res: Response) {
     process.env.VERCEL_ENV !== "preview" ||
     process.env.VERCEL_GIT_COMMIT_REF !== "feat/malikat-assistant-v2-refinement"
   ) {
+    console.warn("ASSISTANT_QA_ENV_CHECK", {
+      preview: process.env.VERCEL_ENV === "preview",
+      branchMatches: process.env.VERCEL_GIT_COMMIT_REF === "feat/malikat-assistant-v2-refinement",
+      environmentPresent: Boolean(process.env.VERCEL_ENV),
+      branchPresent: Boolean(process.env.VERCEL_GIT_COMMIT_REF)
+    });
+
     return finish(404, { ok: false });
   }
 
