@@ -55,11 +55,18 @@ export async function loadAssistantCatalog(): Promise<AssistantService[]> {
   return result;
 }
 
-export async function loadAssistantOffers() {
+export async function loadAssistantOffers(service?: AssistantService) {
   const rows = await CoreOfferService.list({ active: true });
   const now = new Date();
   return rows.filter((row) => isPublicAssistantOffer(row, now))
+    // A public audience alone says nothing about eligibility for a service.
+    .filter((row) => !service || (row.appliesTo === "services" && row.serviceIds.includes(service.id)))
     .map(({ name, code }) => ({ name, code }));
+}
+
+export async function loadAssistantContact() {
+  const settings = await CoreSettingsService.get<Record<string, unknown>>("public");
+  return settings?.value;
 }
 
 function closureInstant(value: string) {

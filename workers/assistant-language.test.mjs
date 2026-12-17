@@ -21,6 +21,7 @@ const hooks = registerHooks({
 const {
   assistantSearchTokens,
   matchAssistantServices,
+  resolveAssistantServices,
   isAssistantDurationQuestion,
   isAssistantPriceQuestion,
 } = await import("../src/helpers/assistantLanguage.ts");
@@ -153,4 +154,19 @@ test("prototype names never become service matches", () => {
   ]) {
     assert.deepEqual(ids(input), []);
   }
+});
+
+test("aliases ignore inherited keys even when other service words match", () => {
+  assert.deepEqual(assistantSearchTokens("constructor"), ["constructor"]);
+  assert.deepEqual(ids("constructor صبغة شعر"), []);
+});
+
+test("exact names outrank section hits but equal and partial matches require clarification", () => {
+  const resolve = (query, rows = catalog) => resolveAssistantServices(query, rows);
+  assert.equal(resolve("كم تاخذ صبغة الشعر؟").kind, "exact");
+  assert.equal(resolve("جذور").kind, "unique");
+  assert.equal(resolve("صبغة").kind, "ambiguous");
+  assert.equal(resolve("بكم منكير؟", [...catalog, { ...catalog[3], id: "second" }]).kind, "ambiguous");
+  assert.equal(resolve("صبغة شعر", [catalog[1]]).kind, "none");
+  assert.equal(resolve("مين متوفرة بكرة؟").kind, "none");
 });

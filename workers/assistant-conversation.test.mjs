@@ -1,0 +1,633 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+
+// Exercise the same session, public catalog, availability and handoff verifier
+// as ChatBot. Only the browser session and Core transport are replaced.
+const sources = new URL("../src/", import.meta.url).href;
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL?.startsWith(sources) && specifier.startsWith(".") && !/\.[a-z]+$/.test(specifier)) {
+      return next(specifier + ".ts", context);
+    }
+    return next(specifier, context);
+  },
+  load(url, context, next) {
+    const mocks = {
+      "services/firebase.ts": "export const auth = { currentUser: null }, getAuthSessionGeneration = () => 0;",
+      "config/dataSourceFlags.ts": "export const requireCoreWorkerUrl = () => 'test';",
+      "services/coreApiClient.ts": "export let coreApiRequest; export const useApi = (fn) => { coreApiRequest = fn; };",
+    };
+    const source = url.startsWith(sources) && mocks[url.slice(sources.length)];
+    return source ? { shortCircuit: true, format: "module", source } : next(url, context);
+  },
+});
+const { useApi } = await import("../src/services/coreApiClient.ts");
+const { CoreSettingsService } = await import("../src/services/CoreSettingsService.ts");
+const api = await import("../src/services/bookingAssistant.ts");
+const { createAssistantConversation, visibleActions } = await import("../src/helpers/assistantConversation.ts");
+const { createAssistantContext } = await import("../src/helpers/assistantContext.ts");
+const { addDaysISO, todayISO } = await import("../src/helpers/bookingDateUtils.ts");
+hooks.deregister();
+
+const tomorrow = addDaysISO(todayISO(), 1);
+const date = "2099-06-15";
+const color = { ...createAssistantContext(), serviceId: "color" };
+const complete = { ...color, date, staffId: "a", time: "15:00" };
+
+function fixture() {
+  CoreSettingsService.invalidate();
+  const calls = [];
+  const catalog = [
+    { id: "color", name: "صبغة شعر", price_halalas: 25000, duration_minutes: 90, category_id: "dye" },
+    { id: "roots", name: "صبغة جذور", price_halalas: 12000, duration_minutes: 40, category_id: "dye" },
+    { id: "blowdry", name: "استشوار", price_halalas: 8050, duration_minutes: 30 },
+    { id: "nails", name: "مانيكير", price_halalas: 6000, duration_minutes: 45, section_id: "hands" },
+  ].map(row => ({ active: 1, section_id: "hair", ...row }));
+  const staff = [
+    { id: "a", name: "أمل", firebase_uid: "private-uid" },
+    { id: "b", name: "سارة" },
+  ].map(row => ({ active: 1, show_on_booking: 1, ...row }));
+  const day = {
+    active: true, showOnBooking: true, availableForDate: true, onLeave: false,
+    scheduleWindows: [{ startTime: "12:00", endTime: "18:00" }],
+    blockedRanges: [], takenTimes: [], lockedTimes: [],
+  };
+  const offers = [{ name: "عرض عام", code: "OPEN", active: 1, published: 1, status: "active" }];
+  const settings = { slotStepMin: 15, bufferMin: 0 };
+  const controls = {};
+  useApi(async (path, { query, method } = {}) => {
+    assert.ok(!method || method === "GET");
+    calls.push([path, query]);
+    if (controls[path]) await controls[path]();
+    switch (path) {
+      case "/api/core/sections": return [
+        { id: "hair", name: "الشعر", active: 1 }, { id: "hands", name: "الأظافر", active: 1 },
+      ];
+      case "/api/core/categories": return [{ id: "dye", name: "الصبغات", active: 1, section_id: "hair" }];
+      case "/api/core/services": return catalog;
+      case "/api/core/settings/public": return { value: { whatsapp: "٠٥١٢٣٤٥٦٧٨", hoursText: "حتى المساء" } };
+      case "/api/core/settings/app": return { value: { booking: structuredClone(settings) } };
+      case "/api/core/discounts": return offers;
+      case "/api/core/staff": return staff;
+      case "/api/core/availability": return structuredClone({ ...day, date: query.date, staffId: query.staffId });
+      default: throw new Error("Unexpected request " + path);
+    }
+  });
+
+  const { submit, getSnapshot, reset } = createAssistantConversation(api);
+  const reply = () => getSnapshot().reply;
+  const context = () => getSnapshot().context;
+  const action = (type, id) => {
+    const option = reply().actions.find(a => a.type === type && (id === undefined || a.id === id || a.time === id));
+    assert.ok(option, "expected " + type + " " + (id || "") + " in " + JSON.stringify(reply()));
+    return option;
+  };
+  const chooseTime = async () => {
+    await submit("أبي أحجز صبغة الشعر " + date);
+    await submit("امل");
+    await submit("٣:٠٠ م");
+    assert.deepEqual(context(), complete);
+  };
+  return { submit, getSnapshot, reset, reply, context, action, chooseTime, calls, controls, catalog, staff, day, offers, settings };
+}
+
+test("natural Arabic price, contextual price and duration, booking, then Saudi availability follow-up", async () => {
+  const { submit, reply, context, calls } = fixture();
+  await submit("كم سعر صبغة الشعر عندكم؟");
+  assert.deepEqual(context(), color);
+  assert.match(reply().text, /صبغة شعر.*250 ريال/);
+  await submit("كم سعرها؟");
+  assert.match(reply().text, /صبغة شعر.*250 ريال/);
+  await submit("كم مدتها؟");
+  assert.match(reply().text, /صبغة شعر.*90 دقيقة/);
+  await submit("أبي أحجز");
+  assert.deepEqual(context(), color);
+  assert.match(reply().text, /أي يوم/);
+  assert.ok(!calls.some(([url]) => url.endsWith("/staff")));
+  await submit("مين متوفرة بكرة؟");
+  assert.deepEqual(context(), { ...color, date: tomorrow });
+  assert.deepEqual(reply().actions.filter(a => a.type === "staff").map(a => a.id), ["a", "b"]);
+  assert.equal(calls.find(([url]) => url.endsWith("/staff"))[1].serviceId, "color");
+});
+
+test("a new service wins before date handling and unrelated old staff or time are discarded", async () => {
+  const { chooseTime, submit, reply, context, calls } = fixture();
+  await chooseTime();
+  calls.length = 0;
+  await submit("أبغى استشوار بكرة");
+  assert.deepEqual(context(), { ...color, serviceId: "blowdry", date: tomorrow });
+  assert.match(reply().text, /استشوار.*80.5 ريال/);
+  assert.deepEqual(calls.filter(([p]) => p.endsWith("/staff")).map(([, q]) => q.serviceId), ["blowdry"]);
+  await submit("بكم منكير؟");
+  assert.deepEqual(context(), { ...color, serviceId: "nails" });
+  assert.match(reply().text, /مانيكير.*60 ريال/);
+  await submit("كم تاخذ صبغة الشعر؟");
+  assert.deepEqual(context(), color);
+  assert.match(reply().text, /صبغة شعر.*90 دقيقة/);
+});
+
+test("a service change without a date never borrows the last selected date", async () => {
+  const { chooseTime, submit, context, reply, calls } = fixture();
+  await chooseTime();
+  calls.length = 0;
+  await submit("أبي سشوار");
+  assert.deepEqual(context(), { ...color, serviceId: "blowdry" });
+  assert.match(reply().text, /أي يوم/);
+  assert.ok(!calls.some(([path]) => path.endsWith("/availability")));
+});
+
+test("ambiguous terms and duplicate exact names require a choice, including with a prior service", async () => {
+  const { submit, context, reply, calls, action, catalog } = fixture();
+  await submit("بكم منكير؟");
+  await submit("أبغى صبغة بكرة");
+  assert.deepEqual(context(), createAssistantContext());
+  assert.match(reply().text, /أكثر من خدمة/);
+  assert.deepEqual(reply().actions.map(a => a.id), ["color", "roots"]);
+  assert.ok(!calls.some(([path]) => path.endsWith("/staff")));
+  await submit(action("service", "roots"));
+  assert.deepEqual(context(), { ...color, serviceId: "roots", date: tomorrow });
+  catalog.push({ ...catalog[0], id: "duplicate", name: "صبغة الشعر" });
+  await submit("كم سعر صبغة الشعر عندكم؟");
+  assert.deepEqual(context(), createAssistantContext());
+  assert.deepEqual(reply().actions.map(a => a.id), ["color", "duplicate"]);
+});
+
+test("unknown service questions cannot price or book the previous service", async () => {
+  const { submit, context, calls, reply } = fixture();
+  await submit("صبغة شعر");
+  for (const text of ["كم سعر السيارة؟", "أبغى بيتزا بكرة", "كم تاخذ بيتزا؟", "constructor", "أبي أحجز بيتزا"]) {
+    await submit(text);
+    assert.doesNotMatch(reply().text, /صبغة|250|ريال|دقيقة/);
+    assert.deepEqual(context(), color);
+  }
+  assert.ok(!calls.some(([path]) => path.endsWith("/staff")));
+});
+
+test("an unrelated request after staff selection does not query availability for the old service", async () => {
+  const { chooseTime, submit, context, reply, calls } = fixture();
+  await chooseTime();
+  calls.length = 0;
+  for (const text of ["أبغى بيتزا", "كم سعر السيارة؟", "أبغى أحجز تنظيف أسنان بكرة"]) {
+    await submit(text);
+    assert.match(reply().text, /ما لقيت خدمة/);
+    assert.deepEqual(context(), complete);
+  }
+  assert.ok(!calls.some(([path]) => path.endsWith("/staff")));
+});
+
+test("a date-first request follows the typed service through the catalog without becoming a selection early", async () => {
+  const { submit, context, action } = fixture();
+  await submit("مين متوفرة بكرة؟");
+  assert.deepEqual(context(), createAssistantContext());
+  await submit("الشعر");
+  await submit(action("category", ""));
+  await submit("استشوار");
+  assert.deepEqual(context(), { ...color, serviceId: "blowdry", date: tomorrow });
+});
+
+test("greetings, thanks, contact, help and public offers preserve all selections", async () => {
+  const { chooseTime, context, submit, reply, offers } = fixture();
+  await chooseTime();
+  for (const text of ["السلام عليكم", "شكرًا", "كيفك؟", "مين انتي؟", "ساعديني", "طرق التواصل"]) {
+    await submit(text);
+    assert.deepEqual(context(), complete);
+  }
+  assert.equal(reply().actions[0].value, "https://wa.me/966512345678");
+  offers.push({ ...offers[0], code: "PRIVATE", target_scope: "specific" }, { ...offers[0], code: "DRAFT", published: 0 });
+  await submit("العروض والخصومات");
+  assert.match(reply().text, /OPEN/);
+  assert.doesNotMatch(reply().text, /صبغة|PRIVATE|DRAFT/);
+  assert.deepEqual(context(), complete);
+  await submit("كم سعرها؟");
+  assert.match(reply().text, /250 ريال/);
+  assert.deepEqual(context(), complete);
+});
+
+test("a service offer needs explicit Core metadata and still respects publication and audience", async () => {
+  const { submit, context, reply, offers } = fixture();
+  await submit("صبغة شعر");
+  for (const q of ["فيه خصم عليها؟", "فيه عروض على صبغة الشعر؟", "فيه عرض على الخدمة؟", "فيه خصم على منكير؟"]) {
+    await submit(q);
+    assert.match(reply().text, /ما عندي بيانات/);
+    assert.doesNotMatch(reply().text, /OPEN/);
+    assert.deepEqual(context(), color);
+  }
+  const specific = { ...offers[0], code: "DYE", applies_to: "services", service_ids_json: '["color"]' };
+  offers.push(specific, { ...specific, code: "HIDDEN", target_client_ids_json: '["client"]' },
+    { ...specific, code: "OTHER", service_ids_json: '["roots"]' });
+  await submit("عليها عرض؟");
+  assert.match(reply().text, /DYE/);
+  assert.doesNotMatch(reply().text, /OPEN|HIDDEN|OTHER/);
+  assert.deepEqual(context(), color);
+});
+
+test("price and duration are re-read from Core and stale menu labels cannot override them", async () => {
+  const { submit, reply, action, catalog, context } = fixture();
+  await submit("قائمة الأسعار");
+  await submit(action("section", "hair"));
+  await submit(action("category", "dye"));
+  const button = action("service", "color");
+  assert.match(button.label, /250 ريال/);
+  catalog[0].price_halalas = 19875;
+  catalog[0].duration_minutes = 60;
+  await submit(button);
+  assert.match(reply().text, /198.75 ريال.*60 دقيقة/);
+  catalog[0].price_halalas = 20500;
+  catalog[0].duration_minutes = 75;
+  await submit("بكم؟");
+  assert.match(reply().text, /205 ريال/);
+  await submit("كم تاخذ وقت؟");
+  assert.match(reply().text, /75 دقيقة/);
+  assert.deepEqual(context(), color);
+});
+
+test("removed, inactive or hidden services are cleared instead of quoting stale selections", async () => {
+  for (const change of [rows => rows.shift(), rows => { rows[0].active = 0; },
+    rows => { rows[0].category_id = "hidden"; }, rows => { rows[0].duration_minutes = null; }]) {
+    const { submit, catalog, context, reply } = fixture();
+    await submit("صبغة شعر");
+    change(catalog);
+    await submit("كم سعرها؟");
+    assert.deepEqual(context(), createAssistantContext());
+    assert.match(reply().text, /ما عادت متاحة/);
+    assert.doesNotMatch(reply().text, /250/);
+  }
+});
+
+test("a removed exact service cannot silently become a different one in the same section", async () => {
+  const { submit, catalog, context, reply } = fixture();
+  await submit("صبغة شعر");
+  catalog.shift();
+  await submit("كم سعر صبغة الشعر عندكم؟");
+  assert.deepEqual(context(), createAssistantContext());
+  assert.doesNotMatch(reply().text, /جذور|120|250/);
+});
+
+test("changing the typed staff name invalidates the previous time and stale buttons", async () => {
+  const { chooseTime, submit, context, action, getSnapshot } = fixture();
+  await chooseTime();
+  const old = action("booking");
+  await submit("مع ساره");
+  assert.deepEqual(context(), { ...complete, staffId: "b", time: null });
+  const current = getSnapshot();
+  assert.equal(await submit(old), null);
+  assert.equal(getSnapshot(), current);
+  await submit("١٥:١٥");
+  assert.deepEqual(context(), { ...complete, staffId: "b", time: "15:15" });
+  await submit("2099-06-16");
+  assert.deepEqual(context(), { ...color, date: "2099-06-16" });
+});
+
+test("change staff and date buttons clear only their dependent selections", async () => {
+  const { chooseTime, submit, context, action } = fixture();
+  await chooseTime();
+  await submit(action("changeStaff"));
+  assert.deepEqual(context(), { ...color, date });
+  await submit(action("staff", "b"));
+  assert.deepEqual(context(), { ...color, date, staffId: "b" });
+  await submit(action("changeDate"));
+  assert.deepEqual(context(), color);
+});
+
+test("duplicate staff names require a choice and no time may be chosen before staff", async () => {
+  const { submit, context, staff, reply } = fixture();
+  staff[1].name = "امل";
+  await submit("صبغة شعر " + date);
+  await submit("أمل");
+  assert.match(reply().text, /أكثر من مختصة/);
+  assert.deepEqual(context(), { ...color, date });
+  assert.equal(await submit("١٥:٠٠"), null);
+  assert.deepEqual(context(), { ...color, date });
+  assert.ok(!reply().actions.some(a => a.type === "booking"));
+});
+
+test("typed time requires review, then returns only reverified identifiers and no private fields", async () => {
+  const { chooseTime, submit, context, reply, action, calls } = fixture();
+  await chooseTime();
+  assert.match(reply().text, /مراجعة|راجعي/);
+  assert.doesNotMatch(JSON.stringify(reply()), /private-uid/);
+  calls.length = 0;
+  assert.deepEqual(await submit(action("booking")), complete);
+  assert.ok(calls.some(([path]) => path.endsWith("/availability")));
+  assert.ok(calls.some(([path]) => path.endsWith("/services")));
+  assert.deepEqual(context(), complete);
+});
+
+test("typed times and buttons respect leave, locks and new closures with no employee substitution", async () => {
+  const { chooseTime, submit, action, context, settings, day, reply } = fixture();
+  await chooseTime();
+  day.lockedTimes = ["15:45"];
+  assert.equal(await submit(action("booking")), null);
+  assert.equal(context().time, null);
+  assert.match(reply().text, /غير متاح/);
+  day.lockedTimes = [];
+  day.blockedRanges = [{ startTime: "14:05", endTime: "14:20" }];
+  assert.equal(await submit("14:00"), null);
+  assert.equal(context().time, null);
+  await submit("الساعة ٣ م");
+  assert.deepEqual(context(), complete);
+  settings.holidays = [{ date }];
+  assert.equal(await submit(action("booking")), null);
+  assert.equal(context().time, null);
+  assert.ok(!reply().actions.some(a => a.type === "booking"));
+});
+
+test("a stale booking button for an inactive service cannot hand off", async () => {
+  const { chooseTime, submit, action, context, catalog } = fixture();
+  await chooseTime();
+  catalog[0].active = 0;
+  assert.equal(await submit(action("booking")), null);
+  assert.deepEqual(context(), createAssistantContext());
+});
+
+test("API error rolls back an attempted service change and retry repeats the original request", async () => {
+  const { chooseTime, submit, action, context, controls, reply } = fixture();
+  await chooseTime();
+  controls["/api/core/staff"] = () => { throw new Error("offline"); };
+  await submit("أبغى استشوار بكرة");
+  assert.deepEqual(context(), complete);
+  assert.match(reply().text, /تعذّر/);
+  delete controls["/api/core/staff"];
+  await submit(action("send"));
+  assert.deepEqual(context(), { ...color, serviceId: "blowdry", date: tomorrow });
+});
+
+test("incomplete Core responses neither claim a closed day nor erase a previous selection", async () => {
+  const { chooseTime, submit, action, context, day, reply } = fixture();
+  await chooseTime();
+  delete day.blockedRanges;
+  await submit("مين متوفرة بكرة؟");
+  assert.match(reply().text, /تعذّر/);
+  assert.deepEqual(context(), complete);
+  day.blockedRanges = [];
+  await submit(action("send"));
+  assert.deepEqual(context(), { ...color, date: tomorrow });
+});
+
+test("concurrent text and quick actions cannot append duplicate messages or overwrite a turn", async () => {
+  const { submit, getSnapshot, context, calls, controls, reply } = fixture();
+  const gate = Promise.withResolvers();
+  controls["/api/core/services"] = () => gate.promise;
+  const first = submit("كم سعر صبغة الشعر عندكم؟");
+  assert.equal(getSnapshot().pending, true);
+  await submit("بكم منكير؟");
+  await submit(reply().actions[0]);
+  assert.equal(getSnapshot().messages.length, 2);
+  gate.resolve();
+  await first;
+  assert.equal(getSnapshot().pending, false);
+  assert.deepEqual(context(), color);
+  assert.equal(getSnapshot().messages.length, 3);
+  assert.equal(calls.filter(([url]) => url.endsWith("/services")).length, 1);
+});
+
+test("reset invalidates a late success or failure even while another turn is pending", async () => {
+  for (const reject of [true, false]) {
+    const { submit, getSnapshot, context, controls } = fixture();
+    await submit("صبغة شعر");
+    const late = Promise.withResolvers();
+    const current = Promise.withResolvers();
+    controls["/api/core/services"] = () => late.promise;
+    const stale = submit("كم مدتها؟");
+    await submit("إلغاء");
+    assert.deepEqual(context(), createAssistantContext());
+    assert.equal(getSnapshot().messages.length, 1);
+    controls["/api/core/services"] = () => current.promise;
+    const next = submit("بكم منكير؟");
+    if (reject) late.reject(new Error("offline"));
+    else late.resolve();
+    assert.equal(await stale, null);
+    assert.equal(getSnapshot().pending, true);
+    assert.deepEqual(context(), createAssistantContext());
+    current.resolve();
+    await next;
+    assert.equal(context().serviceId, "nails");
+    assert.equal(getSnapshot().messages.length, 3);
+  }
+});
+
+test("clear chat cancels a pending verified navigation", async () => {
+  const { submit, action, getSnapshot, chooseTime, reset, controls } = fixture();
+  await chooseTime();
+  const gate = Promise.withResolvers();
+  controls["/api/core/services"] = () => gate.promise;
+  const handoff = submit(action("booking"));
+  reset();
+  const cleared = getSnapshot();
+  gate.resolve();
+  assert.equal(await handoff, null);
+  assert.equal(getSnapshot(), cleared);
+  assert.deepEqual(cleared.context, createAssistantContext());
+});
+
+test("a single eligible staff member exposes pageable Core slots and secure one-click handoff", async () => {
+  const { submit, context, staff, reply } = fixture();
+  staff.pop();
+  await submit("صبغة شعر " + date);
+  assert.deepEqual(context(), { ...color, date, staffId: "a" });
+  const more = visibleActions(reply()).find(a => a.type === "more");
+  assert.ok(more);
+  await submit(more);
+  const button = visibleActions(reply()).find(a => a.type === "booking");
+  assert.deepEqual(await submit(button), { ...complete, time: button.time });
+});
+
+test("a pending staff choice cannot reuse a previous employee for a typed time", async () => {
+  const { chooseTime, staff, submit, reply, context, calls, action } = fixture();
+  await chooseTime();
+  staff.push({ ...staff[1], id: "c" });
+  await submit("مع سارة");
+  assert.deepEqual(reply().actions.filter(a => a.type === "staff").map(a => a.id), ["b", "c"]);
+  calls.length = 0;
+  await submit("١٥:١٥");
+  assert.ok(!reply().actions.some(a => a.type === "booking"));
+  assert.deepEqual(context(), { ...color, date });
+  assert.equal(calls.length, 0);
+  await submit(action("staff", "c"));
+  await submit("١٥:١٥");
+  assert.deepEqual(await submit(action("booking")), { ...complete, staffId: "c", time: "15:15" });
+});
+
+test("an unavailable named employee never silently falls back to the only remaining one", async () => {
+  const { chooseTime, submit, context, reply, staff } = fixture();
+  await chooseTime();
+  staff.pop();
+  await submit("أبي مع سارة");
+  assert.match(reply().text, /المختصة/);
+  assert.deepEqual(context(), { ...color, date });
+  await submit("١٥:١٥");
+  assert.ok(!reply().actions.some(a => a.type === "booking"));
+});
+
+test("a menu asking the client to choose staff has no implicit previous choice", async () => {
+  const { chooseTime, submit, context, reply } = fixture();
+  await chooseTime();
+  await submit("المواعيد المتاحة");
+  assert.equal(reply().actions.filter(a => a.type === "staff").length, 2);
+  assert.deepEqual(context(), { ...color, date });
+});
+
+test("an invalid replacement date blocks a typed time until a new date and staff are chosen", async () => {
+  const { chooseTime, submit, context, calls, reply } = fixture();
+  await chooseTime();
+  await submit("٣١/٢");
+  assert.match(reply().text, /تاريخ/);
+  calls.length = 0;
+  await submit("١٥:١٥");
+  assert.deepEqual(context(), color);
+  assert.ok(!reply().actions.some(a => a.type === "booking"));
+  assert.equal(calls.length, 0);
+  await submit("بكرة");
+  assert.deepEqual(context(), { ...color, date: tomorrow });
+});
+
+test("changing the service clears the old appointment while browsing prices alone preserves it", async () => {
+  const { chooseTime, submit, context, reply } = fixture();
+  await chooseTime();
+  await submit("قائمة الأسعار");
+  assert.deepEqual(context(), complete);
+  await submit("أبي أغير الخدمة");
+  assert.deepEqual(context(), createAssistantContext());
+  await submit("١٥:١٥");
+  assert.ok(!reply().actions.some(a => a.type === "booking"));
+});
+
+test("retrying a typed choice keeps the requested day through repeated failures", async () => {
+  const { submit, controls, action, context, reply, calls } = fixture();
+  await submit("أبغى صبغة بكرة");
+  controls["/api/core/staff"] = () => { throw new Error("offline"); };
+  await submit("صبغة شعر");
+  assert.match(reply().text, /تعذّر/);
+  await submit(action("send"));
+  assert.match(reply().text, /تعذّر/);
+  delete controls["/api/core/staff"];
+  await submit(action("send"));
+  assert.deepEqual(context(), { ...color, date: tomorrow });
+  assert.ok(calls.some(([url, params]) => url.endsWith("/availability") && params.date === tomorrow));
+});
+
+test("retrying a typed section restores its menu instead of reinterpreting the word", async () => {
+  const { submit, controls, action, context } = fixture();
+  await submit("مين متوفرة بكرة؟");
+  controls["/api/core/services"] = () => { throw new Error("offline"); };
+  await submit("الشعر");
+  delete controls["/api/core/services"];
+  await submit(action("send"));
+  await submit(action("category", ""));
+  await submit("استشوار");
+  assert.deepEqual(context(), { ...color, serviceId: "blowdry", date: tomorrow });
+});
+
+test("a duration in the request cannot be dropped to sell a different session", async () => {
+  const { catalog, submit, context, calls, reply } = fixture();
+  catalog.push({ ...catalog[0], id: "long", name: "مساج ٦٠ دقيقة", duration_minutes: 60 });
+  await submit("كم سعر مساج ٣٠ دقيقة؟");
+  assert.doesNotMatch(reply().text, /ريال/);
+  await submit("أبي أحجز مساج ٣٠ دقيقة بكرة");
+  assert.deepEqual(context(), createAssistantContext());
+  assert.ok(!calls.some(([path]) => path.endsWith("/staff")));
+  catalog.push({ ...catalog.at(-1), id: "short", name: "مساج ٣٠ دقيقة", duration_minutes: 30, price_halalas: 10500 });
+  await submit("كم سعر مساج 30 دقيقة؟");
+  assert.equal(context().serviceId, "short");
+  assert.match(reply().text, /105 ريال/);
+  await submit("أبي أحجز مساج ٦٠ دقيقة " + date);
+  assert.deepEqual(context(), { ...color, serviceId: "long", date });
+});
+
+test("a combined contextual price and duration question does not reset an appointment", async () => {
+  const { chooseTime, submit, context, reply } = fixture();
+  await chooseTime();
+  await submit("كم سعرها وكم مدتها؟");
+  assert.match(reply().text, /صبغة شعر.*250 ريال.*90 دقيقة/);
+  assert.deepEqual(context(), complete);
+});
+
+test("an offer inquiry about another service leaves the booking intact, regardless of eligibility", async () => {
+  const { chooseTime, submit, context, reply, offers, action } = fixture();
+  await chooseTime();
+  await submit("فيه خصم على منكير؟");
+  assert.deepEqual(context(), complete);
+  offers.push({ ...offers[0], code: "NAILS", applies_to: "services", service_ids_json: '["nails"]' });
+  await submit("فيه خصم على منكير؟");
+  assert.match(reply().text, /NAILS/);
+  assert.deepEqual(context(), complete);
+  assert.match(reply().text, /صبغة شعر/);
+  await submit(action("service", "nails"));
+  assert.deepEqual(context(), { ...color, serviceId: "nails" });
+});
+
+test("choosing an ambiguous offer by button or name still asks for the offer", async () => {
+  for (const typed of [true, false]) {
+    const { submit, action, reply, offers } = fixture();
+    offers.push({ ...offers[0], code: "DYE", applies_to: "services", service_ids_json: '["color"]' });
+    await submit("فيه عرض على صبغة؟");
+    await submit(typed ? "صبغة شعر" : action("service", "color"));
+    assert.match(reply().text, /DYE/);
+    assert.doesNotMatch(reply().text, /OPEN/);
+  }
+});
+
+test("cancelling a pending handoff restores the menu and discards late success or failure", async () => {
+  for (const fail of [true, false]) {
+    const { controls } = fixture();
+    const session = createAssistantConversation(api);
+    const { getSnapshot, submit } = session;
+    await submit("صبغة شعر " + date);
+    await submit("أمل");
+    const before = getSnapshot();
+    const button = before.reply.actions.find(a => a.type === "booking");
+    assert.ok(button);
+    const gate = Promise.withResolvers();
+    controls["/api/core/services"] = () => gate.promise;
+    const request = submit(button);
+    assert.ok(getSnapshot().pending);
+    session.cancelHandoff();
+    assert.deepEqual(getSnapshot(), before);
+    delete controls["/api/core/services"];
+    await submit("بكم منكير؟");
+    const next = getSnapshot();
+    if (fail) gate.reject(new Error("offline"));
+    else gate.resolve();
+    assert.equal(await request, null);
+    assert.equal(getSnapshot(), next);
+    assert.equal(next.context.serviceId, "nails");
+  }
+});
+
+test("an unavailable replacement duration cannot leave the previous booking ready for a typed time", async () => {
+  for (const request of ["أبي أحجز مساج ٣٠ دقيقة بكرة", "أبي أحجز ٣٠ دقيقة بكرة"]) {
+    const { chooseTime, catalog, submit, context, reply, calls } = fixture();
+    catalog.push({ ...catalog[0], id: "long", name: "مساج ٦٠ دقيقة", duration_minutes: 60 });
+    await chooseTime();
+    await submit("كم سعر مساج ٣٠ دقيقة؟");
+    assert.deepEqual(context(), complete);
+    assert.doesNotMatch(reply().text, /ريال/);
+    await submit(request);
+    assert.deepEqual(context(), createAssistantContext());
+    calls.length = 0;
+    await submit("١٥:١٥");
+    assert.equal(calls.length, 0);
+    assert.ok(!reply().actions.some(a => a.type === "booking"));
+  }
+});
+
+test("a duration qualifier in a booking request still opens Core availability", async () => {
+  const { catalog, submit, context, reply } = fixture();
+  catalog.push({ ...catalog[0], id: "long", name: "مساج ٦٠ دقيقة", duration_minutes: 60 });
+  await submit("أبي أحجز مساج لمدة ٦٠ دقيقة بكرة");
+  assert.deepEqual(context(), { ...color, serviceId: "long", date: tomorrow });
+  assert.deepEqual(reply().actions.filter(a => a.type === "staff").map(a => a.id), ["a", "b"]);
+});
+
+test("an explicit staff change requires a choice even if only the prior employee remains", async () => {
+  const { chooseTime, submit, staff, context, reply, action } = fixture();
+  await chooseTime();
+  staff.pop();
+  await submit(action("changeStaff"));
+  assert.deepEqual(context(), { ...color, date });
+  await submit("١٥:١٥");
+  assert.ok(!reply().actions.some(a => a.type === "booking"));
+  await submit(action("staff", "a"));
+  assert.equal(context().staffId, "a");
+});

@@ -8,8 +8,11 @@ export type AssistantContext = Readonly<{
 export type AssistantContextEvent =
   | { type: "reset" }
   | { type: "service"; serviceId: string }
+  | { type: "clearDate" }
   | { type: "date"; date: string }
+  | { type: "clearStaff" }
   | { type: "staff"; staffId: string }
+  | { type: "clearTime" }
   | { type: "time"; time: string };
 
 export function createAssistantContext(): AssistantContext {
@@ -40,6 +43,9 @@ export function updateAssistantContext(
         time: null,
       };
 
+    case "clearDate":
+      return { ...context, date: null, staffId: null, time: null };
+
     case "date":
       if (!context.serviceId) return context;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(event.date)) return context;
@@ -62,6 +68,9 @@ export function updateAssistantContext(
         time: null,
       };
 
+    case "clearStaff":
+      return { ...context, staffId: null, time: null };
+
     case "staff":
       if (!context.serviceId || !context.date) return context;
       if (!event.staffId.trim()) return context;
@@ -72,6 +81,9 @@ export function updateAssistantContext(
         staffId: event.staffId,
         time: null,
       };
+
+    case "clearTime":
+      return { ...context, time: null };
 
     case "time":
       if (!context.serviceId || !context.date || !context.staffId) {
