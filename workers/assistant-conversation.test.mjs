@@ -631,3 +631,68 @@ test("an explicit staff change requires a choice even if only the prior employee
   await submit(action("staff", "a"));
   assert.equal(context().staffId, "a");
 });
+
+ test("Saudi spoken duration variants select actual catalog rows", async () => {
+  for (const [phrase, minutes] of [["٣٠",30],["60",60],["نص ساعة",30],["نصف ساعة",30],["ساعة",60],["ساعة ونص",90],["ساعتين",120],["ربع ساعة",15],["ساعة إلا ربع",45]]) {
+    const { catalog, submit, context } = fixture();
+    for (const n of [15,30,45,60,90,120]) catalog.push({...catalog[0], id: `massage-${n}`, name: `مساج ${n} دقيقة`, duration_minutes:n});
+    await submit(`أبي أحجز مساج ${phrase} بكرة`);
+    assert.equal(context().serviceId, `massage-${minutes}`, phrase);
+  }
+});
+
+
+test("Saudi spoken appointment times preserve booking context", async () => {
+  const { chooseTime, submit, context } = fixture();
+  await chooseTime();
+  await submit("ابي الساعة ٣ العصر");
+  assert.deepEqual(context(), complete);
+  await submit("لا ابي الساعة ٤ ونص العصر");
+  assert.deepEqual(context(), { ...complete, time: "16:30" });
+});
+
+test("ambiguous appointment time requires clarification", async () => {
+  const { chooseTime, submit, context, reply } = fixture();
+  await chooseTime();
+  await submit("لا ابي الساعة ٤");
+  assert.deepEqual(context(), { ...complete, time: null });
+  assert.match(reply().text, /صباحًا أو مساءً/);
+  const pm = reply().actions.find(a =>
+    a.type === "send" && a.value === "4:00 م"
+  );
+  assert.ok(pm);
+  await submit(pm);
+  assert.deepEqual(context(), { ...complete, time: "16:00" });
+});
+
+test("explicit price phrase preserves service matching", async () => {
+  const { submit, context, reply } = fixture();
+  await submit("ابي صبغة شعر بـ٢٥٠ ريال");
+  assert.equal(context().serviceId, "color");
+  assert.match(reply().text, /250 ريال/);
+});
+
+test("combined service date and spoken time reaches verified review", async () => {
+  const { submit, staff, context, reply } = fixture();
+  staff.pop();
+  const result = await submit(
+    "ابي صبغة شعر يوم " + date + " الساعة ٣ العصر"
+  );
+  assert.equal(result, null);
+  assert.deepEqual(context(), complete);
+  assert.ok(reply().actions.some(a =>
+    a.type === "booking" && a.time === "15:00"
+  ));
+});
+
+test("combined unavailable time cannot produce booking handoff", async () => {
+  const { submit, staff, context, reply } = fixture();
+  staff.pop();
+  const result = await submit(
+    "ابي صبغة شعر يوم " + date + " الساعة ١١ الليل"
+  );
+  assert.equal(result, null);
+  assert.equal(context().time, null);
+  assert.match(reply().text, /غير متاح/);
+  assert.ok(!reply().actions.some(a => a.type === "booking"));
+});

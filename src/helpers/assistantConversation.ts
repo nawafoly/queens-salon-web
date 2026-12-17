@@ -3,7 +3,7 @@ import {
 } from "./assistantContext";
 import {
   assistantSearchTokens, isAssistantDurationQuestion, isAssistantPriceQuestion,
-  requestedDurationMinutes, resolveAssistantServices,
+  requestedDurationMinutes, bareDurationCandidate, resolveAssistantServices,
 } from "./assistantLanguage";
 import {
   assistantDateLabel, normalizeArabic, parseAssistantDate, readAssistantBooking, type AssistantBooking,
@@ -298,16 +298,71 @@ export function isResetAction(action: AssistantAction): boolean {
 }
 
 function typedTime(query: string) {
-  const value = query.replace(/^الساعه\s*/, "").replace(/صباحا?$/, "ص").replace(/مساء?$/, "م");
-  return normalizeTimeToHHMM(value.replace(/^(\d{1,2})\s*(ص|م|am|pm)$/, "$1:00 $2"));
+  const value = normalizeArabic(query)
+    .replace(/^(?:لا\s+)?(?:(?:ابي|ابغي|ابغا|اريد|ودي|خليها|خلي)\s+)?/, "")
+    .replace(/^(?:الساعه|ساعه)\s*/, "")
+    .replace(/\s*(?:صباحا?|الفجر|الصبح)$/, " ص")
+    .replace(/\s*(?:مساء?|العصر|المغرب|الليل|الظهر|ظهرا)$/, " م")
+    .trim();
+
+  const spoken = /^(\d{1,2})(?:\s+و?(نص|نصف|ربع))?\s*(ص|م|am|pm)?$/.exec(value);
+
+  if (spoken && spoken[3]) {
+    const hour = Number(spoken[1]);
+    if (hour < 1 || hour > 12) return undefined;
+
+    const minute = spoken[2] === "ربع" ? "15"
+      : spoken[2] ? "30" : "00";
+
+    return normalizeTimeToHHMM(
+      `${hour}:${minute} ${spoken[3]}`
+    );
+  }
+
+  return normalizeTimeToHHMM(value);
 }
 
 async function answer(api: Sources, action: AssistantAction, previous: Snapshot): Promise<Turn> {
   let { context } = previous;
-  const query = action.type === "send" ? normalizedText(action.value) : "";
+  const rawQuery = action.type === "send" ? normalizedText(action.value) : "";
+
+  const embeddedClock = /\s+(?:الساعه|ساعه)\s+(\d{1,2}(?::\d{2})?(?:\s+و?(?:نص|نصف|ربع))?\s*(?:صباحا?|مساء?|العصر|المغرب|الليل|الظهر|ظهرا|الفجر|الصبح|ص|م|am|pm)?)$/.exec(rawQuery);
+
+  const requestedClock = !typedTime(rawQuery) && embeddedClock
+    ? typedTime(embeddedClock[1].trim())
+    : undefined;
+
+  const query = requestedClock && embeddedClock
+    ? rawQuery.slice(0, embeddedClock.index).trim()
+    : rawQuery;
+  const ambiguousClock = /^(?:لا\s+)?(?:(?:ابي|ابغي|ابغا|اريد|ودي|خليها|خلي)\s+)?(?:الساعه|ساعه)\s+(0?[1-9]|1[0-2])(?::([0-5]\d)|\s+و?(نص|نصف|ربع))?$/.exec(query);
+
+  if (ambiguousClock && context.serviceId && context.date && context.staffId) {
+    const hour = Number(ambiguousClock[1]);
+    const minute = ambiguousClock[2] ??
+      (ambiguousClock[3] === "ربع" ? "15" : ambiguousClock[3] ? "30" : "00");
+    const label = hour + ":" + minute;
+
+    return {
+      context: updateAssistantContext(context, { type: "clearTime" }),
+      reply: {
+        text: "تقصدين الساعة " + label + " صباحًا أو مساءً؟",
+        actions: [
+          send(label + " صباحًا", label + " ص"),
+          send(label + " مساءً", label + " م"),
+          changeDate,
+        ],
+      },
+    };
+  }
+
   const clock = typedTime(query);
-  if (action.type === "booking" || (clock && context.staffId)) {
-    return selectTime(api, context, action.type === "booking" ? action.time : clock, action.type === "booking");
+  if (action.type === "booking") {
+    return selectTime(api, context, action.time, true);
+  }
+
+  if (clock && context.staffId) {
+    return selectTime(api, context, clock, false);
   }
   if (clock || /^\d+:/.test(query)) {
     const text = !context.serviceId ? "اختاري الخدمة أولًا."
@@ -316,12 +371,14 @@ async function answer(api: Sources, action: AssistantAction, previous: Snapshot)
       : "اختاري وقتًا من المواعيد المعروضة.";
     return { context, reply: { ...previous.reply, text } };
   }
-  if (/تواصل|اتصال|رقم|واتس|whatsapp|موقع|عنوان|وينكم|اوقات الدوام|ساعات العمل/.test(query)) {
+  if (/تواصل|اتصال|رقم (?:الجوال|الهاتف|التواصل)|واتس|whatsapp|موقع|عنوان|وينكم|اوقات الدوام|ساعات العمل/.test(query)) {
     return { context, reply: await contactPrompt(api) };
   }
 
   const pricing = isAssistantPriceQuestion(query);
-  const duration = isAssistantDurationQuestion(query);
+  const correction = /^(?:لا )?(?:ابي|ابغي|ابغا|خليها|غيري|لا)\s/.test(query);
+  const relative = /(?:اطول|اقصر|الاقصر|الاطول|غيري المده)/.test(query);
+  const duration = isAssistantDurationQuestion(query) && !relative;
   const booking = /احجز|حجز|موعد|مواعيد|متاح|متوفر|فاضيه|book|reservation|available|slots/.test(query);
   const offers = /عروض|(?:^|\s)(?:ال)?عرض(?:\s|$)|خصم|خصومات|تخفيض|برومو|كوبون|offer|discount/.test(query);
   const terms = assistantSearchTokens(query);
@@ -352,7 +409,18 @@ async function answer(api: Sources, action: AssistantAction, previous: Snapshot)
     return { context: changingService ? createAssistantContext() : context, reply: catalogMenu(catalog, { pricing }) };
   }
 
-  const match = resolveAssistantServices(query, catalog);
+  const current = catalog.find(row => row.id === context.serviceId);
+  const numeric = requestedDurationMinutes(query) ?? bareDurationCandidate(query);
+  const contextual = current && (relative || (numeric !== undefined && !terms.length && correction));
+  const family = current ? assistantSearchTokens(current.name) : [];
+  const variants = contextual ? catalog.filter(row => {
+    const words = assistantSearchTokens(row.name);
+    return row.sectionId === current.sectionId && row.categoryId === current.categoryId &&
+      words.length === family.length && family.every(word => words.includes(word)) &&
+      (relative ? /اطول/.test(query) ? row.durationMin > current.durationMin : /اقصر/.test(query) ? row.durationMin < current.durationMin : row.durationMin !== current.durationMin : row.durationMin === numeric);
+  }) : [];
+  if (contextual && !variants.length) return { context: createAssistantContext(), reply: { text: "ما لقيت مدة بديلة مطابقة. اختاري الخدمة من القائمة.", actions: quickActions } };
+  const match = contextual ? { kind: variants.length > 1 ? "ambiguous" : "unique", matches: variants } : resolveAssistantServices(query, catalog);
   const requestedDate = action.type === "day" ? action.date : parseAssistantDate(query);
   if (match.kind === "ambiguous") {
     const reply = serviceMenu(match.matches, { pricing, requestedDate: requestedDate ?? undefined, offers });
@@ -367,7 +435,7 @@ async function answer(api: Sources, action: AssistantAction, previous: Snapshot)
   if (!explicit && context.serviceId && !selected) return unavailableService(context);
 
   const service = explicit ?? selected;
-  const minutes = requestedDurationMinutes(query);
+  const minutes = requestedDurationMinutes(query) ?? bareDurationCandidate(query);
   if (minutes !== undefined && ((!explicit && terms.length > 0) || (service && service.durationMin !== minutes))) {
     // A failed replacement must not let a subsequent time reuse the old slot.
     // An informational question alone leaves the booking intact.
@@ -419,7 +487,17 @@ async function answer(api: Sources, action: AssistantAction, previous: Snapshot)
     };
   }
   if (switchingStaff) context = updateAssistantContext(context, { type: "clearStaff" });
-  return dayPrompt(api, context, service, action.type === "staff" ? { id: action.id } : undefined, switchingStaff);
+  const result = await dayPrompt(
+    api, context, service,
+    action.type === "staff" ? { id: action.id } : undefined,
+    switchingStaff
+  );
+
+  if (requestedClock && result.context.staffId && result.context.date) {
+    return selectTime(api, result.context, requestedClock, false);
+  }
+
+  return result;
 }
 
 function initialSnapshot(): Snapshot {

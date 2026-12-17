@@ -38,7 +38,7 @@ const stopWords = new Set([
   "يوم", "بكره", "غدا", "غد", "بعد", "جاي", "قادم", "تاريخ",
   "احد", "اثنين", "ثلاثاء", "اربعاء", "خميس", "جمعه", "سبت",
   "مده", "دقيقه", "ساعه", "تاخذ", "ياخذ", "تستغرق", "يستغرق", "وقت",
-  "في", "فيه", "من", "عن", "هل", "وش", "ايش", "هي", "هذا", "هذي",
+  "لا", "خليها", "خلي", "اطول", "الاقصر", "اقصر", "المده", "رقم", "في", "فيه", "من", "عن", "هل", "وش", "ايش", "هي", "هذا", "هذي",
   "سلام", "عليكم", "مرحبا", "هلا", "اهلا",
   "عرض", "عروض", "خصم", "خصومات", "عروضكم", "وعروض", "وخصومات", "والخصومات",
   "تخفيض", "تخفيضات", "برومو", "كوبون", "offer", "offers", "discount", "discounts",
@@ -56,19 +56,30 @@ function canonicalWord(word: string): string {
   return Object.hasOwn(aliases, stripped) ? aliases[stripped] : stripped;
 }
 
-// A number only constrains duration when paired with a unit. Dates, prices
-// and clock times must never be interpreted as a service length.
-const durationPattern = /(?:^|\s)(?:لمده\s+)?(\d+)\s*(دقيقه|دقايق|دقائق|ساعه|ساعات)(?=$|[\s؟?،,.!])/;
-
+// Explicit durations are distinct from clock times and calendar dates.
+const durationPattern = /(?:^|\s)(?:لمده\s+)?(?:(\d+)\s*(دقيقه|دقايق|دقائق|ساعه|ساعات)|ساعه الا ربع|ساعه ونص(?:ف)?|(?:نص|نصف|ربع) ساعه|ساعتين|ساعه)(?=$|[\s؟?،,.!])/;
+const barePattern = /(?:^|\s)(\d+)(?=$|\s)/g;
 export function requestedDurationMinutes(value: string): number | undefined {
-  const match = durationPattern.exec(normalizeArabic(value));
-  if (!match) return undefined;
-  return Number(match[1]) * (match[2].startsWith("ساع") ? 60 : 1);
+  const text = normalizeArabic(value);
+  const match = durationPattern.exec(text);
+  if (!match || /(?:موعد|الساعه)\s*$/.test(text.slice(0, match.index))) return undefined;
+  if (match[1]) return Number(match[1]) * (match[2].startsWith("ساع") ? 60 : 1);
+  const phrase = match[0].trim();
+  return /الا ربع/.test(phrase) ? 45 : /ونص/.test(phrase) ? 90 : /ساعتين/.test(phrase) ? 120 : /ربع/.test(phrase) ? 15 : /نص/.test(phrase) ? 30 : 60;
+}
+
+export function bareDurationCandidate(value: string): number | undefined {
+  const text = normalizeArabic(value).trim();
+  if (/(?:ريال|ميزانيه|سعر|بكم|رقم|الساعه|موعد|تاريخ|[/:]|\bSAR\b)/i.test(text)) return undefined;
+  const matches = [...text.matchAll(barePattern)];
+  if (matches.length !== 1 || /(?:يوم|ب)\s*$/.test(text.slice(0, matches[0].index))) return undefined;
+  return Number(matches[0][1]);
 }
 
 export function assistantSearchTokens(value: string): string[] {
   const words = normalizeArabic(value)
     .replace(durationPattern, " ")
+    .replace(/(?:ب\s*)?\d+\s*(?:ريال(?:ات)?|sar)(?!\p{L})/giu, " ")
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .split(/\s+/)
     .filter(Boolean);
@@ -92,13 +103,15 @@ export function resolveAssistantServices<T extends SearchableAssistantService>(
 
   if (!query.length) return { kind: "none", matches: [] };
 
-  const minutes = requestedDurationMinutes(input);
+  const bare = bareDurationCandidate(input);
+  const minutes = requestedDurationMinutes(input) ?? bare;
   const ranked = catalog.flatMap(service => {
     if (minutes !== undefined) {
       const named = requestedDurationMinutes(service.name);
       if ((service.durationMin ?? named) !== minutes || (named !== undefined && named !== minutes)) return [];
     }
     const name = assistantSearchTokens(service.name);
+    if (/رقم\s+\d+/.test(normalizeArabic(input)) && !normalizeArabic(service.name).includes(normalizeArabic(input).match(/رقم\s+\d+/)![0])) return [];
     const category = assistantSearchTokens(service.category);
     const section = assistantSearchTokens(service.sectionTitle);
 
