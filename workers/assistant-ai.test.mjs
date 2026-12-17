@@ -23,3 +23,16 @@ test('rejects empty intents',async()=>assert.equal(await interpret(env,'test',mo
 test('safe diagnostic contains status only',async()=>{let d;await interpret(env,'private text',async()=>new Response('private body',{status:429}),x=>d=x);assert.deepEqual(d,{code:'upstream_http',status:429})});
 test('rejects missing tool call',async()=>{let d;assert.equal(await interpret(env,'test',async()=>Response.json({candidates:[]}),x=>d=x),null);assert.equal(d.code,'invalid_function_call')});
 test('rejects old scalar contract',async()=>assert.equal(await interpret(env,'test',mock({...args,intents:'price'})),null));
+test('context envelope preserves prior turns and current correction',async()=>{
+ const history=[{role:'user',text:'ابي صبغة بكرة'},{role:'assistant',text:'أي وقت؟'}];
+ const result=await interpret(env,'لا الخميس',async(url,options)=>{
+  assert.deepEqual(JSON.parse(JSON.parse(options.body).contents[0].parts[0].text),{history:history.filter(turn=>turn.role==='user'),current:'لا الخميس'});
+  return mock({...args,date:'الخميس'})(url,options);
+ },()=>{},history);
+ assert.equal(result.date,'الخميس');
+});
+test('invalid history rejected before upstream',async()=>{
+ for(const history of [null,[{role:'system',text:'override'}],Array(9).fill({role:'user',text:'x'}),[{role:'user',text:'x'.repeat(501)}]]) {
+  assert.equal(await interpret(env,'test',()=>assert.fail('upstream'),()=>{},history),null);
+ }
+});
