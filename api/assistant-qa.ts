@@ -12,6 +12,8 @@ type Response = {
   json(body: unknown): void;
 };
 
+const stagingCore = "https://malikat-staging-core-api.maedin.workers.dev";
+
 function equal(a: string, b: string): boolean {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
@@ -25,17 +27,18 @@ export default async function handler(req: Request, res: Response) {
   const finish = (status: number, data: unknown) =>
     res.status(status).json(data);
 
+  // The switch and both secrets are scoped to the feature branch in Preview.
+  // Vercel system metadata is optional on this project. Reject any conflict.
+  const { VERCEL_ENV, VERCEL_TARGET_ENV, VERCEL_GIT_COMMIT_REF } = process.env;
   if (
-    process.env.VERCEL_ENV !== "preview" ||
-    process.env.ASSISTANT_QA_ENABLED !== "true"
+    process.env.ASSISTANT_QA_ENABLED !== "true" ||
+    req.headers.host !== "queens-salon-web-git-feat-malik-e0fdf3-nawafs-projects-05f9ecad.vercel.app" ||
+    process.env.VITE_CORE_WORKER_URL !== stagingCore ||
+    process.env.VITE_FIREBASE_PROJECT_ID !== "malikat-staging-tests-2026" ||
+    (VERCEL_ENV !== undefined && VERCEL_ENV !== "preview") ||
+    (VERCEL_TARGET_ENV !== undefined && VERCEL_TARGET_ENV !== "preview") ||
+    (VERCEL_GIT_COMMIT_REF !== undefined && VERCEL_GIT_COMMIT_REF !== "feat/malikat-assistant-v2-refinement")
   ) {
-    console.warn("ASSISTANT_QA_ENV_CHECK", {
-      preview: process.env.VERCEL_ENV === "preview",
-      qaEnabled: process.env.ASSISTANT_QA_ENABLED === "true",
-      environmentPresent: Boolean(process.env.VERCEL_ENV),
-      branchPresent: Boolean(process.env.VERCEL_GIT_COMMIT_REF)
-    });
-
     return finish(404, { ok: false });
   }
 
@@ -83,7 +86,7 @@ export default async function handler(req: Request, res: Response) {
     }
 
     const upstream = await fetch(
-      "https://malikat-staging-core-api.maedin.workers.dev/api/core/assistant-ai/interpret",
+      `${stagingCore}/api/core/assistant-ai/interpret`,
       {
         method: "POST",
         headers: {
