@@ -25,7 +25,10 @@
       "bucket_name": "malikat-staging-files"
     }
   ],
+  "durable_objects": { "bindings": [{ "name": "ASSISTANT_AI_QUOTA", "class_name": "AssistantAIQuota" }] },
+  "migrations": [{ "tag": "assistant-ai-quota-v1", "new_sqlite_classes": ["AssistantAIQuota"] }],
   "vars": {
+    "ASSISTANT_AI_QA_ENABLED": "false",
     "SALON_ID": "staging",
     "ATTENDANCE_DB_SALON_ID": "staging",
     "FIREBASE_PROJECT_ID": "malikat-staging-tests-2026",

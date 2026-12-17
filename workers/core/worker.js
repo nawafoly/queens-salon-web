@@ -1,3 +1,5 @@
+import { ASSISTANT_AI_PATH, handleAssistantAI } from './assistant-ai-http.js';
+export { AssistantAIQuota } from './assistant-ai-http.js';
 import { handleMediaRequest, isMediaRequest } from "./media-http.js";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import coreWorker from "./index.js";
@@ -17,6 +19,9 @@ export class PartnerSchedulingEntrypoint extends WorkerEntrypoint {
 
 export default {
   async fetch(request, env, executionCtx) {
+    if (new URL(request.url).pathname === ASSISTANT_AI_PATH) {
+      return handleAssistantAI(request, env);
+    }
     if (isMediaRequest(request)) {
       return handleMediaRequest(request, env);
     }

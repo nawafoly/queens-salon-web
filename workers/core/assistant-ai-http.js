@@ -1,0 +1,54 @@
+import { interpretAssistantRequest } from './assistant-ai.js';
+
+export const ASSISTANT_AI_PATH = '/api/core/assistant-ai/interpret';
+const json = (status, data) => new Response(JSON.stringify(data), {status, headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
+
+// Private synthetic QA route. Never expose the QA token in the frontend.
+export async function handleAssistantAI(request, env, interpret = interpretAssistantRequest) {
+  if (env.SALON_ID !== 'staging' || env.ASSISTANT_AI_QA_ENABLED !== 'true' || !env.ASSISTANT_AI_QA_TOKEN || !env.GEMINI_API_KEY || !env.ASSISTANT_AI_QUOTA) return json(404,{ok:false});
+  if (request.method !== 'POST') return json(405,{ok:false});
+  if (request.headers.get('Authorization') !== `Bearer ${env.ASSISTANT_AI_QA_TOKEN}`) return json(401,{ok:false});
+  let body;
+  try {
+    const reader = request.body?.getReader();
+    if (!reader) return json(400,{ok:false});
+    const decoder = new TextDecoder('utf-8',{fatal:true});
+    let bytes=0, text='';
+    for (;;) {
+      const {done,value}=await reader.read();
+      if(done) break;
+      bytes+=value.byteLength;
+      if(bytes>4096) { await reader.cancel(); return json(413,{ok:false}); }
+      text+=decoder.decode(value,{stream:true});
+    }
+    body=JSON.parse(text+decoder.decode());
+  } catch { return json(400,{ok:false}); }
+  if(body?.synthetic !== true || typeof body.text !== 'string' || !body.text.trim() || body.text.length>500) return json(400,{ok:false});
+  try {
+    const quota=env.ASSISTANT_AI_QUOTA.get(env.ASSISTANT_AI_QUOTA.idFromName('gemini-3.1-flash-lite'));
+    const reservation=await quota.fetch('https://quota.internal/reserve',{method:'POST'});
+    if(reservation.status===429) return json(429,{ok:false,fallback:'v2'});
+    if(!reservation.ok) return json(503,{ok:false,fallback:'v2'});
+    const result=await interpret({...env,GEMINI_MODEL:'gemini-3.1-flash-lite'},body.text);
+    return result ? json(200,{ok:true,data:result}) : json(503,{ok:false,fallback:'v2'});
+  } catch { return json(503,{ok:false,fallback:'v2'}); }
+}
+
+// Shared, persistent quota across Worker isolates. Rolling minute and Pacific calendar day.
+export class AssistantAIQuota {
+  constructor(state) { this.state=state; }
+  async fetch(request) {
+    if(request.method!=='POST' || new URL(request.url).pathname!=='/reserve') return json(404,{ok:false});
+    const now=Date.now();
+    const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+    const allowed=await this.state.storage.transaction(async tx=>{
+      const old=await tx.get('quota') || {day,count:0,recent:[]};
+      const recent=old.recent.filter(t=>t>now-60000);
+      const count=old.day===day?old.count:0;
+      if(count>=450 || recent.length>=12) return false;
+      await tx.put('quota',{day,count:count+1,recent:[...recent,now]});
+      return true;
+    });
+    return json(allowed?200:429,{ok:allowed});
+  }
+}
