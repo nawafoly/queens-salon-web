@@ -10,7 +10,7 @@ import {
 
 // src/pages/Booking.tsx
 
-import { Fragment, useEffect, useMemo, useState, useRef } from "react";
+import { Fragment, useEffect, useEffectEvent, useMemo, useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import "../styles/BookingMobile.css";
 import "../styles/BookingLuxuryV2.css";
@@ -147,10 +147,6 @@ import {
   isOfferValidForBookingDate,
   normalizeCalendarViewMode,
   normalizeIsoDate as normalizeISODate,
-  readBookingHourOverrides,
-  resolveWeekdayFromISO,
-  safeInt,
-  safeTimeHHMM,
   shiftHijriMonthStartISO,
   todayISO,
   toHijriMonthYearLabel,
@@ -179,6 +175,7 @@ import {
   getCoreStaffBookableStartSlots,
   getCoreStaffScheduleWindows,
   getCoreStaffTimelineSlots,
+  getCoreStaffWindowSlots,
   isCoreStaffStartBookable,
   type CoreBookingScheduleWindow,
 } from "../helpers/coreBookingAvailability";
@@ -192,6 +189,9 @@ import type { CoreStaffAvailability } from "../types/coreApi";
 import {
   pickEffectivePrice as resolveEffectiveSeasonPrice,
 } from "../helpers/seasonPricing";
+import { publicBookingDay, publicBookingTiming } from "../helpers/publicBookingSchedule";
+import { readAssistantBooking } from "../helpers/bookingAssistant";
+import { verifyAssistantBooking, type VerifiedAssistantBooking } from "../services/bookingAssistant";
 import { CoreSettingsService } from "../services/CoreSettingsService";
 import { ClientPortalService } from "../services/ClientPortalService";
 import { uploadCoreMedia, getPublicMediaUrl } from "../services/CoreMediaService";
@@ -1132,12 +1132,6 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   );
 
 
-  const businessHours = (booking as any)?.businessHours || {};
-  const bookingHourOverrides = useMemo(
-    () => readBookingHourOverrides((booking as any)?.bookingHourOverrides),
-    [(booking as any)?.bookingHourOverrides]
-  );
-
   useEffect(() => {
     try {
       localStorage.setItem(BOOKING_CALENDAR_PREF_KEY, calendarViewMode);
@@ -1162,75 +1156,16 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
     return () => document.removeEventListener("mousedown", onDocClick);
   }, [hijriPickerOpen]);
 
-  const getDaySettingsForDate = (dateISO: string) => {
-    const targetDate = String(dateISO || "").trim() || todayISO();
-    const dayKey = resolveWeekdayFromISO(targetDate);
+  const getDaySettingsForDate = (dateISO: string) =>
+    publicBookingDay(booking, String(dateISO || "").trim() || todayISO());
 
-    const weeklyDay = (businessHours as any)?.[dayKey];
-    const weeklyEnabled = weeklyDay?.enabled !== false;
-    const weeklyOpen = safeTimeHHMM(weeklyDay?.start, "10:00");
-    const weeklyClose = safeTimeHHMM(weeklyDay?.end, "22:00");
-
-    // Priority: active exception for this date > weekly day schedule.
-    for (let i = bookingHourOverrides.length - 1; i >= 0; i--) {
-      const ov = bookingHourOverrides[i];
-      const fromDate = String(ov?.fromDate || "").trim();
-      const toDate = String(ov?.toDate || "").trim();
-      if (!fromDate || !toDate) continue;
-      if (targetDate < fromDate || targetDate > toDate) continue;
-
-      const includeDays = Array.isArray(ov?.includeWeekdays) ? ov.includeWeekdays : [];
-      if (includeDays.length > 0 && !includeDays.includes(dayKey)) continue;
-
-      const blockedDays = Array.isArray(ov?.blockedWeekdays) ? ov.blockedWeekdays : [];
-      if (blockedDays.includes(dayKey) || String(ov?.mode || "").trim() === "closed") {
-        return {
-          dayKey,
-          dayLabel: WEEKDAY_LABEL_AR[dayKey],
-          enabled: false,
-          openTime: weeklyOpen,
-          closeTime: weeklyClose,
-        };
-      }
-
-      return {
-        dayKey,
-        dayLabel: WEEKDAY_LABEL_AR[dayKey],
-        enabled: true,
-        // Do not mix with weekly hours when exception is active.
-        openTime: safeTimeHHMM(String(ov?.start || ""), "10:00"),
-        closeTime: safeTimeHHMM(String(ov?.end || ""), "22:00"),
-      };
-    }
-
-    return {
-      dayKey,
-      dayLabel: WEEKDAY_LABEL_AR[dayKey],
-      enabled: weeklyEnabled,
-      openTime: weeklyOpen,
-      closeTime: weeklyClose,
-    };
-  };
-
-  const selectedDaySettings = useMemo(
-    () => getDaySettingsForDate(String(bookingDate || "").trim() || todayISO()),
-    [bookingDate, businessHours, bookingHourOverrides]
-  );
+  const selectedDaySettings = getDaySettingsForDate(bookingDate);
   const selectedDayKey = selectedDaySettings.dayKey;
   const selectedDayOpen = selectedDaySettings.enabled !== false;
   const openTime = selectedDaySettings.openTime;
   const closeTime = selectedDaySettings.closeTime;
 
-  const slotStepMin = useMemo(() => {
-    const v = safeInt((booking as any)?.slotStepMin, 10);
-    // ✅ لا تغيّر هذي القائمة بدون ما تغيّر SettingsBookings.tsx بعده
-    return [5, 10, 15, 30].includes(v) ? v : 10;
-  }, [(booking as any)?.slotStepMin]);
-
-  // ✅ NEW: bufferMin from settings (same contract as firestoreBookings)
-  const bufferMin = useMemo(() => {
-    return Math.max(0, safeInt((booking as any)?.bufferMin, 5));
-  }, [(booking as any)?.bufferMin]);
+  const { slotStepMin, bufferMin } = publicBookingTiming(booking);
   const maniPediToolsFee = MANI_PEDI_TOOLS_FEE_FIXED;
 
   const [timeSlots, setTimeSlots] = useState<TimeSlot[]>([]);
@@ -1805,6 +1740,8 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
           previous.unavailableReason,
           previous.scheduleWindows,
           previous.takenTimes,
+          previous.blockedRanges,
+          previous.lockedTimes,
         ])
       : "";
     const nextSignature = JSON.stringify([
@@ -1812,6 +1749,8 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
       availability.unavailableReason,
       availability.scheduleWindows,
       availability.takenTimes,
+      availability.blockedRanges,
+      availability.lockedTimes,
     ]);
     if (previousSignature !== nextSignature) {
       setCoreStaffAvailabilityVersion((value) => value + 1);
@@ -3696,6 +3635,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
     idRaw: string,
     options?: {
       preventDuplicate?: boolean;
+      assistant?: VerifiedAssistantBooking;
       offerSourceId?: string;
       offerSourceCode?: string;
       offerSourceTitle?: string;
@@ -3712,7 +3652,8 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
   ) => {
     let id = String(idRaw || "").trim();
     if (!id) return;
-    const bookingDateISO = String(bookingDate || "").trim();
+    const assistant = options?.assistant;
+    const bookingDateISO = assistant?.date ?? String(bookingDate || "").trim();
 
     if (id.startsWith("spkg:")) {
       openModal({
@@ -3723,7 +3664,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
       return;
     }
 
-    if (!options?.sessionPackageSelection && !id.startsWith("offer:") && !id.startsWith("pkg:")) {
+    if (!assistant && !options?.sessionPackageSelection && !id.startsWith("offer:") && !id.startsWith("pkg:")) {
       const packagePickerId = `pkg:${id}`;
       const existsAsPackage = packageOptions.some(
         (p) => String(p.id || "").trim() === packagePickerId
@@ -3799,7 +3740,10 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
       return;
     }
 
-    let sv = getServiceById(id);
+    let sv: FlatService | null = assistant
+      ? { ...assistant.service, priceText: assistant.service.basePrice + " ريال", kind: "service", source: "core" }
+      : getServiceById(id);
+    if (assistant && sv) serviceByIdCacheRef.current[id] = sv;
     if (!sv) {
       sv = await ensureServiceByIdForOffer(id);
     }
@@ -4012,7 +3956,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
       return;
     }
 
-    const dateISO = String(bookingDate || "").trim();
+    const dateISO = bookingDateISO;
 
     const eff = pickEffectivePrice({
       basePrice: Number(sv.basePrice || 0),
@@ -4079,11 +4023,11 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
             basePrice: priced.basePrice,
             priceText: priced.priceText,
             durationMin: Number(sv.durationMin || DEFAULT_SERVICE_DURATION_MIN),
-            employeeId: "",
-            employeeUid: "",
-            employeeName: "",
+            employeeId: assistant?.employeeId ?? "",
+            employeeUid: assistant?.employeeUid ?? "",
+            employeeName: assistant?.employeeName ?? "",
             date: bookingDateISO,
-            time: "",
+            time: assistant?.time ?? "",
             locked: false,
             serviceSectionId: String(sv.sectionId || "").trim(),
             serviceSectionTitle: String(sv.sectionTitle || "").trim() || undefined,
@@ -4106,6 +4050,43 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
 
     clearAppliedCoupons();
   };
+
+  const hasAssistantRequest = !internalMode && !location.search &&
+    location.pathname === "/booking" && Boolean(location.state?.assistantBooking);
+
+  const applyAssistantSuggestion = useEffectEvent((verified: VerifiedAssistantBooking | null, failed: boolean) => {
+    // Never replace a customer's existing choices or add a duplicate.
+    if (formData.items.length || bookingDate || currentStep !== 1 || isLoading) return;
+    if (!verified) {
+      openModal({
+        title: failed ? "تعذّر التحقق من الموعد" : "الموعد لم يعد متاحًا",
+        message: failed ? "ما قدرنا نتحقق من الموعد الآن. جربي مرة ثانية." : "اختاري خدمة وموعدًا جديدًا لإكمال الحجز.",
+        variant: "danger",
+        confirmText: "حسنًا",
+      });
+      return;
+    }
+    setBookingDate(verified.date);
+    void addServiceToCart(verified.service.id, { assistant: verified, preventDuplicate: true });
+    // Staff and time are preselected, but the user still has to lock and submit.
+    setCurrentStep(2);
+  });
+
+  useEffect(() => {
+    if (!hasAssistantRequest) return;
+    let cancelled = false;
+    const suggestion = readAssistantBooking(location.state);
+    const check = suggestion ? verifyAssistantBooking(suggestion) : Promise.resolve(null);
+    const finish = (verified: VerifiedAssistantBooking | null, failed: boolean) => {
+      if (cancelled) return;
+      applyAssistantSuggestion(verified, failed);
+      const nextState = { ...location.state };
+      delete nextState.assistantBooking;
+      navigate(location.pathname, { replace: true, state: nextState });
+    };
+    void check.then((verified) => finish(verified, false), () => finish(null, true));
+    return () => { cancelled = true; };
+  }, [hasAssistantRequest, location.state, location.pathname, navigate]);
 
   const addOfferFromPicker = async () => {
     const pick = String(servicePicker || "").trim();
@@ -5739,15 +5720,13 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
           if (!availability) {
             throw new Error("CORE_STAFF_AVAILABILITY_NOT_RESOLVED");
           }
-          const baseSlots = getCoreStaffTimelineSlots(availability, slotStepMin);
+          const timing = { durationMin, bufferMin, slotStepMin };
           const slotsForThisService = getCoreStaffBookableStartSlots(availability, {
-            durationMin,
-            bufferMin,
-            slotStepMin,
-            excludeTaken: false,
+            ...timing, excludeTaken: false,
           });
+          const freeStarts = getCoreStaffBookableStartSlots(availability, timing);
           const greens = new Set<string>();
-          for (const slot of slotsForThisService) {
+          for (const slot of freeStarts) {
             const occupied = expandBookingOccupiedTimes(
               slot.value24,
               durationMin,
@@ -5797,12 +5776,9 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
 
           // ✅ FIX الجوهري: منع تصفير الوقت التلقائي إلا في حالات التعارض الحقيقي
           if (currentTime && disabled.has(currentTime)) {
-            const isActuallyTaken = expandBookingOccupiedTimes(
-              currentTime,
-              durationMin,
-              bufferMin,
-              slotStepMin
-            ).some((time) => takenAll.has(time));
+            const isActuallyTaken = !freeStarts.some((slot) => slot.value24 === currentTime) ||
+              expandBookingOccupiedTimes(currentTime, durationMin, bufferMin, slotStepMin)
+                .some((time) => takenAll.has(time));
 
             // في طور الموسم، إذا كان الوقت هو المقترح، لا تصفر
             if (sequentialBooking && currentTime === suggestedSlot) {
@@ -8319,7 +8295,10 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                 </div>
               )}
 
-              <form className="booking-form booking-reference-form" onSubmit={handleSubmit}>
+              {hasAssistantRequest && (
+                <p className="mv3-muted" role="status">نتحقق من توفر موعدك مع المختصة…</p>
+              )}
+              <form className="booking-form booking-reference-form" onSubmit={handleSubmit} inert={hasAssistantRequest}>
 
                 {currentStep === 2 ? (
                   <div className="booking-step-card-shell booking-step-card-shell--date">
@@ -9128,14 +9107,17 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                           const staffWindows = selectedAvailability
                             ? getCoreStaffScheduleWindows(selectedAvailability)
                             : [];
+                          const startTiming = {
+                            durationMin: Math.max(1, Number(dur || DEFAULT_SERVICE_DURATION_MIN)),
+                            bufferMin,
+                            slotStepMin,
+                          };
                           const authoritativeStarts = selectedAvailability
-                            ? getCoreStaffBookableStartSlots(selectedAvailability, {
-                                durationMin: Math.max(1, Number(dur || DEFAULT_SERVICE_DURATION_MIN)),
-                                bufferMin,
-                                slotStepMin,
-                                excludeTaken: false,
-                              })
+                            ? getCoreStaffBookableStartSlots(selectedAvailability, { ...startTiming, excludeTaken: false })
                             : [];
+                          const freeStarts = new Set(getCoreStaffBookableStartSlots(
+                            selectedAvailability, startTiming
+                          ).map((slot) => slot.value24));
                           const authoritativeStartSet = new Set(
                             authoritativeStarts.map((slot) => String(slot.value24 || "").trim())
                           );
@@ -9151,11 +9133,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                             slotCards: TimeSlotCard[];
                           }> = selectedStaffForTime
                               ? staffWindows.map((window, idx) => {
-                                const windowSlots = generateSalonTimeSlots(
-                                  window.startTime,
-                                  window.endTime,
-                                  slotStepMin
-                                );
+                                const windowSlots = getCoreStaffWindowSlots(window, slotStepMin);
                                 const startCandidates = windowSlots.filter((slot) =>
                                   authoritativeStartSet.has(String(slot.value24 || "").trim())
                                 );
@@ -9170,7 +9148,7 @@ const Booking = ({ internalMode = false }: { internalMode?: boolean }) => {
                                   const hasBusyConflict =
                                     occupied.some((t) => busy.busyTimes.has(String(t || "").trim())) ||
                                     exactCartTakenStarts.has(value24);
-                                  const disabledByRules = busy.disabledStartTimes.has(value24);
+                                  const disabledByRules = !freeStarts.has(value24) || busy.disabledStartTimes.has(value24);
                                   if (hasBusyConflict) {
                                     return {
                                       slot,

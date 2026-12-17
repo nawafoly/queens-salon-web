@@ -2,6 +2,8 @@ import type { CoreStaffAvailability } from "../types/coreApi";
 import {
   filterSlotsByServiceEnd,
   generateSalonTimeSlots,
+  minutesToTime24,
+  toMinutes,
   type TimeSlot,
 } from "./timeSlots";
 
@@ -46,6 +48,17 @@ export function isCoreStaffDayBookable(
   );
 }
 
+// Core checks each start against midnight, including shifts that resume
+// at an off-grid minute after a break. Never round a start backwards.
+export function getCoreStaffWindowSlots(window: CoreBookingScheduleWindow, slotStepMin: number) {
+  const step = Math.max(1, Number(slotStepMin || 1));
+  const start = toMinutes(window.startTime);
+  const end = toMinutes(window.endTime);
+  const first = Math.ceil(start / step) * step;
+  if (first >= 1440 || (end >= start && first >= end)) return [];
+  return generateSalonTimeSlots(minutesToTime24(first), window.endTime, step);
+}
+
 /**
  * Full employee timeline from Core HR scheduleWindows. This is the slot grid to
  * use for overlap/lock calculations. Salon business-hour defaults must never
@@ -60,7 +73,7 @@ export function getCoreStaffTimelineSlots(
   const output: TimeSlot[] = [];
   const seen = new Set<string>();
   for (const window of getCoreStaffScheduleWindows(availability)) {
-    for (const slot of generateSalonTimeSlots(window.startTime, window.endTime, step)) {
+    for (const slot of getCoreStaffWindowSlots(window, step)) {
       if (seen.has(slot.value24)) continue;
       seen.add(slot.value24);
       output.push(slot);
@@ -90,8 +103,8 @@ function occupiedCandidateSlots(
  * - start + service duration + buffer must stay inside the Core HR window;
  * - full-day leave/off/rest/no-schedule returns no starts because Core returns
  *   availableForDate=false and/or an empty scheduleWindows array;
- * - partial leave and existing bookings are represented by Core takenTimes and
- *   therefore block only the overlapping candidate interval.
+ * - partial leave, bookings and locks block only overlapping intervals,
+ *   including short absences that fall between two UI grid points.
  */
 export function getCoreStaffBookableStartSlots(
   availability: CoreStaffAvailability | null | undefined,
@@ -109,11 +122,23 @@ export function getCoreStaffBookableStartSlots(
       : []
   );
 
+  // A partial leave can start and end between two grid points. The rounded
+  // takenTimes projection alone cannot detect these overlaps.
+  const ranges = excludeTaken ? availability?.blockedRanges ?? [] : [];
+  const locks = excludeTaken ? availability?.lockedTimes ?? [] : [];
+  if (!Array.isArray(ranges) || !Array.isArray(locks) ||
+      ranges.some((range) => !cleanTime(range?.startTime) || !cleanTime(range?.endTime) ||
+        range.startTime >= range.endTime) || locks.some((time) => !cleanTime(time))) return [];
+  const blocked = ranges.map((range) => ({
+    start: toMinutes(range.startTime),
+    end: toMinutes(range.endTime),
+  }));
+  const lockedMinutes = locks.map(toMinutes);
   const output: TimeSlot[] = [];
   const seen = new Set<string>();
 
   for (const window of getCoreStaffScheduleWindows(availability)) {
-    const windowSlots = generateSalonTimeSlots(window.startTime, window.endTime, slotStepMin);
+    const windowSlots = getCoreStaffWindowSlots(window, slotStepMin);
     const validStarts = filterSlotsByServiceEnd(
       windowSlots,
       window.endTime,
@@ -128,6 +153,9 @@ export function getCoreStaffBookableStartSlots(
       if (!validValues.has(slot.value24) || seen.has(slot.value24)) continue;
 
       if (excludeTaken) {
+        const end = slot.minutes + durationMin + bufferMin;
+        if (blocked.some((range) => slot.minutes < range.end && end > range.start)) continue;
+        if (lockedMinutes.some((minute) => minute >= slot.minutes && minute < end)) continue;
         const occupied = occupiedCandidateSlots(
           windowSlots,
           index,

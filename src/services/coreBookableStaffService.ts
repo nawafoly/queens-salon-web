@@ -15,6 +15,8 @@ export type CoreBookableStaffQuery = {
   bufferMin?: number;
   requireShowOnBooking?: boolean;
   forceFresh?: boolean;
+  // A caller can distinguish incomplete results from a fully booked day.
+  onAvailabilityError?: () => void;
 };
 
 function staffIdOf(staff: StaffPublicWithId): string {
@@ -29,6 +31,7 @@ export function isCoreAssignedStaffPubliclyVisible(
   staff: StaffPublicWithId | null | undefined,
   _dateIgnored?: string
 ): boolean {
+  void _dateIgnored;
   return Boolean(
     staff &&
       staffIdOf(staff) &&
@@ -125,6 +128,7 @@ export async function listCoreBookableStaffForDate(
         });
         return { staff, availability } satisfies CoreBookableStaffRow;
       } catch (error) {
+        query.onAvailabilityError?.();
         console.error("[coreBookableStaff] Core availability failed", {
           serviceId,
           staffId,

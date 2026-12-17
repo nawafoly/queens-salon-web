@@ -7636,6 +7636,40 @@ test("approved employee leave blocks booking and is exposed by availability", as
   assert.equal(body.error, "core_booking:staff_unavailable");
 });
 
+test("availability preserves off-grid partial leave boundaries without exposing HR details", async () => {
+  const fake = new FakeD1();
+  seedCore(fake);
+  const date = "2099-06-15";
+  fake.seed("employee_leaves", {
+    id: "private-leave-id", salon_id: "main", employee_id: "staff-a",
+    leave_type: "annual", start_date: date, end_date: date, duration_kind: "partial",
+    partial_start_time: "14:02", partial_end_time: "14:06", status: "approved",
+    note: "private leave note", created_at: "2027-01-01T00:00:00.000Z", updated_at: "2027-01-01T00:00:00.000Z",
+  });
+  const availability = await worker.fetch(
+    request(`/api/core/availability?staffId=staff-a&date=${date}&slotStepMin=10`), env(fake)
+  );
+  const { data } = await json(availability);
+  assert.equal(availability.status, 200);
+  assert.equal(data.onLeave, false);
+  assert.equal(data.availableForDate, true);
+  assert.deepEqual(data.blockedRanges, [{ startTime: "14:02", endTime: "14:06" }]);
+  assert.doesNotMatch(JSON.stringify(data), /private-leave-id|private leave note|annual/);
+
+  const book = (id, startTime) => worker.fetch(request("/api/core/bookings", {
+    method: "POST",
+    body: {
+      salonId: "main", id, clientId: "client-a", staffId: "staff-a", bookingDate: date,
+      startTime, items: [{ serviceId: "svc-a" }],
+    },
+  }), env(fake));
+  const overlap = await book("booking-partial-overlap", "13:50");
+  assert.equal(overlap.status, 400);
+  assert.equal((await json(overlap)).error, "core_booking:staff_unavailable");
+  const after = await book("booking-after-partial", "14:10");
+  assert.ok(after.ok, JSON.stringify(await json(after)));
+});
+
 test("authenticated client can load public /booking data without operations permissions", async () => {
   const fake = new FakeD1();
   const now = new Date().toISOString();

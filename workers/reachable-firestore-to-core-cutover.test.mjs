@@ -8,6 +8,7 @@ function read(path) {
 
 const TARGETS = [
   ["ChatBot.tsx", "src/components/ChatBot.tsx"],
+  ["bookingAssistant.ts", "src/services/bookingAssistant.ts"],
   ["Testimonials.tsx", "src/components/Testimonials.tsx"],
   ["About.tsx", "src/pages/About.tsx"],
   ["userProfile.ts", "src/services/userProfile.ts"],
@@ -44,8 +45,13 @@ test("reachable web flows have zero Firestore data imports", () => {
   assert.match(userProfile, /\/api\/core\/auth\/ensure-client/);
 
   const chat = read("src/components/ChatBot.tsx");
-  assert.match(chat, /CoreCatalogService|AppSettingsService/);
-  assert.match(chat, /\/api\/core\/bookings\/taken-times/);
+  const assistant = read("src/services/bookingAssistant.ts");
+  assert.match(chat, /loadAssistantDay/);
+  assert.match(assistant, /CoreCatalogService/);
+  assert.match(assistant, /CoreOfferService/);
+  assert.match(assistant, /listCoreBookableStaffForDate/);
+  assert.match(assistant, /getCoreStaffBookableStartSlots/);
+  assert.doesNotMatch(chat + assistant, /bookings\/taken-times|calcAvailableTimes|readOffersFromLocalStorage/);
 
   const testimonials = read("src/components/Testimonials.tsx");
   assert.match(testimonials, /CoreTestimonialsService/);
