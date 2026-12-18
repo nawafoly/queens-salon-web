@@ -71,7 +71,43 @@ export type BookingReviewConsent = Readonly<{
 }>;
 export type AssistantConsent = AlternativeSearchConsent | BookingReviewConsent;
 
+export type ConversationLanguage = "ar" | "en" | "fr";
+
+export type RecommendationPreference =
+  | "lower_price"
+  | "sooner_availability"
+  | "highest_rating"
+  | "preferred_staff";
+
+export type PendingClarification = Readonly<{
+  id: string;
+  kind:
+    | "service"
+    | "hair_length"
+    | "bleaching"
+    | "budget"
+    | "date"
+    | "time"
+    | "staff"
+    | "recommendation";
+  options: readonly string[];
+}>;
+
+export type ClearablePreference =
+  | "language"
+  | "budget"
+  | "requestedService"
+  | "hairLength"
+  | "bleaching"
+  | "date"
+  | "time"
+  | "staff"
+  | "recommendationPreferences";
+
 export type AssistantConversationMemory = Readonly<{
+  language: ScalarPreference<ConversationLanguage>;
+  recommendationPreferences: ScalarPreference<readonly RecommendationPreference[]>;
+  pendingClarification: PendingClarification | null;
   topic: ConversationTopic;
   intent: ConversationIntent;
   budget: ScalarPreference<number>;
@@ -88,6 +124,8 @@ export type AssistantConversationMemory = Readonly<{
 }>;
 
 export type ConversationFacts = Partial<{
+  language: ConversationLanguage;
+  recommendationPreferences: readonly RecommendationPreference[];
   budgetHalalas: number;
   requestedService: RequestedServiceValue;
   hairLength: HairLength;
@@ -103,6 +141,8 @@ export type ConversationClassification = Readonly<{
 }>;
 
 export type ConversationTurnUpdate = Readonly<{
+  clearPreferences?: readonly ClearablePreference[];
+  pendingClarification?: PendingClarification | null;
   serviceChanged?: boolean;
   text: string;
   topic?: ConversationClassification | null;
@@ -121,6 +161,9 @@ function unknown<T>(): ScalarPreference<T> {
 
 export function createAssistantConversationMemory(): AssistantConversationMemory {
   return {
+    language: unknown(),
+    recommendationPreferences: unknown(),
+    pendingClarification: null,
     topic: "none",
     intent: "unknown",
     budget: unknown(),
@@ -179,6 +222,74 @@ function assign<T>(
   return { status: correcting ? "corrected" : "provided", source, value };
 }
 
+function cleared<T>(): ScalarPreference<T> {
+  return {
+    status: "cleared",
+    source: "explicit",
+    value: null,
+  };
+}
+
+function clearConversationPreference(
+  memory: AssistantConversationMemory,
+  preference: ClearablePreference,
+): AssistantConversationMemory {
+  switch (preference) {
+    case "language":
+      return { ...memory, language: cleared() };
+
+    case "budget":
+      return { ...memory, budget: cleared() };
+
+    case "requestedService":
+      return {
+        ...memory,
+        requestedService: cleared(),
+        candidateServiceIds: [],
+        attributes: {
+          hairLength: cleared(),
+          bleaching: cleared(),
+        },
+        staff: cleared(),
+        pendingClarification: null,
+        consent: null,
+      };
+
+    case "hairLength":
+      return {
+        ...memory,
+        attributes: {
+          ...memory.attributes,
+          hairLength: cleared(),
+        },
+      };
+
+    case "bleaching":
+      return {
+        ...memory,
+        attributes: {
+          ...memory.attributes,
+          bleaching: cleared(),
+        },
+      };
+
+    case "date":
+      return { ...memory, date: cleared(), consent: null };
+
+    case "time":
+      return { ...memory, time: cleared(), consent: null };
+
+    case "staff":
+      return { ...memory, staff: cleared(), consent: null };
+
+    case "recommendationPreferences":
+      return { ...memory, recommendationPreferences: cleared() };
+
+    default:
+      return memory;
+  }
+}
+
 function updateFacts(
   memory: AssistantConversationMemory,
   facts: ConversationFacts | undefined,
@@ -186,6 +297,37 @@ function updateFacts(
 ): AssistantConversationMemory {
   if (!facts) return memory;
   let next = memory;
+
+  if (facts.language && ["ar", "en", "fr"].includes(facts.language)) {
+    next = {
+      ...next,
+      language: assign(next.language, facts.language, source),
+    };
+  }
+
+  if (Array.isArray(facts.recommendationPreferences)) {
+    const allowed = new Set<RecommendationPreference>([
+      "lower_price",
+      "sooner_availability",
+      "highest_rating",
+      "preferred_staff",
+    ]);
+
+    const preferences = [...new Set(
+      facts.recommendationPreferences.filter(value => allowed.has(value))
+    )];
+
+    if (preferences.length > 0) {
+      next = {
+        ...next,
+        recommendationPreferences: assign(
+          next.recommendationPreferences,
+          preferences,
+          source,
+        ),
+      };
+    }
+  }
 
   if (facts.budgetHalalas !== undefined && Number.isSafeInteger(facts.budgetHalalas) &&
       facts.budgetHalalas > 0 && facts.budgetHalalas <= maxHalalas) {
@@ -368,7 +510,61 @@ export function applyConversationTurn(
   if (input.candidateServiceIds !== undefined) {
     next = { ...next, candidateServiceIds: cleanIds(input.candidateServiceIds) };
   }
-  if (input.consent) next = { ...next, consent: input.consent };
+  if (input.serviceChanged) {
+    next = { ...next, pendingClarification: null };
+  }
+
+  if (input.pendingClarification === null) {
+    next = { ...next, pendingClarification: null };
+  } else if (input.pendingClarification) {
+    const clarification = input.pendingClarification;
+
+    const allowedKinds = new Set<PendingClarification["kind"]>([
+      "service",
+      "hair_length",
+      "bleaching",
+      "budget",
+      "date",
+      "time",
+      "staff",
+      "recommendation",
+    ]);
+
+    if (
+      typeof clarification.id === "string" &&
+      clarification.id.trim().length > 0 &&
+      clarification.id.length <= 200 &&
+      allowedKinds.has(clarification.kind) &&
+      Array.isArray(clarification.options)
+    ) {
+      const options = [...new Set(
+        clarification.options
+          .filter(value =>
+            typeof value === "string" &&
+            value.trim().length > 0 &&
+            value.length <= 200
+          )
+          .map(value => value.trim())
+      )].slice(0, 40);
+
+      next = {
+        ...next,
+        pendingClarification: {
+          id: clarification.id.trim(),
+          kind: clarification.kind,
+          options,
+        },
+      };
+    }
+  }
+
+  for (const preference of input.clearPreferences ?? []) {
+    next = clearConversationPreference(next, preference);
+  }
+
+  if (input.consent && !input.clearPreferences?.length) {
+    next = { ...next, consent: input.consent };
+  }
   return next;
 }
 

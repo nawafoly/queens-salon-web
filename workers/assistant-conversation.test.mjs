@@ -1094,3 +1094,212 @@ test("service refinement preserves relevant attributes and preferences", async (
   assert.equal(memory.attributes.bleaching.value, "without");
   assert.equal(memory.budget.value, 30000);
 });
+
+test("memory preserves explicit language against inferred language", async () => {
+  const { createAssistantConversationMemory, applyConversationTurn } =
+    await import("../src/helpers/assistantConversationContext.ts");
+
+  let memory = createAssistantConversationMemory();
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: { language: "ar" },
+  });
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    inferred: { language: "en" },
+  });
+
+  assert.equal(memory.language.value, "ar");
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: { language: "en" },
+  });
+
+  assert.equal(memory.language.value, "en");
+  assert.equal(memory.language.status, "corrected");
+});
+
+test("memory validates and deduplicates recommendation preferences", async () => {
+  const { createAssistantConversationMemory, applyConversationTurn } =
+    await import("../src/helpers/assistantConversationContext.ts");
+
+  let memory = createAssistantConversationMemory();
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: {
+      recommendationPreferences: [
+        "lower_price",
+        "lower_price",
+        "highest_rating",
+        "invalid",
+      ],
+    },
+  });
+
+  assert.deepEqual(memory.recommendationPreferences.value, [
+    "lower_price",
+    "highest_rating",
+  ]);
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    inferred: {
+      recommendationPreferences: ["sooner_availability"],
+    },
+  });
+
+  assert.deepEqual(memory.recommendationPreferences.value, [
+    "lower_price",
+    "highest_rating",
+  ]);
+});
+
+test("clearing budget preserves other preferences and blocks inference", async () => {
+  const { createAssistantConversationMemory, applyConversationTurn } =
+    await import("../src/helpers/assistantConversationContext.ts");
+
+  let memory = createAssistantConversationMemory();
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: {
+      budgetHalalas: 30000,
+      language: "ar",
+      date: { exact: "2099-06-15", range: null },
+    },
+  });
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    clearPreferences: ["budget"],
+  });
+
+  assert.equal(memory.budget.value, null);
+  assert.equal(memory.budget.status, "cleared");
+  assert.equal(memory.language.value, "ar");
+  assert.equal(memory.date.value.exact, "2099-06-15");
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    inferred: { budgetHalalas: 50000 },
+  });
+
+  assert.equal(memory.budget.value, null);
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: { budgetHalalas: 40000 },
+  });
+
+  assert.equal(memory.budget.value, 40000);
+});
+
+test("clearing a service removes dependent preferences", async () => {
+  const { createAssistantConversationMemory, applyConversationTurn } =
+    await import("../src/helpers/assistantConversationContext.ts");
+
+  let memory = createAssistantConversationMemory();
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: {
+      requestedService: { serviceId: "color", label: "Hair color" },
+      hairLength: "long",
+      bleaching: "with",
+      budgetHalalas: 30000,
+      staff: { staffId: "staff-a", name: "Staff A" },
+    },
+    candidateServiceIds: ["color-long"],
+    pendingClarification: {
+      id: "hair-1",
+      kind: "hair_length",
+      options: ["short", "long"],
+    },
+  });
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    clearPreferences: ["requestedService"],
+  });
+
+  assert.equal(memory.requestedService.value, null);
+  assert.equal(memory.attributes.hairLength.value, null);
+  assert.equal(memory.attributes.bleaching.value, null);
+  assert.equal(memory.staff.value, null);
+  assert.equal(memory.pendingClarification, null);
+  assert.equal(memory.consent, null);
+  assert.deepEqual(memory.candidateServiceIds, []);
+  assert.equal(memory.budget.value, 30000);
+});
+
+test("pending clarification survives informational turns until resolved", async () => {
+  const { createAssistantConversationMemory, applyConversationTurn } =
+    await import("../src/helpers/assistantConversationContext.ts");
+
+  let memory = createAssistantConversationMemory();
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    pendingClarification: {
+      id: "hair-1",
+      kind: "hair_length",
+      options: ["short", "long", "long", ""],
+    },
+  });
+
+  assert.deepEqual(memory.pendingClarification.options, ["short", "long"]);
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    topic: "pricing",
+  });
+
+  assert.equal(memory.pendingClarification.id, "hair-1");
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: { hairLength: "long" },
+    pendingClarification: null,
+  });
+
+  assert.equal(memory.pendingClarification, null);
+  assert.equal(memory.attributes.hairLength.value, "long");
+});
+
+test("service transition and reset remove obsolete clarification", async () => {
+  const { createAssistantConversationMemory, applyConversationTurn } =
+    await import("../src/helpers/assistantConversationContext.ts");
+
+  let memory = createAssistantConversationMemory();
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: {
+      language: "ar",
+      recommendationPreferences: ["lower_price"],
+    },
+    pendingClarification: {
+      id: "hair-1",
+      kind: "hair_length",
+      options: ["short", "long"],
+    },
+  });
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    serviceChanged: true,
+  });
+
+  assert.equal(memory.pendingClarification, null);
+  assert.equal(memory.language.value, "ar");
+
+  memory = createAssistantConversationMemory();
+
+  assert.equal(memory.language.value, null);
+  assert.equal(memory.recommendationPreferences.value, null);
+  assert.equal(memory.pendingClarification, null);
+});
