@@ -7,9 +7,13 @@ import {
   requestedDurationMinutes, bareDurationCandidate, resolveAssistantServices,
 } from "./assistantLanguage";
 import {
-  assistantDateLabel, normalizeArabic, parseAssistantDate, readAssistantBooking, type AssistantBooking,
+  assistantDateLabel, normalizeArabic, parseAssistantDate, readAssistantBooking, readDateReply, type AssistantBooking,
 } from "./bookingAssistant";
-import { addDaysISO, todayISO } from "./bookingDateUtils";
+import {
+  findNextOpenings, matchingChoices, remainingSearchDays, type AlternativeSearch, type SearchPreferences,
+} from "./assistantAlternatives";
+import { todayISO } from "./bookingDateUtils";
+import { catalogQuestion, narrowCatalog } from "./assistantCatalogQuestions";
 import { formatTime12 } from "./timeDisplay";
 import { normalizeTimeToHHMM } from "./timeContract";
 import type { AssistantChoice, AssistantService } from "../services/bookingAssistant";
@@ -29,10 +33,20 @@ export type AssistantAction =
   | { type: "day"; label: string; date: string }
   | { type: "staff"; label: string; id: string }
   | { type: "booking"; label: string; time: string }
+  | { type: "alternative"; label: string; date: string; staffId: string; time: string }
   | { type: "more"; label: string; offset: number }
   | { type: "changeDate" | "changeStaff"; label: string };
 
-type Reply = { reviewReady?: boolean; text: string; actions: AssistantAction[]; offset?: number; pendingClock?: ClockRequest };
+type Reply = {
+  text: string;
+  actions: AssistantAction[];
+  reviewReady?: boolean;
+  offset?: number;
+  pendingClock?: ClockRequest;
+  search?: AlternativeSearch;
+  explanation?: string;
+  variants?: string[];
+};
 type Message = { text: string; sender: "user" | "bot" };
 type Turn = { context: AssistantContext; reply: Reply; booking?: AssistantBooking };
 type Snapshot = {
@@ -130,16 +144,70 @@ function unknownService(context: AssistantContext): Turn {
   return { context, reply: { text: "ما لقيت خدمة مطابقة. اكتبي اسم الخدمة أو اختاري من القائمة.", actions: quickActions } };
 }
 
+function noOpening(
+  context: AssistantContext, service: AssistantService,
+  reason?: "unassigned" | "closed" | "paused", preferences: SearchPreferences = {},
+): Turn {
+  context = updateAssistantContext(context, { type: "clearStaff" });
+  if (reason === "unassigned" || reason === "paused") {
+    const explanation = reason === "unassigned"
+      ? "ما فيه مختصة مرتبطة بالخدمة ومتاحة للحجز الإلكتروني حاليًا."
+      : "الحجز الإلكتروني متوقف مؤقتًا.";
+    return { context, reply: {
+      explanation, text: explanation + " تقدرين تتواصلين مع الصالون أو تختارين خدمة ثانية.",
+      actions: [send("طرق التواصل"), send("تغيير الخدمة")],
+    } };
+  }
+  const date = context.date!;
+  const explanation = reason === "closed" ? "الحجز مقفل لهذا اليوم حسب جدول الصالون."
+    : "ما ظهر وقت متاح يناسب طلبك ومدة الخدمة (" + service.durationMin + " دقيقة).";
+  return { context, reply: {
+    text: service.name + " · " + assistantDateLabel(date) + "\n" + explanation +
+      "\nتبغين أشوف لك أقرب موعد في يوم ثاني؟",
+    explanation, search: { after: date, preferences, explanation, remaining: remainingSearchDays },
+    actions: [send("شوفي أقرب موعد"), changeDate],
+  } };
+}
+
+async function suggestNextDay(
+  api: Sources, context: AssistantContext, service: AssistantService, search: AlternativeSearch,
+  active: () => boolean,
+): Promise<Turn | undefined> {
+  const result = await findNextOpenings(api.loadAssistantDay, service, search, active);
+  if (!result) return;
+  if (result.reason) return noOpening(context, service, result.reason);
+  if (result.slots) {
+    const actions = result.slots.map(({ staffId, staffName, date, time }): AssistantAction => ({
+      type: "alternative", staffId, date, time, label: formatTime12(time) + " مع " + staffName,
+    }));
+    return { context, reply: {
+      text: "لقيت لك " + service.name + " يوم " + assistantDateLabel(result.date) +
+        "، " + actions.map(a => a.label).join(" أو ") + ". وش يناسبك؟",
+      actions: [...actions, changeDate],
+    } };
+  }
+  const explanation = "ما لقيت موعد يناسب طلبك من " + assistantDateLabel(result.start) +
+    " إلى " + assistantDateLabel(result.date) + ".";
+  return { context, reply: {
+    explanation, text: explanation + (result.remaining ? " أكمّل البحث في الأيام اللي بعدها؟" : ""),
+    search: result.remaining ? { ...search, after: result.date, remaining: result.remaining, explanation } : undefined,
+    actions: result.remaining ? [send("كملي البحث"), changeDate] : [changeDate],
+  } };
+}
+
 async function dayPrompt(
   api: Sources, context: AssistantContext, service: AssistantService,
   selection?: { id: string } | { name: string; explicit: boolean },
   requireStaffChoice = false,
+  preferences: SearchPreferences = {},
 ): Promise<Turn> {
   const date = context.date;
   if (!date || date < todayISO()) {
     return { context: updateAssistantContext(context, { type: "clearDate" }), reply: datePrompt(service) };
   }
-  const { choices, incomplete } = await api.loadAssistantDay(service, date);
+  const day = await api.loadAssistantDay(service, date);
+  const { incomplete } = day;
+  const choices = matchingChoices(day.choices, preferences);
   const label = assistantDateLabel(date);
   const retry: AssistantAction = { type: "day", date, label: "إعادة التحقق" };
   const matches = selection
@@ -153,19 +221,8 @@ async function dayPrompt(
   }
   if (selection && "name" in selection && !selection.explicit && !matches.length) return unknownService(context);
   if (!choices.length) {
-    return {
-      context: updateAssistantContext(context, { type: "clearStaff" }),
-      reply: {
-        text: "ما لقينا موعد يناسب مدة " + service.name + " يوم " + label + ". اختاري تاريخ ثاني نتحقق منه.",
-        actions: [
-          ...[1, 2, 3].map((days): AssistantAction => {
-            const next = addDaysISO(date, days);
-            return { type: "day", date: next, label: assistantDateLabel(next) };
-          }),
-          changeDate,
-        ],
-      },
-    };
+    if (selection && "name" in selection && selection.explicit) preferences = { ...preferences, staffName: selection.name };
+    return noOpening(context, service, day.reason, preferences);
   }
 
   const soleChoice = !requireStaffChoice && !incomplete && choices.length === 1 && (!context.staffId || current);
@@ -230,6 +287,12 @@ async function selectTime(api: Sources, context: AssistantContext, time: string,
 
 async function applyClock(api: Sources, result: Turn, clock?: ClockRequest): Promise<Turn> {
   if (!clock || !result.context.date) return result;
+  if (result.reply.search && "time" in clock) {
+    const search = result.reply.search;
+    return { ...result, reply: { ...result.reply, search: {
+      ...search, preferences: { ...search.preferences, time: clock.time },
+    } } };
+  }
   if (!result.context.staffId) {
     if (!result.reply.actions.some(a => a.type === "staff")) return result;
     return { ...result, reply: { ...result.reply, pendingClock: clock } };
@@ -524,11 +587,127 @@ async function answer(api: Sources, action: AssistantAction, previous: Snapshot)
   return applyClock(api, result, requestedClock ?? menu?.clock ?? pending);
 }
 
+const acceptSearch = /^(?:ايه|ايوا|ايوه|نعم|تمام|اكيد|من الافضل|كملي|كملي البحث|yes|yes please|oui)(?: (?:ايه|ايوا|ايوه|من الافضل|كملي|لو سمحتي))*$/;
+const requestSearch = /^(?:(?:طيب|ايه|ايوا|ايوه|نعم) )?(?:(?:شوفي|شوف|ابحثي|دوري|ابي|ابغي)(?: لي)? )?(?:اقرب موعد(?: متاح)?|يوم (?:ثاني|مناسب|متاح)(?: او متاح)?|موعد (?:ثاني|مناسب|متاح)|(?:ايش|وش) (?:اللي )?متاح|next available(?: appointment)?)$/;
+
+// The meaning of "yes" depends on the last question issued by the application.
+// Short replies must not inherit dates, staff or consent from generated text.
+async function followUp(
+  api: Sources, action: AssistantAction, previous: Snapshot, active: () => boolean,
+): Promise<Turn | undefined> {
+  const { context, reply } = previous;
+  if (action.type === "alternative") {
+    if (!context.serviceId || action.date < todayISO()) return unavailableService(context);
+    const dated = updateAssistantContext(context, { type: "date", date: action.date });
+    const selected = updateAssistantContext(dated, { type: "staff", staffId: action.staffId });
+    const turn = await selectTime(api, selected, action.time, false);
+    if (hasAssistantBookingSelection(turn.context)) {
+      turn.reply.reviewReady = true;
+      turn.reply.text += "\nتبغين ننتقل لصفحة مراجعة الحجز؟";
+    }
+    return turn;
+  }
+  if (action.type !== "send") return;
+  const query = normalizedText(action.value).replace(/[.]+$/, "").trim();
+  const menu = catalogQuestion(query);
+  if (menu) {
+    const catalog = await api.loadAssistantCatalog();
+    const filtered = typeof menu === "object" ? catalog.filter(s =>
+      [s.sectionTitle, s.category, s.name].some(v => assistantSearchTokens(v).includes(menu.area))
+    ) : catalog;
+    const items = filtered.length ? filtered : catalog;
+    const display = catalogMenu(items, { pricing: false });
+    if (items.length) {
+      const labels = display.actions.map(a => a.label);
+      display.text = (menu === "generic" ? "أكيد، أي قسم يهمك؟" : "هذي الأقسام المتوفرة حاليًا") +
+        "\n" + labels.join("، ") + (menu === "generic" ? "" : "\nوش تحبين تستكشفين؟");
+    }
+    return { context: createAssistantContext(), reply: display };
+  }
+  if (reply.explanation && /^(?:طيب )?(?:ليش|ليه|وش السبب)(?: ما ?فيه?)?$/.test(query)) {
+    return { context, reply: { ...reply, text: reply.explanation +
+      (reply.search ? " تبغين أشوف لك أقرب موعد في يوم ثاني؟" : "") } };
+  }
+  const search = reply.search;
+  const suggestions = reply.actions.filter(a => a.type === "alternative");
+  if (suggestions.length) {
+    const index = /^(?:الخيار )?الاول[يى]?$/.test(query) ? 0 : /^(?:الخيار )?الثانيه?$/.test(query) ? 1 : -1;
+    const time = typedTime(query);
+    const matches = time ? suggestions.filter(a => a.time === time) : [];
+    const chosen = suggestions[index] ?? (matches.length === 1 ? matches[0] : undefined);
+    if (chosen) return followUp(api, chosen, previous, active);
+    if (requestSearch.test(query) || acceptSearch.test(query) || matches.length > 1) {
+      return { context, reply: { ...reply, text: "أي موعد من هذي الخيارات يناسبك؟" } };
+    }
+  }
+  if (search && context.serviceId && (acceptSearch.test(query) || requestSearch.test(query))) {
+    const selected = (await api.loadAssistantCatalog()).find(s => s.id === context.serviceId);
+    if (!selected) return unavailableService(context);
+    return suggestNextDay(api, context, selected, search, active);
+  }
+  if (search && /^(?:لا|لا شكرا|خلاص شكرا|مو الحين|no|non)$/.test(query)) {
+    return { context: updateAssistantContext(context, { type: "clearDate" }),
+      reply: { text: "تمام، إذا حبيتي نختار يوم ثاني اكتبيه لي.", actions: dateActions } };
+  }
+  if (context.serviceId) {
+    const serviceId = context.serviceId;
+    const afternoon = / العصر$/.test(query);
+    const dateReply = readDateReply(query.replace(/ العصر$/, ""), context.date);
+    if (dateReply) {
+      const cleared = updateAssistantContext(context, { type: "clearDate" });
+      if (dateReply.options) {
+        const actions = dateReply.options.map((date): AssistantAction => ({ type: "day", date, label: assistantDateLabel(date) }));
+        return { context: cleared, reply: { text: "تقصدين " + actions.map(a => a.label).join(" أو ") + "؟", actions } };
+      }
+      const requestedDate = dateReply.date;
+      if (typeof requestedDate !== "string" || !requestedDate) {
+        const question = dateReply.question;
+        if (typeof question !== "string") return;
+        return { context: cleared, reply: { text: question, actions: dateActions } };
+      }
+      const selected = (await api.loadAssistantCatalog()).find(s => s.id === serviceId);
+      if (!selected) return unavailableService(context);
+      const dated = updateAssistantContext(cleared, { type: "date", date: requestedDate });
+      return dayPrompt(api, dated, selected, undefined, false, afternoon ? { afternoon } : search?.preferences);
+    }
+  }
+  if (reply.variants || /(?:صبغ|تلوين|شعر|قصير|متوسط|طويل)/.test(query)) {
+    if (isAssistantPriceQuestion(query) || isAssistantDurationQuestion(query) || parseAssistantDate(query) ||
+        /\d|عروض|عرض|خصم|الساعه/.test(query)) return;
+    const catalog = await api.loadAssistantCatalog();
+    const narrowed = narrowCatalog(query, catalog, reply.variants);
+    if (narrowed && "options" in narrowed) {
+      return { context: createAssistantContext(), reply: {
+        text: narrowed.text + " " + narrowed.options.join("، "),
+        variants: narrowed.serviceIds, actions: narrowed.options.map(label => send(label)),
+      } };
+    }
+    if (narrowed && "choices" in narrowed && narrowed.choices !== undefined) {
+      return { context: createAssistantContext(), reply: serviceMenu(narrowed.choices, { pricing: false }) };
+    }
+    if (narrowed && "selected" in narrowed) {
+      const row = catalog.find(s => s.id === narrowed.selected);
+      if (!row) return unavailableService(context);
+      return { context: updateAssistantContext(createAssistantContext(), { type: "service", serviceId: row.id }),
+        reply: datePrompt(row) };
+    }
+    if (reply.variants) {
+      const direct = resolveAssistantServices(query, catalog);
+      if (direct.kind === "exact" && reply.variants.includes(direct.matches[0].id)) {
+        const service = direct.matches[0];
+        return { context: updateAssistantContext(createAssistantContext(), { type: "service", serviceId: service.id }),
+          reply: datePrompt(service) };
+      }
+    }
+  }
+}
+
 async function handleAIBooking(
   api: Sources,
   previous: Snapshot,
   result: unknown,
   catalog: AssistantService[],
+  message: string,
 ): Promise<Turn | undefined> {
   if (!result || typeof result !== "object") return;
 
@@ -597,8 +776,9 @@ async function handleAIBooking(
     };
   }
 
-  if (ai.date) {
-    const date = parseAssistantDate(normalizeArabic(ai.date));
+  const writtenDate = parseAssistantDate(message);
+  if (ai.date || writtenDate) {
+    const date = writtenDate ?? parseAssistantDate(ai.date ?? "");
 
     if (!date || date < todayISO()) {
       return {
@@ -645,19 +825,18 @@ async function handleAIBooking(
     };
   }
 
-  if (!availability.choices.length) {
-    return {
-      context: updateAssistantContext(context, {
-        type: "clearStaff",
-      }),
-      reply: {
-        text: "ما فيه موعد متاح للخدمة بهذا التاريخ. يناسبك يوم ثاني؟",
-        actions: [],
-      },
-    };
+  const requested = normalizeArabic(message);
+  const preferences: SearchPreferences = {};
+  if (ai.staff && requested.includes(normalizeArabic(ai.staff))) preferences.staffName = normalizeArabic(ai.staff);
+  if (ai.time && /\d/.test(normalizeArabic(ai.time)) && requested.includes(normalizeArabic(ai.time))) {
+    const time = typedTime(ai.time);
+    if (time) preferences.time = time;
   }
+  if (!preferences.time && /(?:^|\s)العصر(?:\s|$)/.test(requested)) preferences.afternoon = true;
+  if (!availability.choices.length) return noOpening(context, service, availability.reason, preferences);
 
-  let choices = availability.choices;
+  let choices = matchingChoices(availability.choices, { afternoon: preferences.afternoon });
+  if (!choices.length) return noOpening(context, service, undefined, preferences);
 
   if (ai.staff) {
     choices = choices.filter(s =>
@@ -665,19 +844,11 @@ async function handleAIBooking(
     );
 
     if (!choices.length) {
-      return {
-        context: updateAssistantContext(context, {
-          type: "clearStaff",
-        }),
-        reply: {
-          text: "المختصة المطلوبة غير متاحة بهذا التاريخ. تبغين مختصة ثانية؟",
-          actions: [],
-        },
-      };
+      return noOpening(context, service, undefined, preferences);
     }
   }
 
-  if (ai.time) {
+  if (ai.time && !(preferences.afternoon && !/\d/.test(normalizeArabic(ai.time)))) {
     const raw = normalizeArabic(ai.time).trim();
     const time = /^(?:0?[1-9]|1[0-2])(?::[0-5]\d)?$/.test(raw) ? undefined : typedTime(raw);
 
@@ -694,15 +865,7 @@ async function handleAIBooking(
     const available = choices.filter(s => s.times.includes(time));
 
     if (!available.length) {
-      return {
-        context: updateAssistantContext(context, {
-          type: "clearTime",
-        }),
-        reply: {
-          text: "الوقت المطلوب غير متاح. تبغين أشوف لك الأوقات الثانية؟",
-          actions: [],
-        },
-      };
+      return noOpening(context, service, undefined, preferences);
     }
 
     if (available.length === 1) {
@@ -831,8 +994,9 @@ export function createAssistantConversation(api: Sources, interpret?: AIInterpre
     let retry: Snapshot["retry"];
     let next: Turn;
     try {
-      let resolved: Turn | undefined;
-      if (interpret && typeof input === "string" && action.type === "send" && action.value.length <= 500) {
+      let resolved = await followUp(api, action, { ...previous, reply: source }, () => state === pending);
+      if (state !== pending) return null;
+      if (!resolved && interpret && typeof input === "string" && action.type === "send" && action.value.length <= 500) {
         const history = previous.messages.slice(-8).map(m => ({ role: m.sender === "user" ? "user" as const : "assistant" as const, text: m.text.slice(0, 500) }));
         const catalog = await api.loadAssistantCatalog();
         let result: unknown;
@@ -842,7 +1006,7 @@ export function createAssistantConversation(api: Sources, interpret?: AIInterpre
         const intents = ai?.intents;
         if (ai && Array.isArray(intents) && intents.length) {
           const ids = ai.serviceIds ?? [];
-          const matches = catalog.filter(s => ids.includes(s.id));
+          const matches = Array.isArray(ids) ? catalog.filter(s => ids.includes(s.id)) : [];
           const validIds = Array.isArray(ids) && ids.every(id => matches.some(s => s.id === id));
           const review = previous.reply.actions.find(a => a.type === "booking");
           const explicitYes = /^(?:ايه|ايوه|نعم|تمام|موافقه|كملي|ايه كملي|نعم كملي|yes|yes please|oui|oui merci)$/i.test(normalizedText(action.value));
@@ -859,10 +1023,10 @@ export function createAssistantConversation(api: Sources, interpret?: AIInterpre
             }
             if (intents.includes("offers")) parts.push(offerPrompt(await api.loadAssistantOffers(service),service));
             if (intents.includes("contact")) parts.push(await contactPrompt(api));
-            if (intents.includes("booking")) resolved = await handleAIBooking(api,previous,ai,catalog);
+            if (intents.includes("booking")) resolved = await handleAIBooking(api,previous,ai,catalog,action.value);
             if (parts.length) {
               const tail = resolved?.reply;
-              resolved = {context:resolved?.context ?? previous.context,reply:{text:[...parts.map(p=>p.text),...(tail?[tail.text]:[])].join("\n\n"),actions:[...parts.flatMap(p=>p.actions),...(tail?.actions ?? [])],reviewReady:tail?.reviewReady}};
+              resolved = {context:resolved?.context ?? previous.context,reply:{...tail,text:[...parts.map(p=>p.text),...(tail?[tail.text]:[])].join("\n\n"),actions:[...parts.flatMap(p=>p.actions),...(tail?.actions ?? [])],reviewReady:tail?.reviewReady}};
             }
           }
           if (!resolved) resolved = {context:previous.reply.reviewReady ? updateAssistantContext(previous.context,{type:"clearTime"}) : previous.context,reply:{text:typeof ai.reply === "string" && ai.reply.trim() && ai.reply.length <= 600 && intents.every(i=>["greeting","other","unclear"].includes(i)) ? ai.reply.trim() : "ممكن توضحين لي طلبك أكثر؟",actions:[]}};
@@ -874,6 +1038,7 @@ export function createAssistantConversation(api: Sources, interpret?: AIInterpre
         const fallback = interpret && typeof input === "string" ? {...previous,context:previous.reply.reviewReady ? updateAssistantContext(previous.context,{type:"clearTime"}) : previous.context,reply:{...source,reviewReady:false,actions:source.actions.filter(a=>a.type!=="booking")}} : {...previous,reply:source};
         next = await answer(api,action,fallback);
       }
+      if (state !== pending) return null;
       if (next.booking) beforeHandoff = previous;
 
     } catch {
@@ -888,7 +1053,7 @@ export function createAssistantConversation(api: Sources, interpret?: AIInterpre
       };
     }
     if (state !== pending) return null;
-    if (!next.booking) beforeHandoff = undefined;
+    if (state === pending && !next.booking) beforeHandoff = undefined;
     publish({
       context: next.context, reply: next.reply, pending: false, retry,
       messages: [...pending.messages, { sender: "bot", text: next.reply.text }],

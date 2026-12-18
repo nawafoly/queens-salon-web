@@ -86,22 +86,26 @@ function closuresForDay(closures: Closure[] = []) {
 }
 
 export type AssistantChoice = { staffId: string; staffName: string; times: string[] };
-export type AssistantDay = { choices: AssistantChoice[]; incomplete: boolean };
+type UnavailableReason = "closed" | "unassigned" | "paused";
+export type AssistantDay = { choices: AssistantChoice[]; incomplete: boolean; reason?: UnavailableReason };
 
 async function resolveAssistantDay(service: AssistantService, date: string) {
   if (date < todayISO()) return { rows: [], incomplete: false };
   const settings = await CoreSettingsService.get<AppSettings>("app");
   const booking = settings?.value?.booking;
   if (!booking) throw new Error("booking_settings_unavailable");
-  if (booking.maintenanceMode || booking.holidays?.some((item) => item.date === date) ||
-      !publicBookingDay(booking, date).enabled) return { rows: [], incomplete: false };
+  if (booking.maintenanceMode) return { rows: [], incomplete: false, reason: "paused" as const };
+  if (booking.holidays?.some((item) => item.date === date) ||
+      !publicBookingDay(booking, date).enabled) return { rows: [], incomplete: false, reason: "closed" as const };
 
   const { slotStepMin, bufferMin } = publicBookingTiming(booking);
   const closures = closuresForDay(booking.closures);
   let incomplete = false;
+  let noAssignments = false;
   const staffRows = await listCoreBookableStaffForDate({
     serviceId: service.id, date, slotStepMin, bufferMin,
     requireShowOnBooking: true, forceFresh: true,
+    onAssignmentCount: count => { noAssignments = count === 0; },
     onAvailabilityError: () => { incomplete = true; },
   });
 
@@ -126,13 +130,14 @@ async function resolveAssistantDay(service: AssistantService, date: string) {
     });
     return times.length ? [{ staff, times }] : [];
   });
-  return { rows, incomplete };
+  return { rows, incomplete, reason: noAssignments ? "unassigned" as const : undefined };
 }
 
 export async function loadAssistantDay(service: AssistantService, date: string): Promise<AssistantDay> {
-  const { rows, incomplete } = await resolveAssistantDay(service, date);
+  const { rows, incomplete, reason } = await resolveAssistantDay(service, date);
   return {
     incomplete,
+    ...(reason && { reason }),
     choices: rows.map(({ staff, times }) => ({ staffId: staff.id, staffName: staff.name, times })),
   };
 }

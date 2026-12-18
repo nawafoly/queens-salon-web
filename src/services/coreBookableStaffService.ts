@@ -17,6 +17,8 @@ export type CoreBookableStaffQuery = {
   forceFresh?: boolean;
   // A caller can distinguish incomplete results from a fully booked day.
   onAvailabilityError?: () => void;
+  // Distinguish no public service assignment from no openings on a given day.
+  onAssignmentCount?: (count: number) => void;
 };
 
 function staffIdOf(staff: StaffPublicWithId): string {
@@ -113,6 +115,7 @@ export async function listCoreBookableStaffForDate(
   const staffRows = await listCoreAssignedStaffForService(serviceId, {
     requireShowOnBooking: query.requireShowOnBooking,
   });
+  query.onAssignmentCount?.(staffRows.length);
 
   const resolved = await Promise.all(
     staffRows.map(async (staff) => {

@@ -31,21 +31,24 @@ const weekdays = ["الاحد", "الاثنين", "الثلاثاء", "الار�
 const englishDays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
 export function parseAssistantDate(value: string, today = todayISO()): string | null {
-  const text = normalizeArabic(value).replace(/[؟?،,.!]/g, " ").trim();
+  const text = normalizeArabic(value).replace(/[؟?،,.!]/g, " ").trim()
+    .replace(/(?:^|\s)(?:يوم\s+)?(\d{1,2})\s+(?:من\s+)?شهر\s+(\d{1,2})(?=\s|$)/, " $1/$2");
   const token = text.split(/\s+/).find((word) => /^\d+[/-]\d/.test(word));
   if (token) {
     const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(token);
     const dm = /^(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?$/.exec(token);
     if (!iso && !dm) return null;
     const year = iso?.[1] || dm?.[3];
-    const month = String(iso?.[2] || dm?.[2]).padStart(2, "0");
-    const day = String(iso?.[3] || dm?.[1]).padStart(2, "0");
+    // Only reverse the order when the second field cannot be a month.
+    const reversed = dm && Number(dm[2]) > 12 && Number(dm[1]) <= 12;
+    const month = String(iso?.[2] || (reversed ? dm?.[1] : dm?.[2])).padStart(2, "0");
+    const day = String(iso?.[3] || (reversed ? dm?.[2] : dm?.[1])).padStart(2, "0");
     let date = [year ?? today.slice(0, 4), month, day].join("-");
     if (!year && date < today) date = [Number(today.slice(0, 4)) + 1, month, day].join("-");
     return isCalendarDate(date) && date >= today ? date : null;
   }
-  if (/(^|\s)(بعد\s*بكره|بعد غد[ا]?|day after tomorrow)(\s|$)/.test(text)) return addDaysISO(today, 2);
-  if (/(^|\s)(بكره|غدا|tomorrow)(\s|$)/.test(text)) return addDaysISO(today, 1);
+  if (/(^|\s)(بعد\s*بكر[اه]|بعد غدا?|day after tomorrow)(\s|$)/.test(text)) return addDaysISO(today, 2);
+  if (/(^|\s)(بكر[اه]|غدا?|tomorrow)(\s|$)/.test(text)) return addDaysISO(today, 1);
   if (/(^|\s)(اليوم|today|now)(\s|$)/.test(text)) return today;
   const words = text.split(/\s+/);
   const weekday = weekdays.findIndex((name, i) =>
@@ -54,6 +57,33 @@ export function parseAssistantDate(value: string, today = todayISO()): string | 
   if (weekday < 0) return null;
   const diff = (weekday - new Date(today + "T12:00:00Z").getUTCDay() + 7) % 7;
   return addDaysISO(today, !diff && /الجاي|القادم|next/.test(text) ? 7 : diff);
+}
+
+// Resolve a short reply to a date question, never a number inside a service,
+// price, duration, clock time, or a request to change something else.
+export function readDateReply(value: string, knownDate: string | null, today = todayISO()) {
+  const text = normalizeArabic(value).replace(/[؟?،,.!]/g, " ").trim()
+    .replace(/^(?:(?:ممكن|اللي هو|طيب|ابي|خليه|خليها|تاريخ|بتاريخ|يوم)\s+)+/, "");
+  const day = /^(\d{1,2})$/.exec(text);
+  if (day) {
+    if (!knownDate) return { question: "يوم " + day[1] + " من أي شهر؟" };
+    const date = knownDate.slice(0, 8) + day[1].padStart(2, "0");
+    return isCalendarDate(date) && date >= today
+      ? { date } : { question: "أي شهر تقصدين ليوم " + day[1] + "؟" };
+  }
+  const numeric = /^(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?$/.exec(text);
+  if (numeric && Number(numeric[1]) !== Number(numeric[2]) &&
+      [numeric[1], numeric[2]].every(n => Number(n) >= 1 && Number(n) <= 12)) {
+    const date = parseAssistantDate(text, today);
+    const reversed = parseAssistantDate([numeric[2], numeric[1], numeric[3]].filter(Boolean).join("/"), today);
+    if (date && reversed && knownDate !== date && knownDate !== reversed) {
+      return { options: [date, reversed] };
+    }
+    if (knownDate === reversed && reversed) return { date: reversed };
+  }
+  if (!/^(?:\d+[/-][\d/-]+|\d{1,2}\s+(?:من\s+)?شهر\s+\d{1,2}|(?:بعد\s*)?(?:بكر[اه]|غدا?)|اليوم|today|tomorrow|day after tomorrow)$/.test(text)) return;
+  const date = parseAssistantDate(text, today);
+  return date ? { date } : { question: "اكتبي تاريخ ميلادي صحيح من اليوم وطالع، مثل ٢٥/١٢." };
 }
 
 export function assistantDateLabel(date: string) {

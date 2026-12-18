@@ -226,3 +226,30 @@ test("the first start after an off-grid break follows Core slot alignment and fi
   assert.deepEqual(choices[0].times, ["14:15", "14:30"]);
   assert.equal(await verifyAssistantBooking({ ...suggestion, time: "14:06" }), null);
 });
+
+test("relative and numeric date spellings follow the Riyadh calendar", () => {
+  for (const [now, next] of [
+    ["2026-12-17T16:00:00Z", "2026-12-18"],
+    ["2026-12-17T21:01:00Z", "2026-12-19"],
+    ["2026-12-31T20:59:00Z", "2027-01-01"],
+  ]) {
+    const {dateISO} = getSalonDateTimeParts(new Date(now));
+    for (const q of ["ممكن بكرا", "اللي هو بكرا", "بكرة", "بكره", "غدًا", "غدا"]) {
+      assert.equal(parseAssistantDate(q, dateISO), next, q);
+    }
+  }
+  for (const q of ["تاريخ 12/18", "18/12", "١٢/١٨", "١٨/١٢", "يوم 18 من شهر 12"]) {
+    assert.equal(parseAssistantDate(q, "2026-12-17"), "2026-12-18", q);
+  }
+  assert.equal(parseAssistantDate("بعد بكرا", "2026-12-30"), "2027-01-01");
+});
+
+test("no public assignment and a closed day are not a failed or fully booked schedule", async () => {
+  const { staff, calls, settings } = fixture();
+  staff.length = 0;
+  assert.equal((await loadAssistantDay(service, date)).reason, "unassigned");
+  assert.equal(calls.some(([p]) => p.endsWith("/availability")), false);
+  CoreSettingsService.invalidate("app");
+  settings.holidays = [{ date }];
+  assert.equal((await loadAssistantDay(service, date)).reason, "closed");
+});
