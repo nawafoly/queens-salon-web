@@ -7,6 +7,12 @@ import {
   requestedDurationMinutes, bareDurationCandidate, resolveAssistantServices,
 } from "./assistantLanguage";
 import {
+  alternativeSearchConsent, alternativeSearchMatches, applyConversationTurn,
+  bookingReviewConsent, bookingReviewMatches, classifyConversationUtterance,
+  createAssistantConversationMemory, type AssistantConversationMemory, type ConversationFacts,
+  readBleachPreference, readBudgetHalalas, readHairLength, readTimePeriod,
+} from "./assistantConversationContext";
+import {
   assistantDateLabel, normalizeArabic, parseAssistantDate, readAssistantBooking, readDateReply, type AssistantBooking,
 } from "./bookingAssistant";
 import {
@@ -51,6 +57,7 @@ type Message = { text: string; sender: "user" | "bot" };
 type Turn = { context: AssistantContext; reply: Reply; booking?: AssistantBooking };
 type Snapshot = {
   context: AssistantContext;
+  memory: AssistantConversationMemory;
   reply: Reply;
   messages: Message[];
   pending: boolean;
@@ -401,6 +408,11 @@ function typedTime(query: string) {
   return normalizeTimeToHHMM(value);
 }
 
+function explicitClock(text: string) {
+  const marker = /(?:^|\s)(?:الساعه|ساعه)\s+(\d{1,2}(?::[0-5]\d)?(?:\s+و?(?:نص|نصف|ربع))?\s*(?:صباحا?|مساء?|العصر|المغرب|الليل|الظهر|ظهرا|الفجر|الصبح|ص|م|am|pm)?)(?=\s|$)/.exec(normalizedText(text));
+  return marker ? typedTime(marker[1]) : typedTime(text);
+}
+
 async function answer(api: Sources, action: AssistantAction, previous: Snapshot): Promise<Turn> {
   let { context } = previous;
   const rawQuery = action.type === "send" ? normalizedText(action.value) : "";
@@ -641,6 +653,15 @@ async function followUp(
     }
   }
   if (search && context.serviceId && (acceptSearch.test(query) || requestSearch.test(query))) {
+    if (!alternativeSearchMatches(previous.memory, {
+      serviceId: context.serviceId,
+      date: context.date,
+      searchAfter: search.after,
+      staffId: search.preferences.staffId ?? null,
+      staffName: search.preferences.staffName ?? null,
+      time: search.preferences.time ?? null,
+      afternoon: Boolean(search.preferences.afternoon),
+    })) return;
     const selected = (await api.loadAssistantCatalog()).find(s => s.id === context.serviceId);
     if (!selected) return unavailableService(context);
     return suggestNextDay(api, context, selected, search, active);
@@ -942,7 +963,8 @@ async function handleAIBooking(
 
 function initialSnapshot(): Snapshot {
   return {
-    context: createAssistantContext(), reply: welcome, pending: false,
+    context: createAssistantContext(), memory: createAssistantConversationMemory(),
+    reply: welcome, pending: false,
     messages: [{ sender: "bot", text: welcome.text }],
   };
 }
@@ -993,27 +1015,68 @@ export function createAssistantConversation(api: Sources, interpret?: AIInterpre
     const source = previous.retry?.button === action ? previous.retry.source : previous.reply;
     let retry: Snapshot["retry"];
     let next: Turn;
+    let inferredFacts: ConversationFacts = {};
+    let explicitFacts: ConversationFacts = {};
+    let inferredCandidateServiceIds: string[] | undefined;
     try {
       let resolved = await followUp(api, action, { ...previous, reply: source }, () => state === pending);
       if (state !== pending) return null;
       if (!resolved && interpret && typeof input === "string" && action.type === "send" && action.value.length <= 500) {
         const history = previous.messages.slice(-8).map(m => ({ role: m.sender === "user" ? "user" as const : "assistant" as const, text: m.text.slice(0, 500) }));
         const catalog = await api.loadAssistantCatalog();
+        if (state !== pending) return null;
         let result: unknown;
         try { result = await interpret(action.value, history, catalog.map(s => ({id:s.id,name:s.name,category:s.category,section:s.sectionTitle}))); } catch { result = null; }
         if (state !== pending) return null;
-        const ai = result as {intents?: string[]; serviceIds?: string[]; service?: string; date?: string; time?: string; staff?: string; budget?: string; reviewConsent?: boolean; cancelSelection?: boolean; reply?: string} | null;
+        const ai = result as {intents?: string[]; serviceIds?: string[]; service?: string; date?: string; time?: string; staff?: string; budget?: string | number; hairLength?: string; bleaching?: string; reviewConsent?: boolean; cancelSelection?: boolean; reply?: string} | null;
         const intents = ai?.intents;
         if (ai && Array.isArray(intents) && intents.length) {
           const ids = ai.serviceIds ?? [];
           const matches = Array.isArray(ids) ? catalog.filter(s => ids.includes(s.id)) : [];
           const validIds = Array.isArray(ids) && ids.every(id => matches.some(s => s.id === id));
+          if (validIds) {
+            if (ids.length > 1) inferredCandidateServiceIds = ids;
+            if (matches.length === 1) {
+              inferredFacts.requestedService = { serviceId: matches[0].id, label: matches[0].name };
+              if (normalizedText(action.value).includes(normalizeArabic(matches[0].name))) {
+                explicitFacts.requestedService = { serviceId: matches[0].id, label: matches[0].name };
+              }
+            } else if (typeof ai.service === "string" && ai.service.trim()) {
+              inferredFacts.requestedService = { serviceId: null, label: ai.service.trim() };
+            }
+          }
+          const inferredBudget = typeof ai.budget === "number" && Number.isSafeInteger(ai.budget)
+            ? ai.budget * 100
+            : typeof ai.budget === "string" ? readBudgetHalalas(ai.budget) : null;
+          if (inferredBudget) inferredFacts.budgetHalalas = inferredBudget;
+          const inferredDate = typeof ai.date === "string" ? parseAssistantDate(ai.date) : null;
+          if (inferredDate) inferredFacts.date = { exact: inferredDate, range: null };
+          if (typeof ai.time === "string") {
+            const exact = typedTime(ai.time);
+            const period = exact ? null : readTimePeriod(ai.time);
+            if (exact || period) inferredFacts.time = { exact: exact ?? null, period };
+          }
+          if (typeof ai.staff === "string" && ai.staff.trim()) {
+            inferredFacts.staff = { staffId: null, name: ai.staff.trim() };
+            if (normalizedText(action.value).includes(normalizeArabic(ai.staff))) {
+              explicitFacts.staff = { staffId: null, name: ai.staff.trim() };
+            }
+          }
+          if (typeof ai.hairLength === "string") {
+            const hairLength = readHairLength(ai.hairLength);
+            if (hairLength) inferredFacts.hairLength = hairLength;
+          }
+          if (typeof ai.bleaching === "string") {
+            const bleaching = readBleachPreference(ai.bleaching);
+            if (bleaching) inferredFacts.bleaching = bleaching;
+          }
           const review = previous.reply.actions.find(a => a.type === "booking");
           const explicitYes = /^(?:ايه|ايوه|نعم|تمام|موافقه|كملي|ايه كملي|نعم كملي|yes|yes please|oui|oui merci)$/i.test(normalizedText(action.value));
           if (ai.cancelSelection === true) {
             resolved = {context:updateAssistantContext(previous.context,{type:"clearDate"}),reply:{text:"تمام، ألغيت اختيار الموعد. أي يوم يناسبك؟",actions:[]}};
-          } else if (ai.reviewConsent === true && explicitYes && previous.reply.reviewReady && review?.type === "booking" && hasAssistantBookingSelection(previous.context) && previous.context.time === review.time && intents.length === 1 && intents[0] === "booking" && !ai.budget && validIds && matches.every(s => s.id === previous.context.serviceId)) {
+          } else if (ai.reviewConsent === true && explicitYes && previous.reply.reviewReady && review?.type === "booking" && hasAssistantBookingSelection(previous.context) && previous.context.time === review.time && bookingReviewMatches(previous.memory, previous.context) && intents.length === 1 && intents[0] === "booking" && !ai.budget && validIds && matches.every(s => s.id === previous.context.serviceId)) {
             resolved = await selectTime(api,previous.context,review.time,true);
+            if (state !== pending) return null;
           } else if (validIds && !intents.includes("unclear") && !intents.includes("other")) {
             const parts: Reply[] = [];
             const service = matches.length === 1 ? matches[0] : !ai.service ? catalog.find(s => s.id === previous.context.serviceId) : undefined;
@@ -1021,9 +1084,20 @@ export function createAssistantConversation(api: Sources, interpret?: AIInterpre
               const rows = matches.length ? matches : service ? [service] : [];
               parts.push({text:rows.length ? rows.slice(0,6).map(s => s.name + ": " + [intents.includes("price") ? s.basePrice + " ريال" : "",intents.includes("duration") ? s.durationMin + " دقيقة" : ""].filter(Boolean).join("، ")).join("\n") : "أي خدمة تبغين تعرفين تفاصيلها؟",actions:[]});
             }
-            if (intents.includes("offers")) parts.push(offerPrompt(await api.loadAssistantOffers(service),service));
-            if (intents.includes("contact")) parts.push(await contactPrompt(api));
-            if (intents.includes("booking")) resolved = await handleAIBooking(api,previous,ai,catalog,action.value);
+            if (intents.includes("offers")) {
+              const offers = await api.loadAssistantOffers(service);
+              if (state !== pending) return null;
+              parts.push(offerPrompt(offers,service));
+            }
+            if (intents.includes("contact")) {
+              const contact = await contactPrompt(api);
+              if (state !== pending) return null;
+              parts.push(contact);
+            }
+            if (intents.includes("booking")) {
+              resolved = await handleAIBooking(api,previous,ai,catalog,action.value);
+              if (state !== pending) return null;
+            }
             if (parts.length) {
               const tail = resolved?.reply;
               resolved = {context:resolved?.context ?? previous.context,reply:{...tail,text:[...parts.map(p=>p.text),...(tail?[tail.text]:[])].join("\n\n"),actions:[...parts.flatMap(p=>p.actions),...(tail?.actions ?? [])],reviewReady:tail?.reviewReady}};
@@ -1054,8 +1128,88 @@ export function createAssistantConversation(api: Sources, interpret?: AIInterpre
     }
     if (state !== pending) return null;
     if (state === pending && !next.booking) beforeHandoff = undefined;
+    const text = typeof input === "string" ? input.trim() : action.label;
+    const explicit: ConversationFacts = { ...explicitFacts };
+    const dateOptions = next.reply.actions.some(option => option.type === "day");
+    const explicitDate = action.type === "day" ? action.date : dateOptions ? null : parseAssistantDate(text);
+    if (explicitDate) explicit.date = { exact: explicitDate, range: null };
+    const explicitTime = action.type === "booking" || action.type === "alternative"
+      ? action.time : explicitClock(text);
+    if (explicitTime) explicit.time = { exact: explicitTime, period: null };
+    if (action.type === "service") {
+      explicit.requestedService = { serviceId: action.id, label: action.label };
+    } else if (next.context.serviceId && next.context.serviceId !== previous.context.serviceId &&
+        !inferredFacts.requestedService) {
+      explicit.requestedService = { serviceId: next.context.serviceId, label: null };
+    }
+    if (action.type === "staff") {
+      explicit.staff = { staffId: action.id, name: action.label };
+    } else if (next.context.staffId && next.context.staffId !== previous.context.staffId &&
+        (!inferredFacts.staff || explicit.staff)) {
+      explicit.staff = { staffId: next.context.staffId, name: explicit.staff?.name ?? null };
+    }
+    if (action.type === "alternative") {
+      explicit.date = { exact: action.date, range: null };
+      explicit.staff = { staffId: action.staffId, name: null };
+    }
+    if (next.context.date && next.context.date !== previous.context.date && !inferredFacts.date) {
+      explicit.date = { exact: next.context.date, range: null };
+    }
+    if (next.context.time && next.context.time !== previous.context.time && !inferredFacts.time) {
+      explicit.time = { exact: next.context.time, period: null };
+    }
+    const candidateServiceIds = next.reply.variants ?? inferredCandidateServiceIds;
+    const reviewContext = next.context;
+    const consent = next.reply.search && next.context.serviceId &&
+      /تبغين أشوف لك أقرب موعد/.test(next.reply.text)
+      ? alternativeSearchConsent({
+        serviceId: next.context.serviceId,
+        date: next.context.date,
+        searchAfter: next.reply.search.after,
+        staffId: next.reply.search.preferences.staffId ?? null,
+        staffName: next.reply.search.preferences.staffName ?? null,
+        time: next.reply.search.preferences.time ?? null,
+        afternoon: Boolean(next.reply.search.preferences.afternoon),
+      })
+      : next.reply.reviewReady &&
+        reviewContext.serviceId && reviewContext.date &&
+        reviewContext.staffId && reviewContext.time
+        ? bookingReviewConsent({
+          serviceId: reviewContext.serviceId,
+          date: reviewContext.date,
+          staffId: reviewContext.staffId,
+          time: reviewContext.time,
+        })
+        : null;
+    const previousServiceId =
+      previous.context.serviceId ??
+      previous.memory.requestedService.value?.serviceId;
+
+    const nextServiceId = next.context.serviceId;
+
+    const isServiceRefinement = Boolean(
+      nextServiceId &&
+      previous.memory.candidateServiceIds.includes(nextServiceId)
+    );
+
+    const serviceChanged = Boolean(
+      previousServiceId &&
+      nextServiceId &&
+      previousServiceId !== nextServiceId &&
+      !isServiceRefinement
+    );
+
+    const memory = applyConversationTurn(previous.memory, {
+      serviceChanged,
+      text,
+      topic: classifyConversationUtterance(text),
+      explicit,
+      inferred: inferredFacts,
+      candidateServiceIds,
+      consent,
+    });
     publish({
-      context: next.context, reply: next.reply, pending: false, retry,
+      context: next.context, memory, reply: next.reply, pending: false, retry,
       messages: [...pending.messages, { sender: "bot", text: next.reply.text }],
     });
     return next.booking ?? null;

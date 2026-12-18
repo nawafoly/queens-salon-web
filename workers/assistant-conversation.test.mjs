@@ -27,6 +27,7 @@ const { CoreSettingsService } = await import("../src/services/CoreSettingsServic
 const api = await import("../src/services/bookingAssistant.ts");
 const { createAssistantConversation, footerQuickActions, visibleActions } = await import("../src/helpers/assistantConversation.ts");
 const { createAssistantContext } = await import("../src/helpers/assistantContext.ts");
+const { bookingReviewMatches } = await import("../src/helpers/assistantConversationContext.ts");
 const { addDaysISO, todayISO } = await import("../src/helpers/bookingDateUtils.ts");
 hooks.deregister();
 
@@ -91,6 +92,138 @@ function fixture() {
   };
   return { submit, getSnapshot, reset, reply, context, action, chooseTime, calls, controls, catalog, staff, day, offers, settings };
 }
+
+test("conversation memory persists preferences across informational turns and records corrections", async () => {
+  const { submit, getSnapshot } = fixture();
+  await submit("ميزانيتي 500 ريال شعري طويل مع سحب لون بكرة الساعة 3 العصر");
+  let memory = getSnapshot().memory;
+  assert.equal(memory.budget.value, 50000);
+  assert.equal(memory.attributes.hairLength.value, "long");
+  assert.equal(memory.attributes.bleaching.value, "with");
+  assert.equal(memory.date.value.exact, tomorrow);
+  assert.equal(memory.time.value.period, "afternoon");
+
+  await submit("كم سعر صبغة الشعر عندكم؟");
+  memory = getSnapshot().memory;
+  assert.equal(memory.topic, "pricing");
+  assert.equal(memory.budget.value, 50000);
+  assert.equal(memory.attributes.hairLength.value, "long");
+  assert.equal(memory.attributes.bleaching.value, "with");
+  assert.equal(memory.date.value.exact, tomorrow);
+
+  await submit("ميزانيتي 300 ريال شعري قصير بدون سحب اللون");
+  memory = getSnapshot().memory;
+  assert.equal(memory.budget.value, 30000);
+  assert.equal(memory.budget.status, "corrected");
+  assert.equal(memory.attributes.hairLength.value, "short");
+  assert.equal(memory.attributes.hairLength.status, "corrected");
+  assert.equal(memory.attributes.bleaching.value, "without");
+  assert.equal(memory.attributes.bleaching.status, "corrected");
+});
+
+test("inferred preferences and candidate services cannot override explicit preferences", async () => {
+  fixture();
+  const conversation = createAssistantConversation(api, async () => ({
+    intents: ["other"],
+    serviceIds: ["blowdry", "nails"],
+    service: "استشوار",
+    budget: "ميزانيتي 100 ريال",
+    date: "2099-06-15",
+    time: "4:00 مساء",
+    staff: "سارة",
+    hairLength: "قصير",
+    bleaching: "بدون سحب اللون",
+    reply: "حاضر",
+  }));
+  await conversation.submit("ميزانيتي 500 ريال شعري طويل مع سحب لون بكرة الساعة 3 العصر");
+  const memory = conversation.getSnapshot().memory;
+  assert.equal(memory.budget.value, 50000);
+  assert.equal(memory.budget.source, "explicit");
+  assert.equal(memory.attributes.hairLength.value, "long");
+  assert.equal(memory.attributes.hairLength.source, "explicit");
+  assert.equal(memory.attributes.bleaching.value, "with");
+  assert.equal(memory.date.value.exact, tomorrow);
+  assert.equal(memory.time.value.period, "afternoon");
+  assert.deepEqual(memory.candidateServiceIds, ["blowdry", "nails"]);
+  assert.equal(memory.requestedService.value.label, "استشوار");
+  assert.equal(memory.requestedService.source, "inferred");
+  assert.equal(memory.staff.source, "inferred");
+});
+
+test("scoped search consent is cleared by an informational topic change", async () => {
+  const { submit, getSnapshot, day, calls } = fixture();
+  day.scheduleWindows = [{ startTime: "12:00", endTime: "13:00" }];
+  await submit("أبي أحجز صبغة شعر " + date);
+  assert.equal(getSnapshot().reply.search.after, date);
+  assert.equal(getSnapshot().memory.consent.action, "alternative_search");
+  const futureSearches = () => calls.filter(([path, query]) =>
+    path.endsWith("/availability") && query.date > date
+  ).length;
+  const before = futureSearches();
+
+  await submit("كم سعر صبغة الشعر؟");
+  assert.equal(getSnapshot().memory.consent, null);
+  await submit("نعم");
+  assert.equal(futureSearches(), before);
+});
+
+test("reset clears conversational memory and stale interpretation cannot restore it", async () => {
+  fixture();
+  const savedMemory = createAssistantConversation(api);
+  await savedMemory.submit("ميزانيتي 500 ريال");
+  assert.equal(savedMemory.getSnapshot().memory.budget.value, 50000);
+  savedMemory.reset();
+  assert.equal(savedMemory.getSnapshot().memory.budget.status, "unknown");
+
+  const started = Promise.withResolvers();
+  const result = Promise.withResolvers();
+  const conversation = createAssistantConversation(api, async () => {
+    started.resolve();
+    return result.promise;
+  });
+  const stale = conversation.submit("هلا");
+  await started.promise;
+  conversation.reset();
+  const reset = conversation.getSnapshot();
+  result.resolve({
+    intents: ["other"], serviceIds: ["blowdry"], budget: "ميزانيتي 100 ريال",
+    date: "2099-06-15", staff: "سارة", reply: "رد متأخر",
+  });
+  assert.equal(await stale, null);
+  assert.equal(conversation.getSnapshot(), reset);
+  assert.equal(reset.memory.budget.status, "unknown");
+  assert.deepEqual(reset.memory.candidateServiceIds, []);
+});
+
+test("booking review consent is scoped to the currently verified selection", async () => {
+  fixture();
+  const conversation = createAssistantConversation(api, async () => ({
+    intents: ["booking"],
+    serviceIds: ["color"],
+    date,
+    time: "3:00 pm",
+    staff: "أمل",
+  }));
+  await conversation.submit("أبي أحجز صبغة شعر " + date + " الساعة 3 مساء مع أمل");
+  const { getSnapshot } = conversation;
+  const context = getSnapshot().context;
+  const memory = getSnapshot().memory;
+  assert.equal(memory.consent.action, "booking_review");
+  assert.equal(memory.requestedService.value.serviceId, "color");
+  assert.equal(memory.requestedService.source, "explicit");
+  assert.equal(memory.staff.value.staffId, "a");
+  assert.equal(memory.staff.source, "explicit");
+  assert.equal(memory.time.value.exact, "15:00");
+  assert.equal(memory.time.source, "explicit");
+  assert.equal(memory.date.value.exact, date);
+  assert.equal(memory.date.source, "explicit");
+  assert.equal(bookingReviewMatches(memory, context), true);
+  assert.equal(bookingReviewMatches(memory, { ...context, time: "16:00" }), false);
+
+  conversation.reset();
+  assert.equal(getSnapshot().memory.consent, null);
+  assert.equal(getSnapshot().context.date, null);
+});
 
 test("natural Arabic price, contextual price and duration, booking, then Saudi availability follow-up", async () => {
   const { submit, reply, context, calls } = fixture();
@@ -843,13 +976,121 @@ test("narrow current catalog by hair length and then bleach without guessing a s
 });
 
 test("ambiguous dates offer both readings and bare numbers need a known month", async () => {
-  const { submit, reply, context } = fixture();
+  const { submit, reply, context, getSnapshot } = fixture();
   await submit("صبغة شعر");
   await submit("١٨");
   assert.match(reply().text, /شهر/);
   await submit("١٢/٠٥/٢٠٩٩");
   assert.deepEqual(reply().actions.map(a => a.date), ["2099-05-12", "2099-12-05"]);
   assert.equal(context().date, null);
+  assert.equal(getSnapshot().memory.date.status, "unknown");
   await submit(reply().actions[1]);
   assert.equal(context().date, "2099-12-05");
+  assert.equal(getSnapshot().memory.date.value.exact, "2099-12-05");
+});
+
+test("memory clears an incompatible exact time when period changes", async () => {
+  const { createAssistantConversationMemory, applyConversationTurn } =
+    await import("../src/helpers/assistantConversationContext.ts");
+
+  let memory = createAssistantConversationMemory();
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: { time: { exact: "15:00", period: "afternoon" } },
+  });
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: { time: { exact: null, period: "morning" } },
+  });
+
+  assert.equal(memory.time.value.exact, null);
+  assert.equal(memory.time.value.period, "morning");
+});
+
+test("memory does not retain the previous staff ID after a name correction", async () => {
+  const { createAssistantConversationMemory, applyConversationTurn } =
+    await import("../src/helpers/assistantConversationContext.ts");
+
+  let memory = createAssistantConversationMemory();
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: { staff: { staffId: "staff-a", name: "Staff A" } },
+  });
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: { staff: { staffId: null, name: "Staff B" } },
+  });
+
+  assert.equal(memory.staff.value.staffId, null);
+  assert.equal(memory.staff.value.name, "Staff B");
+});
+
+test("service changes clear incompatible attributes but preserve budget and date", async () => {
+  const { createAssistantConversationMemory, applyConversationTurn } =
+    await import("../src/helpers/assistantConversationContext.ts");
+
+  let memory = createAssistantConversationMemory();
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: {
+      requestedService: { serviceId: "color", label: "Hair color" },
+      hairLength: "long",
+      bleaching: "with",
+      budgetHalalas: 30000,
+      date: { exact: "2099-06-15", range: null },
+      staff: { staffId: "staff-a", name: "Staff A" },
+    },
+    candidateServiceIds: ["color-long", "color-bleach"],
+  });
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    serviceChanged: true,
+    explicit: {
+      requestedService: { serviceId: "nails", label: "Manicure" },
+    },
+  });
+
+  assert.equal(memory.requestedService.value.serviceId, "nails");
+  assert.equal(memory.attributes.hairLength.value, null);
+  assert.equal(memory.attributes.bleaching.value, null);
+  assert.equal(memory.staff.value, null);
+  assert.deepEqual(memory.candidateServiceIds, []);
+  assert.equal(memory.budget.value, 30000);
+  assert.equal(memory.date.value.exact, "2099-06-15");
+});
+
+test("service refinement preserves relevant attributes and preferences", async () => {
+  const { createAssistantConversationMemory, applyConversationTurn } =
+    await import("../src/helpers/assistantConversationContext.ts");
+
+  let memory = createAssistantConversationMemory();
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    explicit: {
+      requestedService: { serviceId: "color", label: "Hair color" },
+      hairLength: "long",
+      bleaching: "without",
+      budgetHalalas: 30000,
+    },
+    candidateServiceIds: ["color-long"],
+  });
+
+  memory = applyConversationTurn(memory, {
+    text: "",
+    serviceChanged: false,
+    explicit: {
+      requestedService: { serviceId: "color-long", label: "Long hair color" },
+    },
+  });
+
+  assert.equal(memory.attributes.hairLength.value, "long");
+  assert.equal(memory.attributes.bleaching.value, "without");
+  assert.equal(memory.budget.value, 30000);
 });
