@@ -42,6 +42,23 @@ test('OpenAI Responses adapter sends function results without persisting convers
  });
  assert.deepEqual(result.serviceIds,['long']);
 });
+test('agent distinguishes the offered date from the original request',async()=>{
+ const memory={date:{value:{exact:'2026-12-20',range:null}},lastOfferedDate:'2026-12-21'};
+ const plan={action:'check_availability',dateReference:'last_offer',time:'17:00',reply:'Checking'};
+ let envelope;
+ const result=await runAssistantAgent(env,'at five on that day?',[],catalog,memory,{
+   fetcher:async(_url,opts)=>{
+     envelope=JSON.parse(JSON.parse(opts.body).contents[0].parts[0].text);
+     return response('finish_turn',plan);
+   }
+ });
+ assert.deepEqual(envelope.memory,memory);
+ assert.equal(result.dateReference,'last_offer');
+ assert.equal(validateAgentTurn({...plan,dateReference:'previous_request'},catalog).dateReference,'previous_request');
+ assert.equal(validateAgentTurn({...plan,dateReference:'invented'},catalog),null);
+ assert.equal(validateAgentTurn({...plan,action:'reply'},catalog),null);
+});
+
 test('no invented IDs, fake tools, or unchecked service cards',async()=>{
  assert.equal(validateAgentTurn({action:'show_services',reply:'x',serviceIds:['long']},catalog,undefined),null);
  assert.equal(validateAgentTurn({action:'show_services',reply:'x',serviceIds:['long']},catalog,new Set(['cut'])),null);
@@ -78,4 +95,12 @@ test('catalog tool filters actual budget, length and bleaching together',async()
   }
  });
  assert.deepEqual(result.serviceIds,['fit']);
+});
+
+test('availability has a separate verified read-only target',()=>{
+ const base={action:'check_availability',reply:'بشيك على المواعيد',availabilityServiceId:'long'};
+ assert.equal(validateAgentTurn(base,catalog).availabilityServiceId,'long');
+ assert.equal(validateAgentTurn({...base,availabilityServiceId:'invented'},catalog),null);
+ assert.equal(validateAgentTurn({...base,serviceId:'cut'},catalog),null);
+ assert.equal(validateAgentTurn({...base,action:'reply'},catalog),null);
 });

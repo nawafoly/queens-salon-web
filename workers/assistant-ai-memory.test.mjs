@@ -37,6 +37,15 @@ test('accepts valid structured memory',()=>{
   assert.equal(validAssistantMemory(memory()),true);
 });
 
+test('offered date is optional, calendar-validated and grants no consent',()=>{
+  const valid={...memory(),lastOfferedDate:'2027-01-11'};
+  assert.equal(validAssistantMemory(valid),true);
+  assert.equal(validAssistantMemory({...valid,consent:true}),false);
+  for(const lastOfferedDate of [null,{},'2027-02-30','tomorrow']) {
+    assert.equal(validAssistantMemory({...valid,lastOfferedDate}),false);
+  }
+});
+
 test('preserves backward compatibility without memory',()=>{
   assert.equal(validAssistantMemory(undefined),true);
 });

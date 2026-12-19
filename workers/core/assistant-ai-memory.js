@@ -103,6 +103,10 @@ export function validAssistantMemory(memory) {
     'recommendationPreferences','pendingClarification'
   ];
 
+  if (object(memory) && Object.hasOwn(memory,'lastOfferedDate')) {
+    if (!calendarDate(memory.lastOfferedDate)) return false;
+    keys.push('lastOfferedDate');
+  }
   if (!exactKeys(memory,keys)) return false;
 
   return (

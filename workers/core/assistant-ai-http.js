@@ -35,21 +35,38 @@ export async function handleAssistantAI(request, env, interpret = interpretAssis
   if(!validAssistantHistory(history)) return json(400,{ok:false});
   const memory=body.memory;
   if(!validAssistantMemory(memory)) return json(400,{ok:false});
+  const failure = agentMode ? {ok:false} : {ok:false,fallback:'v2'};
   try {
     const quota=env.ASSISTANT_AI_QUOTA.get(env.ASSISTANT_AI_QUOTA.idFromName('gemini-3.1-flash-lite'));
     const reservation=await quota.fetch('https://quota.internal/reserve',{method:'POST'});
-    if(reservation.status===429) return json(429,{ok:false,fallback:'v2'});
-    if(!reservation.ok) return json(503,{ok:false,fallback:'v2'});
+    if(reservation.status===429) return json(429,failure);
+    if(!reservation.ok) return json(503,failure);
     if(agentMode) {
-      const result=await agent(env,body.text,history,catalog,memory,{
+      // Only pass the selected provider and the staging service data binding.
+      // Keep the QA token, R2 bucket and unrelated Worker bindings out of the agent.
+      const provider = env.ASSISTANT_AI_PROVIDER || 'gemini';
+      const agentEnv = {
+        SALON_ID: env.SALON_ID,
+        CORE_DB: env.CORE_DB,
+        ASSISTANT_AI_PROVIDER: provider,
+        ...(provider === 'openai'
+          ? {OPENAI_API_KEY:env.OPENAI_API_KEY, OPENAI_ASSISTANT_MODEL:env.OPENAI_ASSISTANT_MODEL}
+          : {GEMINI_API_KEY:env.GEMINI_API_KEY, GEMINI_MODEL:env.GEMINI_MODEL}),
+      };
+      const result=await agent(agentEnv,body.text,history,catalog,memory,{
         reserve:async()=> (await quota.fetch('https://quota.internal/reserve',{method:'POST'})).ok,
         diagnostic:d=>console.warn('ASSISTANT_AGENT_DIAGNOSTIC',JSON.stringify(d)),
       });
       return result ? json(200,{ok:true,data:result}) : json(503,{ok:false});
     }
-    const result=await interpret({...env,GEMINI_MODEL:'gemini-3.1-flash-lite'},body.text,fetch,(diagnostic)=>console.warn("ASSISTANT_AI_DIAGNOSTIC",JSON.stringify(diagnostic)),history,catalog.map(({id,name,category,section})=>({id,name,category,section})),memory);
-    return result ? json(200,{ok:true,data:result}) : json(503,{ok:false,fallback:'v2'});
-  } catch { return json(503,{ok:false,fallback:'v2'}); }
+    const legacyEnv = {
+      SALON_ID: env.SALON_ID,
+      GEMINI_API_KEY: env.GEMINI_API_KEY,
+      GEMINI_MODEL: 'gemini-3.1-flash-lite',
+    };
+    const result=await interpret(legacyEnv,body.text,fetch,(diagnostic)=>console.warn("ASSISTANT_AI_DIAGNOSTIC",JSON.stringify(diagnostic)),history,catalog.map(({id,name,category,section})=>({id,name,category,section})),memory);
+    return result ? json(200,{ok:true,data:result}) : json(503,failure);
+  } catch { return json(503,failure); }
 }
 
 // Shared, persistent quota across Worker isolates. Rolling minute and Pacific calendar day.

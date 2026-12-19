@@ -59,13 +59,23 @@ export default async function handler(req: Request, res: Response) {
     return finish(401, { ok: false });
   }
 
+  let parsed: unknown;
   try {
-    const body = typeof req.body === "string"
-      ? JSON.parse(req.body)
-      : req.body as Record<string, unknown> | undefined;
+    parsed = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+  } catch {
+    return finish(400, { ok: false });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return finish(400, { ok: false });
+  }
+  const body = parsed as Record<string, unknown>;
+  const agentMode = body.protocol === "agent-v1";
+  if (body.protocol !== undefined && !agentMode) {
+    return finish(400, { ok: false });
+  }
 
+  try {
     if (
-      !body ||
       body.synthetic !== true ||
       typeof body.text !== "string" ||
       !body.text.trim() ||
@@ -78,7 +88,10 @@ export default async function handler(req: Request, res: Response) {
       synthetic: true,
       text: body.text,
       history: body.history ?? [],
-      catalog: body.catalog ?? []
+      catalog: body.catalog ?? [],
+      // Core validates the memory schema and catalog before reserving quota.
+      memory: body.memory,
+      protocol: agentMode ? "agent-v1" : undefined
     });
 
     if (Buffer.byteLength(payload) > 262144) {
@@ -100,18 +113,21 @@ export default async function handler(req: Request, res: Response) {
     );
 
     if (!upstream.ok) {
-      return finish(upstream.status, {
-        ok: false,
-        fallback: "v2"
-      });
+      // A Core token problem must not clear a valid preview access code.
+      const status = upstream.status === 401 ? 502 : upstream.status;
+      return finish(status, agentMode ? { ok: false } : { ok: false, fallback: "v2" });
     }
 
-    return finish(200, await upstream.json());
-
+    const result = await upstream.json() as { ok?: boolean; data?: { protocol?: string } } | null;
+    if (agentMode) {
+      // A stale Worker may return a successful legacy interpretation.
+      if (result?.ok !== true || result.data?.protocol !== "agent-v1") {
+        return finish(502, { ok: false });
+      }
+      return finish(200, { ok: true, data: result.data });
+    }
+    return finish(200, result);
   } catch {
-    return finish(503, {
-      ok: false,
-      fallback: "v2"
-    });
+    return finish(503, agentMode ? { ok: false } : { ok: false, fallback: "v2" });
   }
 }

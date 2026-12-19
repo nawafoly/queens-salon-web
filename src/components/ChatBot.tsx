@@ -9,16 +9,74 @@ import {
 import {
   createAssistantConversation, footerQuickActions, isResetAction, visibleActions, type AssistantAction,
 } from "../helpers/assistantConversation";
+import "../styles/ChatBotControls.css";
+
+const labels = {
+  ar: {
+    title: "صالون ملكات", subtitle: "مساعد الحجز", close: "إغلاق", clear: "مسح",
+    clearChat: "مسح المحادثة", waiting: "لحظة، أتحقق لك…", send: "إرسال",
+    show: "إظهار الاختصارات", hide: "إخفاء الاختصارات", message: "رسالتك",
+    placeholder: "اكتبي سؤالك هنا…", shortcuts: [],
+  },
+  en: {
+    title: "Malikat Salon", subtitle: "Booking assistant", close: "Close", clear: "Clear",
+    clearChat: "Clear conversation", waiting: "One moment, checking…", send: "Send",
+    show: "Show shortcuts", hide: "Hide shortcuts", message: "Your message",
+    placeholder: "Ask a question…",
+    shortcuts: ["Book an appointment", "Prices", "Offers", "Contact us", "Available times", "Start over"],
+  },
+  fr: {
+    title: "Salon Malikat", subtitle: "Aide à la réservation", close: "Fermer", clear: "Effacer",
+    clearChat: "Effacer la conversation", waiting: "Un instant, je vérifie…", send: "Envoyer",
+    show: "Afficher les raccourcis", hide: "Masquer les raccourcis", message: "Votre message",
+    placeholder: "Votre question…",
+    shortcuts: ["Prendre rendez-vous", "Tarifs", "Offres", "Contact", "Disponibilités", "Recommencer"],
+  },
+};
+
+// Only hide an exact list of catalog rows already visible as buttons.
+// Keep the original messages intact for history and subsequent requests.
+function displayText(text: string, actions: AssistantAction[]) {
+  const rows = actions.filter(a => a.type === "service").map(a => a.label);
+  if (!rows.length) return text;
+  const suffix = "\n" + rows.join("\n");
+  return text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
+}
+
+function ActionLabel({ action }: { action: AssistantAction }) {
+  if (action.type === "service") {
+    const parts = action.label.split(" · ");
+    if (parts.length >= 3) {
+      return <>
+        <strong dir="auto">{parts.slice(0, -2).join(" · ")}</strong>
+        <span className="chatbot-service-details">{parts.slice(-2).join(" · ")}</span>
+      </>;
+    }
+  }
+  return <bdi>{action.label}</bdi>;
+}
 
 const ChatBot: React.FC = () => {
   const [floatingOpen, setOpen] = useState(false);
   const [input, setInput] = useState("");
   const [hintsOpen, setHintsOpen] = useState(false);
-  const [conversation] = useState(() => createAssistantConversation({
-    loadAssistantCatalog, loadAssistantContact, loadAssistantDay, loadAssistantOffers, verifyAssistantBooking,
-  }, localAssistantInterpreter()));
-  const { messages, pending, reply } = useSyncExternalStore(conversation.subscribe, conversation.getSnapshot);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [{ conversation, agentEnabled }] = useState(() => {
+    const interpreter = localAssistantInterpreter();
+    const conversation = createAssistantConversation({
+      loadAssistantCatalog, loadAssistantContact, loadAssistantDay, loadAssistantOffers, verifyAssistantBooking,
+    }, interpreter);
+    return { conversation, agentEnabled: Boolean(interpreter?.agent) };
+  });
+  const { messages, pending, reply, memory } = useSyncExternalStore(conversation.subscribe, conversation.getSnapshot);
+  const language = reply.language ?? memory.language.value ?? "ar";
+  const copy = labels[language];
+  const direction = language === "ar" ? "rtl" : "ltr";
+  const actions = pending ? [] : visibleActions(reply);
+  // The agent appends the first page of service labels to the history once.
+  const firstPage = reply.offset ? visibleActions({ ...reply, offset: 0 }) : actions;
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const hintsRef = useRef<HTMLDivElement>(null);
+  const shortcutsRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const floatingScrollRestoreRef = useRef<number | null>(null);
 
@@ -51,9 +109,21 @@ const ChatBot: React.FC = () => {
   const [chatViewportHeight, setChatViewportHeight] = useState("100dvh");
   const [chatKeyboardInset, setChatKeyboardInset] = useState("0px");
 
-  useEffect(() => {
-    if (open) messagesEndRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    const latest = body?.lastElementChild;
+    if (!open || !body || !latest) return;
+    // Let the container clamp short replies to the bottom. Start tall menus
+    // at the question, so the first options stay in view.
+    const start = latest.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    body.scrollTop += start - 10;
   }, [messages, open, pending, reply]);
+
+  useLayoutEffect(() => {
+    if (hintsOpen && open) {
+      hintsRef.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
+    }
+  }, [hintsOpen, open]);
 
   useEffect(() => {
     // The conversation lives only in memory. Retire any old persisted history.
@@ -98,10 +168,12 @@ const ChatBot: React.FC = () => {
     const text = input.trim();
     if (!text || conversation.getSnapshot().pending) return;
     setInput("");
+    setHintsOpen(false);
     void handleAction({ type: "send", value: text, label: text }, true);
   };
 
   const handleCloseChat = () => {
+    setHintsOpen(false);
     conversation.cancelHandoff();
     if (isChatPage) {
       navigate("/");
@@ -151,20 +223,27 @@ const ChatBot: React.FC = () => {
 
   const toggleFloatingChat = () => {
     if (isChatPage) return;
-    if (floatingOpen) conversation.cancelHandoff();
+    if (floatingOpen) {
+      setHintsOpen(false);
+      conversation.cancelHandoff();
+    }
     setOpen((s) => !s);
   };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isChatPage) {
+      if (e.key !== "Escape" || !open || e.isComposing) return;
+      if (hintsOpen) {
+        setHintsOpen(false);
+        shortcutsRef.current?.focus({ preventScroll: true });
+      } else if (!isChatPage) {
         conversation.cancelHandoff();
         setOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [conversation, isChatPage]);
+  }, [conversation, hintsOpen, isChatPage, open]);
 
   useEffect(() => {
     const mobileQuery = window.matchMedia("(max-width: 768px)");
@@ -305,75 +384,92 @@ const ChatBot: React.FC = () => {
   return (
     <div className={`chatbot ${open ? "open" : ""} ${isChatPage ? "chatbot-page" : ""}`} style={chatRootStyle}>
       {!isChatPage && !shouldHideFloatingChat && (
-        <button className="chatbot-toggle" type="button" onClick={toggleFloatingChat} aria-label="مساعد ملكات">
+        <button className="chatbot-toggle" type="button" onClick={toggleFloatingChat} aria-label={copy.subtitle} aria-expanded={open}>
           <FontAwesomeIcon icon={faCommentDots} />
         </button>
       )}
 
       {open && (
-        <div className={`chatbot-panel ${isChatPage ? "chatbot-panel-page" : ""}`}>
+        <div lang={language} className={`chatbot-panel ${isChatPage ? "chatbot-panel-page" : ""}`}>
           <div className="chatbot-header">
-            <button className="chatbot-close" type="button" onClick={handleCloseChat} aria-label="إغلاق">
+            <button className="chatbot-close" type="button" onClick={handleCloseChat} aria-label={copy.close}>
               ✕
             </button>
             <div className="chatbot-title">
-              صالون ملكات
-              <span className="chatbot-sub">مساعد الحجز</span>
+              {copy.title}
+              <span className="chatbot-sub">{copy.subtitle}</span>
             </div>
-            <button className="chatbot-clear" type="button" onClick={handleClearChat} aria-label="مسح المحادثة">
-              مسح
+            <button className="chatbot-clear" type="button" onClick={handleClearChat} aria-label={copy.clearChat}>
+              {copy.clear}
             </button>
           </div>
 
-          <div className="chatbot-body" role="log" aria-label="محادثة مساعد ملكات">
-            {messages.map((message, index) => (
-              <div key={index} className={`chatbot-msg ${message.sender}`}>
-                <div className="bubble">
-                  <div dir="auto" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", textAlign: "start" }}>{message.text}</div>
-                  {!pending && index === messages.length - 1 && message.sender === "bot" && visibleActions(reply).length > 0 && (
-                    <div className="chatbot-actions">
-                      {visibleActions(reply).map((action, i) => (
-                        <button key={i} className="chatbot-action" type="button"
-                          onClick={() => void handleAction(action)}>
-                          {action.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+          <div ref={bodyRef} className="chatbot-body" role="log" aria-label={copy.subtitle}>
+            {messages.map((message, index) => {
+              const active = index === messages.length - 1 && message.sender === "bot" && actions.length > 0;
+              const text = active ? displayText(message.text, firstPage) : message.text;
+              return (
+                <div key={index} className={`chatbot-msg ${message.sender}`}>
+                  <div className={active ? "bubble has-actions" : "bubble"}>
+                    {text && <div dir="auto" className="chatbot-text">{text}</div>}
+                    {active && (
+                      <div className="chatbot-actions" dir={direction}>
+                        {actions.map((action, i) => (
+                          <button key={i} className="chatbot-action" type="button" data-kind={action.type}
+                            onClick={() => {
+                              setHintsOpen(false);
+                              void handleAction(action);
+                            }}>
+                            <ActionLabel action={action} />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
+              );
+            })}
+            {pending && (
+              <div className="chatbot-msg bot">
+                <div className="bubble" role="status"><span dir={direction}>{copy.waiting}</span></div>
               </div>
-            ))}
-            {pending && <div className="chatbot-msg bot"><div className="bubble" role="status">لحظة، أتحقق لك…</div></div>}
-            <div ref={messagesEndRef} />
+            )}
           </div>
 
           <div className="chatbot-footer">
-            <div className={`chatbot-hints-wrap ${hintsOpen ? "open" : ""}`}>
-              <div className="chatbot-hints">
-                {footerQuickActions.map((a, i) => (
-                  <button
-                    key={`hint_${i}`}
-                    className="chatbot-hint"
-                    disabled={pending && !isResetAction(a)}
-                    type="button"
-                    onClick={() => {
-                      handleAction(a);
-                      setHintsOpen(false);
-                    }}
-                  >
-                    {a.label}
-                  </button>
-                ))}
+            {hintsOpen && (
+              <div className="chatbot-hints-wrap open" dir={direction}>
+                <div ref={hintsRef} className="chatbot-hints">
+                  {footerQuickActions.map((action, i) => {
+                    const label = copy.shortcuts[i] ?? action.label;
+                    const reset = isResetAction(action);
+                    return (
+                      <button key={i} className="chatbot-hint" type="button"
+                        disabled={pending && !reset}
+                        onClick={() => {
+                          setHintsOpen(false);
+                          shortcutsRef.current?.focus({ preventScroll: true });
+                          // Use the current language for the agent. Keep legacy commands and reset intact.
+                          void handleAction(agentEnabled && !reset && language !== "ar" && action.type === "send"
+                            ? { ...action, label, value: label }
+                            : action);
+                        }}>
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="chatbot-input-row">
               <button
+                ref={shortcutsRef}
                 className={`chatbot-plus ${hintsOpen ? "open" : ""}`}
                 type="button"
                 onClick={() => setHintsOpen((v) => !v)}
                 aria-expanded={hintsOpen}
-                aria-label={hintsOpen ? "إخفاء الاختصارات" : "إظهار الاختصارات"}
+                aria-label={hintsOpen ? copy.hide : copy.show}
               >
                 <span className="chatbot-plus-glyph" aria-hidden="true">
                   {hintsOpen ? "×" : "+"}
@@ -381,38 +477,44 @@ const ChatBot: React.FC = () => {
               </button>
               <input
                 ref={inputRef}
-                 dir="auto"
-                readOnly={pending}
+                dir={input ? "auto" : direction}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                aria-label="رسالتك"
-                placeholder="اكتبي سؤالك هنا..."
+                aria-label={copy.message}
+                placeholder={copy.placeholder}
                 onTouchStart={handleInputTouchStart}
                 onMouseDown={prepareForMobileInputFocus}
                 onFocus={() => {
+                  setHintsOpen(false);
                   prepareForMobileInputFocus();
                   if (window.matchMedia("(max-width: 760px)").matches) {
                     forcePageTopOnMobile();
                     window.requestAnimationFrame(forcePageTopOnMobile);
                   }
-                  // Keep the latest message visible when the keyboard opens on mobile.
+                  const body = bodyRef.current;
+                  const atEnd = body && body.scrollHeight - body.clientHeight - body.scrollTop < 24;
+                  // Follow the keyboard only if the reader was at the bottom.
                   window.setTimeout(() => {
                     if (window.matchMedia("(max-width: 760px)").matches) {
                       forcePageTopOnMobile();
                     }
-                    messagesEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+                    if (body && atEnd && body === bodyRef.current && document.activeElement === inputRef.current) {
+                      body.scrollTop = body.scrollHeight;
+                    }
                   }, 80);
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") handleSend();
+                  if (e.key !== "Enter" || e.nativeEvent.isComposing || e.repeat) return;
+                  e.preventDefault();
+                  handleSend();
                 }}
               />
               <button
                 className="chatbot-send chatbot-send--arrow"
                 type="button"
                 onClick={handleSend}
-                disabled={pending}
-                aria-label="إرسال"
+                disabled={pending || !input.trim()}
+                aria-label={copy.send}
               >
                 ↑
               </button>

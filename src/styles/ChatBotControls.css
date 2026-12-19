@@ -1,0 +1,149 @@
+/* Keep the existing panel, mobile keyboard positioning and launcher. */
+.chatbot .chatbot-panel .chatbot-body {
+  min-height: 0;
+  overflow-anchor: none;
+}
+
+.chatbot .chatbot-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.chatbot .chatbot-msg.bot .bubble.has-actions {
+  width: min(100%, 34rem);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.chatbot .chatbot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.chatbot .chatbot-actions:first-child {
+  margin-top: 0;
+}
+
+.chatbot .chatbot-panel :is(.chatbot-action, .chatbot-hint) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 9px 10px;
+  line-height: 1.5;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-radius: 12px;
+  background: #fff !important;
+  color: #181818 !important;
+  border-color: #d8d8d8 !important;
+  box-shadow: 0 1px 2px #00000008 !important;
+  touch-action: manipulation;
+}
+
+.chatbot .chatbot-panel :is(.chatbot-action, .chatbot-hint)::before {
+  content: none;
+}
+
+.chatbot .chatbot-actions .chatbot-action {
+  flex: 1 1 auto;
+}
+
+.chatbot .chatbot-actions .chatbot-action:is([data-kind="service"], [data-kind="staff"], [data-kind="alternative"]) {
+  flex-basis: 100%;
+  text-align: start;
+  padding-inline: 14px;
+}
+
+.chatbot .chatbot-service-details {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #505050;
+}
+
+.chatbot .chatbot-actions .chatbot-action[data-kind="booking"] {
+  flex-basis: calc((100% - 16px) / 3);
+  min-width: min(100%, 5rem);
+  padding-inline: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chatbot .chatbot-actions .chatbot-action[data-kind="booking"]:only-of-type,
+.chatbot .chatbot-actions .chatbot-action[data-kind="booking"]:first-child:not(:has(~ [data-kind="booking"])) {
+  flex-basis: 100%;
+  background: #181818 !important;
+  border-color: #181818 !important;
+  color: white !important;
+}
+
+.chatbot .chatbot-actions .chatbot-action[data-kind="more"] {
+  flex-basis: 100%;
+  background: transparent !important;
+  border-style: dashed;
+}
+
+.chatbot .chatbot-panel .chatbot-hints-wrap.open {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: min(13rem, calc(var(--chatbot-viewport-height, 100dvh) * .32));
+  padding: 3px;
+  margin-bottom: 6px;
+}
+
+.chatbot .chatbot-hints {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.chatbot .chatbot-panel .chatbot-input-row {
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  gap: 8px;
+}
+
+.chatbot .chatbot-panel .chatbot-input-row input {
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  text-align: start;
+  direction: revert;
+}
+
+.chatbot .chatbot-panel .chatbot-input-row input::placeholder {
+  color: #59616c !important;
+}
+
+.chatbot .chatbot-panel .chatbot-input-row button {
+  width: 44px;
+  height: 44px;
+  min-width: 0;
+}
+
+.chatbot .chatbot-panel :is(.chatbot-close, .chatbot-clear) {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.chatbot .chatbot-panel button:disabled {
+  opacity: .42;
+  cursor: default;
+}
+
+.chatbot .chatbot-panel :is(button, input):focus-visible {
+  outline: 2px solid #181818;
+  outline-offset: 1px;
+}
+
+@media (hover: hover) {
+  .chatbot .chatbot-panel :is(.chatbot-action, .chatbot-hint):enabled:hover {
+    border-color: #242424 !important;
+    transform: none;
+  }
+}

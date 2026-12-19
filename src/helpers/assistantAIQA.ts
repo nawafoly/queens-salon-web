@@ -1,6 +1,6 @@
 import type { AssistantConversationMemory } from "./assistantConversationContext";
 
-export function buildAIConversationMemory(memory: AssistantConversationMemory) {
+export function buildAIConversationMemory(memory: AssistantConversationMemory, lastOfferedDate?: string) {
   return {
     topic: memory.topic,
     intent: memory.intent,
@@ -11,6 +11,7 @@ export function buildAIConversationMemory(memory: AssistantConversationMemory) {
     hairLength: memory.attributes.hairLength,
     bleaching: memory.attributes.bleaching,
     date: memory.date,
+    ...(lastOfferedDate ? { lastOfferedDate } : {}),
     time: memory.time,
     staff: {
       status: memory.staff.status,
@@ -121,7 +122,8 @@ export function localAssistantInterpreter(): AIInterpreter | undefined {
             protocol
           }),
           signal: AbortSignal.timeout(18000),
-          cache: 'no-store'
+          cache: 'no-store',
+          redirect: 'error'
         }
       );
 
@@ -144,9 +146,9 @@ export function localAssistantInterpreter(): AIInterpreter | undefined {
 
   const interpret: AIInterpreter = (text, history, catalog, memory) =>
     request(text, history, catalog, memory);
-  // Local synthetic QA uses a distinct protocol. An explicit legacy flag lets
-  // developers compare the old behavior. Preview and production stay unchanged.
-  if (local && params.get("assistantLegacy") !== "1") {
+  // The protected preview must use the same agent contract as local QA.
+  // Only a local developer can explicitly request the comparison path.
+  if (preview || (local && params.get("assistantLegacy") !== "1")) {
     interpret.agent = (text, history, catalog, memory) =>
       request(text, history, catalog, memory, "agent-v1");
   }

@@ -1790,3 +1790,287 @@ test("reset invalidates in-flight agent result",async()=>{
   assert.equal(await turn,null);
   assert.equal(chat.getSnapshot().messages.length,1);
 });
+
+test("agent checks availability of the sole prior verified option without repeating the service",async()=>{
+  for (const target of [undefined,"color"]) {
+    const {calls}=fixture();
+    const interpret=async()=>assert.fail("legacy interpreter reached");
+    const plans=[
+      {action:"show_services",reply:"هذي الخدمة",serviceIds:["color"],requestedService:"صبغة شعر"},
+      {action:"check_availability",reply:"بشيك",date,period:"afternoon",...(target ? {availabilityServiceId:target} : {})},
+    ];
+    interpret.agent=async()=>({protocol:"agent-v1",...plans.shift()});
+    const chat=createAssistantConversation(api,interpret);
+    assert.equal(await chat.submit("ودي أصبغ"),null);
+    assert.equal(chat.getSnapshot().context.serviceId,null);
+    assert.deepEqual(chat.getSnapshot().memory.candidateServiceIds,["color"]);
+    assert.equal(await chat.submit("بكرة العصر"),null);
+    const state=chat.getSnapshot();
+    assert.ok(calls.some(([p,q])=>p==="/api/core/staff" && q.serviceId==="color"));
+    assert.ok(calls.some(([p,q])=>p==="/api/core/availability" && q.date===date));
+    assert.equal(state.context.serviceId,"color");
+    assert.equal(state.memory.requestedService.value.serviceId,null);
+    assert.ok(state.reply.actions.some(a=>a.type==="staff"));
+    assert.equal(state.memory.consent,null);
+  }
+});
+
+test("agent does not guess from multiple prior services or restore a cleared service",async()=>{
+  for (const options of [
+    {ids:["color","roots"],clearPreferences:[]},
+    {ids:["color"],clearPreferences:["requestedService"]},
+  ]) {
+    const {calls}=fixture();
+    const interpret=async()=>assert.fail("legacy interpreter reached");
+    const plans=[
+      {action:"show_services",reply:"خيارات",serviceIds:options.ids},
+      {action:"check_availability",reply:"بشيك",date,clearPreferences:options.clearPreferences},
+    ];
+    interpret.agent=async()=>({protocol:"agent-v1",...plans.shift()});
+    const chat=createAssistantConversation(api,interpret);
+    await chat.submit("وش عندكم");
+    assert.equal(await chat.submit("بكرة"),null);
+    assert.equal(chat.getSnapshot().context.serviceId,null);
+    assert.equal(calls.some(([p])=>p==="/api/core/staff"),false);
+  }
+});
+
+test("agent searches beyond a declined day with openings and keeps the requested period", async () => {
+  const {staff,calls}=fixture();
+  staff.length=1;
+  const interpret=async()=>assert.fail("legacy interpreter reached");
+  const plans=[
+    {action:"show_services",reply:"تفاصيل الخدمة",serviceIds:["color"]},
+    {action:"check_availability",reply:"بشيك",date:tomorrow,period:"afternoon"},
+    {action:"search_next",reply:"بشيك",period:"afternoon"},
+  ];
+  interpret.agent=async()=>({protocol:"agent-v1",...plans.shift()});
+  const chat=createAssistantConversation(api,interpret);
+  await chat.submit("أبغى صبغة");
+  await chat.submit("بكرة العصر");
+  assert.ok(chat.getSnapshot().reply.actions.some(a=>a.type==="booking"));
+  calls.length=0;
+  assert.equal(await chat.submit("ما يناسبني بكرة شوفي لي أقرب يوم ثاني متاح بنفس الفترة"),null);
+  const nextDay=addDaysISO(tomorrow,1);
+  assert.deepEqual(calls.filter(([p])=>p==="/api/core/availability").map(([,q])=>q.date),[nextDay]);
+  const state=chat.getSnapshot();
+  const slots=state.reply.actions.filter(a=>a.type==="alternative");
+  assert.equal(slots.length,2);
+  assert.ok(slots.every(s=>s.date===nextDay && s.time>="15:00" && s.time<"18:00"));
+  assert.equal(state.context.serviceId,"color");
+  assert.equal(state.context.time,null);
+  assert.equal(state.memory.consent,null);
+});
+
+test("agent does not carry a declined day search across a service change or unrelated reply",async()=>{
+  for (const changed of [true,false]) {
+    const {calls}=fixture();
+    const interpret=async()=>assert.fail("legacy interpreter reached");
+    const plans=[
+      {action:"check_availability",reply:"المواعيد",serviceId:"color",date:tomorrow,period:"afternoon"},
+      ...(changed?[]:[{action:"reply",reply:"يا هلا"}]),
+      {action:"search_next",reply:"بحث",...(changed?{serviceId:"roots"}:{})},
+    ];
+    interpret.agent=async()=>({protocol:"agent-v1",...plans.shift()});
+    const chat=createAssistantConversation(api,interpret);
+    await chat.submit("صبغة بكرة العصر");
+    assert.ok(chat.getSnapshot().reply.actions.some(a=>a.type==="staff"));
+    if(!changed) await chat.submit("شكراً");
+    calls.length=0;
+    assert.equal(await chat.submit("أقرب موعد"),null);
+    assert.ok(calls.every(([p,q])=>p!=="/api/core/availability" || q.date===tomorrow));
+    assert.equal(chat.getSnapshot().reply.actions.some(a=>a.type==="alternative"),false);
+  }
+});
+
+test("agent skips a day without matching times and never hands off a proposed slot",async()=>{
+  const {calls,staff,day}=fixture();
+  staff.length=1;
+  const interpret=async()=>assert.fail("legacy interpreter reached");
+  const plans=[
+    {action:"check_availability",reply:"المواعيد",serviceId:"color",date:tomorrow,period:"afternoon"},
+    {action:"search_next",reply:"بحث",availabilityServiceId:"color"},
+  ];
+  interpret.agent=async()=>({protocol:"agent-v1",...plans.shift()});
+  const chat=createAssistantConversation({...api,loadAssistantDay:async(s,d)=>{
+    day.scheduleWindows=[{startTime:"09:00",endTime:d===addDaysISO(tomorrow,1)?"12:00":"18:00"}];
+    return api.loadAssistantDay(s,d);
+  }},interpret);
+  await chat.submit("صبغة بكرة العصر");
+  calls.length=0;
+  assert.equal(await chat.submit("أبغى أقرب يوم ثاني"),null);
+  assert.deepEqual(calls.filter(([p])=>p==="/api/core/availability").map(([,q])=>q.date),
+    [addDaysISO(tomorrow,1),addDaysISO(tomorrow,2)]);
+  const choice=chat.getSnapshot().reply.actions.find(a=>a.type==="alternative");
+  assert.ok(choice && choice.date===addDaysISO(tomorrow,2) && choice.time==="15:00");
+  assert.equal(chat.getSnapshot().context.staffId,null);
+  assert.equal(await chat.submit(choice),null);
+  assert.equal(chat.getSnapshot().context.date,choice.date);
+  assert.equal(chat.getSnapshot().reply.reviewReady,true);
+});
+
+async function agentClockAfterAlternative({endTime="19:00",plan={},text="طيب عندها الساعة 5 العصر بنفس اليوم؟"}={}) {
+  const {staff,catalog,day,settings,calls}=fixture();
+  staff.length=1;
+  catalog[0].duration_minutes=120;
+  day.scheduleWindows=[{startTime:"12:00",endTime}];
+  settings.slotStepMin=5;
+  const offeredDay=addDaysISO(tomorrow,1);
+  const plans=[
+    {action:"check_availability",serviceId:"color",date:tomorrow,period:"afternoon"},
+    {action:"search_next"},
+    {action:"check_availability",staff:"أمل",period:"afternoon",...plan},
+  ];
+  const interpret=async()=>assert.fail("legacy interpreter reached");
+  const sent=[];
+  interpret.agent=async(_text,_history,_catalog,memory)=>{
+    sent.push(memory);
+    return {protocol:"agent-v1",reply:"بشيك",...plans.shift()};
+  };
+  const chat=createAssistantConversation(api,interpret);
+  await chat.submit("صبغة بكرة العصر");
+  await chat.submit("شوفي أقرب يوم ثاني");
+  const choices=chat.getSnapshot().reply.actions.filter(a=>a.type==="alternative");
+  assert.equal(choices.length,2);
+  assert.ok(choices.every(a=>a.date===offeredDay));
+  calls.length=0;
+  assert.equal(await chat.submit(text),null);
+  return {state:chat.getSnapshot(),offeredDay,calls,sent,chat,plans};
+}
+
+test("agent exact clock survives a period-only plan after a suggested day",async()=>{
+  const {state,offeredDay,calls}=await agentClockAfterAlternative({plan:{date:addDaysISO(tomorrow,1)}});
+  assert.equal(state.memory.time.value.exact,"17:00");
+  assert.deepEqual(state.context,{serviceId:"color",date:offeredDay,staffId:"a",time:"17:00"});
+  assert.deepEqual(state.reply.actions.filter(a=>a.type==="booking").map(a=>a.time),["17:00"]);
+  assert.match(state.reply.text,/05:00 م/);
+  assert.equal(state.memory.consent,null);
+  assert.ok(calls.filter(([p])=>p.endsWith("/availability")).length>=2);
+});
+
+test("agent exact clock checks the uniquely suggested day when the model omits date",async()=>{
+  const {state,offeredDay,calls}=await agentClockAfterAlternative({plan:{time:"17:00"}});
+  assert.equal(state.context.date,offeredDay);
+  assert.equal(state.context.time,"17:00");
+  assert.ok(calls.filter(([p])=>p.endsWith("/availability")).every(([,q])=>q.date===offeredDay));
+});
+
+test("agent exact clock unavailable for full service duration never lists other starts as matches",async()=>{
+  const {state,offeredDay}=await agentClockAfterAlternative({endTime:"18:55",text:"عندها الساعة ٥ العصر؟"});
+  assert.equal(state.context.date,offeredDay);
+  assert.equal(state.context.time,null);
+  assert.equal(state.reply.search?.preferences.time,"17:00");
+  assert.match(state.reply.text,/05:00 م/);
+  assert.ok(!state.reply.actions.some(a=>a.type==="booking"));
+});
+
+test("agent exact clock fallback does not guess from ranges, exclusions or ambiguous hours",async()=>{
+  for (const text of ["بعد الساعة 5 العصر","الساعة 5 العصر أو 6؟","الساعة 5:00؟","أي وقت العصر","غير الساعة 5 العصر"]) {
+    const {state}=await agentClockAfterAlternative({text,plan:{date:addDaysISO(tomorrow,1)}});
+    assert.equal(state.memory.time.value.exact,null,text);
+    assert.equal(state.context.time,null,text);
+    assert.ok(state.reply.actions.filter(a=>a.type==="booking").length>1,text);
+  }
+});
+
+test("agent exact clock uses explicit date and minutes instead of previous alternatives",async()=>{
+  const newDay=addDaysISO(tomorrow,3);
+  const {state}=await agentClockAfterAlternative({
+    text:"الساعة ٤:٣٥ العصر",plan:{date:newDay,time:"04:35"},
+  });
+  assert.equal(state.context.date,newDay);
+  assert.equal(state.context.time,"16:35");
+  assert.match(state.reply.text,/04:35 م/);
+  assert.equal(state.memory.consent,null);
+});
+
+test("agent exact clock respects explicit removal of the time constraint",async()=>{
+  const {state}=await agentClockAfterAlternative({
+    text:"الغوا شرط الساعة 5 العصر",plan:{date:addDaysISO(tomorrow,1),clearPreferences:["time"]},
+  });
+  assert.equal(state.memory.time.status,"cleared");
+  assert.equal(state.context.time,null);
+  assert.ok(state.reply.actions.filter(a=>a.type==="booking").length>1);
+});
+
+test("agent offered date wins over a stale date echoed with an exact time",async()=>{
+  const {state,offeredDay,calls,sent,chat,plans}=await agentClockAfterAlternative({
+    plan:{date:tomorrow,time:"17:00",availabilityServiceId:"color"}
+  });
+  assert.deepEqual(state.context,{serviceId:"color",staffId:"a",time:"17:00",date:offeredDay});
+  assert.equal(state.memory.date.value.exact,offeredDay);
+  assert.equal(state.memory.consent,null);
+  const reads=calls.filter(([p])=>p.endsWith("/availability"));
+  assert.ok(reads.length>=2 && reads.every(([,q])=>q.date===offeredDay));
+  assert.equal(sent[2].date.value.exact,tomorrow);
+  assert.equal(sent[2].lastOfferedDate,offeredDay);
+  assert.equal(sent[1].lastOfferedDate,undefined);
+  plans.push({action:"check_availability",time:"16:00"});
+  calls.length=0;
+  assert.equal(await chat.submit("طيب الساعة ٤ العصر؟"),null);
+  assert.equal(sent[3].lastOfferedDate,undefined);
+  assert.equal(sent[3].date.value.exact,offeredDay);
+  assert.equal(chat.getSnapshot().context.date,offeredDay);
+  assert.equal(chat.getSnapshot().context.time,"16:00");
+});
+
+test("agent offered date is used when a time-only follow-up omits the date",async()=>{
+  const {state,offeredDay}=await agentClockAfterAlternative({text:"الساعة ٥ العصر؟"});
+  assert.equal(state.memory.date.value.exact,offeredDay);
+  assert.equal(state.context.date,offeredDay);
+  assert.equal(state.memory.consent,null);
+});
+
+test("agent offered date can be replaced by an explicit return to the original day",async()=>{
+  for(const [text,plan] of [
+    ["رجعيها لبكرة، بكرة الساعة 5 العصر",{date:tomorrow}],
+    [tomorrow+" الساعة 5 العصر",{date:tomorrow}],
+    ["ارجعي للتاريخ الأول الساعة 5 العصر",{dateReference:"previous_request"}],
+    ["بكرة الساعة 5 العصر",{dateReference:"last_offer",date:addDaysISO(tomorrow,1)}],
+  ]){
+    const {state}=await agentClockAfterAlternative({text,plan:{time:"17:00",...plan}});
+    assert.equal(state.context.date,tomorrow,text);
+    assert.equal(state.memory.date.value.exact,tomorrow,text);
+  }
+});
+
+test("agent offered date reference survives a period-only query with an incorrect date",async()=>{
+  const {state,offeredDay}=await agentClockAfterAlternative({
+    text:"طيب بنفس اليوم العصر؟",plan:{dateReference:"last_offer",date:tomorrow}
+  });
+  assert.equal(state.context.date,offeredDay);
+  assert.equal(state.context.time,null);
+  assert.equal(state.memory.date.value.exact,offeredDay);
+});
+
+test("agent offered date is never used after clearing the day or changing service",async()=>{
+  const cleared=await agentClockAfterAlternative({plan:{date:tomorrow,clearPreferences:["date"]}});
+  assert.equal(cleared.state.context.date,null);
+  assert.equal(cleared.state.memory.date.status,"cleared");
+  assert.ok(!cleared.calls.some(([p])=>p.endsWith("/availability")));
+  const changed=await agentClockAfterAlternative({plan:{serviceId:"roots",date:tomorrow}});
+  assert.equal(changed.state.context.serviceId,"roots");
+  assert.equal(changed.state.context.date,tomorrow);
+});
+
+test("agent offered date with no full slot never falls back to the declined day",async()=>{
+  const {state,offeredDay,calls}=await agentClockAfterAlternative({endTime:"18:55",plan:{date:tomorrow}});
+  assert.equal(state.context.date,offeredDay);
+  assert.equal(state.reply.search.after,offeredDay);
+  assert.equal(state.reply.search.preferences.time,"17:00");
+  assert.ok(calls.filter(([p])=>p.endsWith("/availability")).every(([,q])=>q.date===offeredDay));
+  assert.ok(!state.reply.actions.some(a=>a.type==="booking"));
+});
+
+test("agent offered date is not today or the rejected day when the user refers to the same day",async()=>{
+  for(const [text,plan] of [
+    ["الساعة 5 العصر بنفس اليوم؟",{date:todayISO()}],
+    ["الساعة 5 العصر نفس اليوم؟",{date:tomorrow,dateReference:"previous_request"}],
+    ["مو بكرة، نفس اليوم الساعة 5 العصر؟",{date:tomorrow,time:"17:00",dateReference:"last_offer"}],
+  ]){
+    const {state,offeredDay}=await agentClockAfterAlternative({text,plan});
+    assert.equal(state.context.date,offeredDay,text);
+    assert.equal(state.memory.date.value.exact,offeredDay);
+    assert.equal(state.memory.date.source,"inferred");
+  }
+});
