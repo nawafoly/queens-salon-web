@@ -1,11 +1,13 @@
+import { runAssistantAgent, agentCatalogValid } from './assistant-agent.js';
+import { validAssistantMemory } from './assistant-ai-memory.js';
 import { interpretAssistantRequest, validAssistantHistory } from './assistant-ai.js';
 
 export const ASSISTANT_AI_PATH = '/api/core/assistant-ai/interpret';
 const json = (status, data) => new Response(JSON.stringify(data), {status, headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
 
 // Private synthetic QA route. Never expose the QA token in the frontend.
-export async function handleAssistantAI(request, env, interpret = interpretAssistantRequest) {
-  if (env.SALON_ID !== 'staging' || env.ASSISTANT_AI_QA_ENABLED !== 'true' || !env.ASSISTANT_AI_QA_TOKEN || !env.GEMINI_API_KEY || !env.ASSISTANT_AI_QUOTA) return json(404,{ok:false});
+export async function handleAssistantAI(request, env, interpret = interpretAssistantRequest, agent = runAssistantAgent) {
+  if (env.SALON_ID !== 'staging' || env.ASSISTANT_AI_QA_ENABLED !== 'true' || !env.ASSISTANT_AI_QA_TOKEN || (!env.GEMINI_API_KEY && !(env.ASSISTANT_AI_PROVIDER==='openai' && env.OPENAI_API_KEY && env.OPENAI_ASSISTANT_MODEL)) || !env.ASSISTANT_AI_QUOTA) return json(404,{ok:false});
   if (request.method !== 'POST') return json(405,{ok:false});
   if (request.headers.get('Authorization') !== `Bearer ${env.ASSISTANT_AI_QA_TOKEN}`) return json(401,{ok:false});
   let body;
@@ -24,16 +26,28 @@ export async function handleAssistantAI(request, env, interpret = interpretAssis
     body=JSON.parse(text+decoder.decode());
   } catch { return json(400,{ok:false}); }
   if(body?.synthetic !== true || typeof body.text !== 'string' || !body.text.trim() || body.text.length>500) return json(400,{ok:false});
+  const agentMode=body.protocol==='agent-v1';
+  if(body.protocol!==undefined&&!agentMode) return json(400,{ok:false});
   const history=body.history === undefined ? [] : body.history;
   const catalog=body.catalog ?? [];
   if(!Array.isArray(catalog) || catalog.length>500 || catalog.some(s=>!s || typeof s.id!=='string' || typeof s.name!=='string' || !s.id.trim() || !s.name.trim() || s.id.length>200 || s.name.length>300 || typeof s.category!=='string' || s.category.length>200 || typeof s.section!=='string' || s.section.length>200)) return json(400,{ok:false});
+  if(agentMode&&!agentCatalogValid(catalog)) return json(400,{ok:false});
   if(!validAssistantHistory(history)) return json(400,{ok:false});
+  const memory=body.memory;
+  if(!validAssistantMemory(memory)) return json(400,{ok:false});
   try {
     const quota=env.ASSISTANT_AI_QUOTA.get(env.ASSISTANT_AI_QUOTA.idFromName('gemini-3.1-flash-lite'));
     const reservation=await quota.fetch('https://quota.internal/reserve',{method:'POST'});
     if(reservation.status===429) return json(429,{ok:false,fallback:'v2'});
     if(!reservation.ok) return json(503,{ok:false,fallback:'v2'});
-    const result=await interpret({...env,GEMINI_MODEL:'gemini-3.1-flash-lite'},body.text,fetch,(diagnostic)=>console.warn("ASSISTANT_AI_DIAGNOSTIC",JSON.stringify(diagnostic)),history,catalog.map(({id,name,category,section})=>({id,name,category,section})));
+    if(agentMode) {
+      const result=await agent(env,body.text,history,catalog,memory,{
+        reserve:async()=> (await quota.fetch('https://quota.internal/reserve',{method:'POST'})).ok,
+        diagnostic:d=>console.warn('ASSISTANT_AGENT_DIAGNOSTIC',JSON.stringify(d)),
+      });
+      return result ? json(200,{ok:true,data:result}) : json(503,{ok:false});
+    }
+    const result=await interpret({...env,GEMINI_MODEL:'gemini-3.1-flash-lite'},body.text,fetch,(diagnostic)=>console.warn("ASSISTANT_AI_DIAGNOSTIC",JSON.stringify(diagnostic)),history,catalog.map(({id,name,category,section})=>({id,name,category,section})),memory);
     return result ? json(200,{ok:true,data:result}) : json(503,{ok:false,fallback:'v2'});
   } catch { return json(503,{ok:false,fallback:'v2'}); }
 }

@@ -2,7 +2,7 @@ import { getSalonDateTimeParts, isPastSalonAppointmentTime, todayISO } from "../
 import { getCoreStaffBookableStartSlots } from "../helpers/coreBookingAvailability";
 import { publicBookingDay, publicBookingTiming } from "../helpers/publicBookingSchedule";
 import {
-  isPublicAssistantOffer, isRegularServiceId, readAssistantBooking, type AssistantBooking,
+  isPublicAssistantOffer, isRegularServiceId, normalizeArabic, readAssistantBooking, type AssistantBooking,
 } from "../helpers/bookingAssistant";
 import type { AppSettings, Closure } from "./AppSettingsService";
 import { CoreCatalogService } from "./CoreCatalogService";
@@ -35,6 +35,8 @@ export async function loadAssistantCatalog(): Promise<AssistantService[]> {
     if (!row.active || !row.name?.trim() || !isRegularServiceId(row.id) ||
         !Number.isSafeInteger(row.durationMinutes) || row.durationMinutes <= 0 ||
         !Number.isSafeInteger(row.priceHalalas) || row.priceHalalas < 0) continue;
+    // Hide explicitly marked test fixtures from assistant discovery and re-verification.
+    if (/(?:^|[^\p{L}\d])(?:ل?اختبار فقط|للاختبار فقط|test[ -]only)(?![\p{L}\d])/u.test(normalizeArabic(row.name))) continue;
     const category = row.categoryId ? visibleCategories.get(row.categoryId) : undefined;
     if (row.categoryId && (!category || (row.sectionId && category.sectionId && category.sectionId !== row.sectionId))) continue;
     const section = visibleSections.get(row.sectionId || category?.sectionId || "");

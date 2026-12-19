@@ -7,6 +7,7 @@ export type SearchPreferences = {
   staffName?: string;
   time?: string;
   afternoon?: boolean;
+  period?: "morning" | "afternoon" | "evening";
 };
 
 export type AlternativeSearch = {
@@ -27,7 +28,9 @@ export function matchingChoices(choices: AssistantChoice[], preferences: SearchP
     if (preferences.staffName && normalizeArabic(row.staffName) !== preferences.staffName) return [];
     const times = row.times.filter(time =>
       (!preferences.time || time === preferences.time) &&
-      (!preferences.afternoon || (time >= "15:00" && time < "18:00"))
+      (!preferences.afternoon || (time >= "15:00" && time < "18:00")) &&
+      (!preferences.period || (preferences.period === "morning" ? time < "12:00" :
+        preferences.period === "afternoon" ? time >= "15:00" && time < "18:00" : time >= "18:00"))
     );
     return times.length ? [{ ...row, times }] : [];
   });

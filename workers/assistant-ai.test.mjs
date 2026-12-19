@@ -198,3 +198,120 @@ test('informational query cannot cancel selection',async()=>{
  const result=await interpret(env,'كم السعر',mock({...args,intents:['price'],cancelSelection:true}));
  assert.equal(result.cancelSelection,undefined);
 });
+
+
+test('accepts structured conversation preferences', async()=>{
+ const result=await interpret(env,'test',mock({
+  ...args,
+  language:'ar',
+  hairLength:'long',
+  bleaching:'without',
+  recommendationPreferences:['lower_price','highest_rating']
+ }));
+ assert.equal(result.language,'ar');
+ assert.equal(result.hairLength,'long');
+ assert.equal(result.bleaching,'without');
+ assert.deepEqual(result.recommendationPreferences,[
+  'lower_price','highest_rating'
+ ]);
+});
+
+test('ignores invalid optional preference values', async()=>{
+ const result=await interpret(env,'test',mock({
+  ...args,
+  language:'invalid',
+  hairLength:'invalid',
+  bleaching:'invalid',
+  recommendationPreferences:['invalid'],
+  clearPreferences:['invalid']
+ }));
+ assert.equal(result.language,undefined);
+ assert.equal(result.hairLength,undefined);
+ assert.equal(result.bleaching,undefined);
+ assert.equal(result.recommendationPreferences,undefined);
+ assert.equal(result.clearPreferences,undefined);
+});
+
+test('deduplicates and filters recommendation preferences', async()=>{
+ const result=await interpret(env,'test',mock({
+  ...args,
+  recommendationPreferences:[
+   'lower_price','lower_price','invalid','sooner_availability'
+  ]
+ }));
+ assert.deepEqual(result.recommendationPreferences,[
+  'lower_price','sooner_availability'
+ ]);
+});
+
+test('validates and deduplicates preference clearing', async()=>{
+ const result=await interpret(env,'test',mock({
+  ...args,
+  clearPreferences:['budget','budget','invalid','staff']
+ }));
+ assert.deepEqual(result.clearPreferences,['budget','staff']);
+});
+
+test('preference clearing prevents booking review consent', async()=>{
+ const result=await interpret(env,'test',mock({
+  ...args,
+  budget:'',
+  reviewConsent:true,
+  clearPreferences:['staff']
+ }));
+ assert.deepEqual(result.clearPreferences,['staff']);
+ assert.equal(result.reviewConsent,undefined);
+});
+
+test('ignores malformed structured preference lists', async()=>{
+ const result=await interpret(env,'test',mock({
+  ...args,
+  language:'unknown',
+  hairLength:'unknown',
+  bleaching:'unknown',
+  recommendationPreferences:'lower_price',
+  clearPreferences:{budget:true}
+ }));
+ assert.equal(result.language,undefined);
+ assert.equal(result.hairLength,undefined);
+ assert.equal(result.bleaching,undefined);
+ assert.equal(result.recommendationPreferences,undefined);
+ assert.equal(result.clearPreferences,undefined);
+});
+
+
+test("V3 validates explicit preference declarations", async () => {
+  const result = await interpret(env, "test", mock({
+    ...args,
+    explicitPreferences: [
+      "budget",
+      "budget",
+      "hairLength",
+      "invalid"
+    ]
+  }));
+
+  assert.deepEqual(result.explicitPreferences, [
+    "budget",
+    "hairLength"
+  ]);
+});
+
+test("V3 rejects malformed explicit preference declarations", async () => {
+  const result = await interpret(env, "test", mock({
+    ...args,
+    explicitPreferences: { budget: true }
+  }));
+
+  assert.equal(result.explicitPreferences, undefined);
+});
+
+test("V3 explicit preferences do not grant booking consent", async () => {
+  const result = await interpret(env, "test", mock({
+    ...args,
+    explicitPreferences: ["date", "time", "staff"],
+    reviewConsent: false
+  }));
+
+  assert.equal(result.reviewConsent, undefined);
+});

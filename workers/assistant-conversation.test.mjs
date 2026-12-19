@@ -932,6 +932,7 @@ test("replays all 15 chat turns including the next-day search without booking", 
   const aiTurns = [];
   const chat = createAssistantConversation(api, async text => {
     aiTurns.push(text);
+    if (text !== "هلا") return null;
     return { intents: ["greeting"], reply: "أهلاً" };
   });
   const ask = async q => { assert.equal(await chat.submit(q), null); return chat.getSnapshot().reply; };
@@ -960,7 +961,23 @@ test("replays all 15 chat turns including the next-day search without booking", 
   const sections = await ask("ايش الخدمات المتوفره طيب");
   assert.match(sections.text, /الأظافر/);
   assert.deepEqual(chat.getSnapshot().context, createAssistantContext());
-  assert.deepEqual(aiTurns, ["هلا"]);
+  assert.deepEqual(aiTurns, [
+    "هلا",
+    "ايه ابغى خدمه",
+    "خدمه للشعر",
+    "صبغه",
+    "صبغة شعر طويل",
+    "ممكن بكرا",
+    "اللي هو بكرا",
+    "غدا",
+    "تاريخ 12/18",
+    "18",
+    "يوم 18 من شهر 12",
+    "طيب ليش مافي ؟",
+    "ايه من الافضل ايوا",
+    "ايوا شوفي يوم مناسب او متاح",
+    "ايش الخدمات المتوفره طيب"
+  ]);
 });
 
 test("narrow current catalog by hair length and then bleach without guessing a service ID", async () => {
@@ -1302,4 +1319,474 @@ test("service transition and reset remove obsolete clarification", async () => {
   assert.equal(memory.language.value, null);
   assert.equal(memory.recommendationPreferences.value, null);
   assert.equal(memory.pendingClarification, null);
+});
+
+
+test("V3 Gemini memory isolation ignores undeclared text preferences", async () => {
+  fixture();
+
+  const conversation = createAssistantConversation(api, async () => ({
+    intents: ["greeting"],
+    serviceIds: [],
+    reply: "هلا وسهلا",
+    explicitPreferences: [],
+  }));
+
+  await conversation.submit("شعري طويل وسعر الصبغة 500 ريال");
+
+  const memory = conversation.getSnapshot().memory;
+
+  assert.equal(memory.topic, "social");
+  assert.equal(memory.budget.value, null);
+  assert.equal(memory.attributes.hairLength.value, null);
+});
+
+test("V3 explicit budget survives Gemini misclassification", async () => {
+  fixture();
+
+  const conversation = createAssistantConversation(api, async () => ({
+    intents: ["greeting"],
+    serviceIds: [],
+    reply: "هلا وسهلا",
+    explicitPreferences: [],
+  }));
+
+  assert.equal(
+    await conversation.submit("ميزانيتي 500 ريال"),
+    null
+  );
+
+  let memory = conversation.getSnapshot().memory;
+
+  assert.equal(memory.budget.value, 50000);
+  assert.equal(memory.budget.source, "explicit");
+  assert.equal(memory.budget.status, "provided");
+
+  assert.equal(
+    await conversation.submit("خلي ميزانيتي 300 ريال"),
+    null
+  );
+
+  memory = conversation.getSnapshot().memory;
+
+  assert.equal(memory.budget.value, 30000);
+  assert.equal(memory.budget.source, "explicit");
+  assert.equal(memory.budget.status, "corrected");
+
+  await conversation.submit("سعر الصبغة 700 ريال");
+
+  memory = conversation.getSnapshot().memory;
+
+  assert.equal(memory.budget.value, 30000);
+  assert.equal(memory.budget.source, "explicit");
+  assert.equal(memory.consent, null);
+});
+
+test("V3 Gemini explicit budget correction updates memory", async () => {
+  fixture();
+
+  let budget = 500;
+
+  const conversation = createAssistantConversation(api, async () => ({
+    intents: ["booking"],
+    serviceIds: [],
+    budget: String(budget),
+    explicitPreferences: ["budget"],
+    reply: "حاضر",
+  }));
+
+  await conversation.submit("ميزانيتي 500 ريال");
+
+  assert.equal(
+    conversation.getSnapshot().memory.budget.value,
+    50000
+  );
+
+  budget = 300;
+
+  await conversation.submit("ميزانيتي 300 ريال");
+
+  const memory = conversation.getSnapshot().memory;
+
+  assert.equal(memory.budget.value, 30000);
+  assert.equal(memory.budget.source, "explicit");
+  assert.equal(memory.budget.status, "corrected");
+});
+
+test("V3 Gemini inferred budget cannot override explicit budget", async () => {
+  fixture();
+
+  let interpretation = null;
+
+  const conversation = createAssistantConversation(
+    api,
+    async () => interpretation
+  );
+
+  await conversation.submit("ميزانيتي 500 ريال");
+
+  interpretation = {
+    intents: ["greeting"],
+    serviceIds: [],
+    budget: "100",
+    explicitPreferences: [],
+    reply: "حاضر",
+  };
+
+  await conversation.submit("هلا");
+
+  const memory = conversation.getSnapshot().memory;
+
+  assert.equal(memory.budget.value, 50000);
+  assert.equal(memory.budget.source, "explicit");
+});
+
+test("V3 Gemini false explicit budget declaration cannot override memory", async () => {
+  fixture();
+
+  let interpretation = null;
+
+  const conversation = createAssistantConversation(
+    api,
+    async () => interpretation
+  );
+
+  await conversation.submit("ميزانيتي 500 ريال");
+
+  interpretation = {
+    intents: ["greeting"],
+    serviceIds: [],
+    budget: "100",
+    explicitPreferences: ["budget"],
+    reply: "حاضر",
+  };
+
+  await conversation.submit("هلا");
+
+  const memory = conversation.getSnapshot().memory;
+
+  assert.equal(memory.budget.value, 50000);
+  assert.equal(memory.budget.source, "explicit");
+});
+
+test("V3 unavailable Gemini preserves legacy preference extraction", async () => {
+  fixture();
+
+  const conversation = createAssistantConversation(
+    api,
+    async () => null
+  );
+
+  await conversation.submit(
+    "ميزانيتي 300 ريال شعري طويل بدون سحب اللون"
+  );
+
+  const memory = conversation.getSnapshot().memory;
+
+  assert.equal(memory.budget.value, 30000);
+  assert.equal(memory.attributes.hairLength.value, "long");
+  assert.equal(memory.attributes.bleaching.value, "without");
+});
+
+function budgetChat() {
+  const { catalog, settings, calls } = fixture();
+  catalog[0].name = "صبغة شعر طويل";
+  catalog[0].price_halalas = 70000;
+  catalog.push({ ...catalog[0], id: "short", name: "صبغة شعر قصير", price_halalas: 20000 });
+  const chat = createAssistantConversation(api, async text => ({
+    intents: [text.includes("بكرة") ? "booking" : "other"],
+    service: "صبغة", serviceIds: [], reply: "اقتراح وهمي",
+  }));
+  const ask = async text => {
+    assert.equal(await chat.submit(text), null);
+    return chat.getSnapshot();
+  };
+  return { ask, catalog, calls, settings };
+}
+
+test("budget corrections preserve dye, afternoon and separate price consent from review", async () => {
+  const { ask, calls } = budgetChat();
+  assert.match((await ask("أبغى أصبغ شعري")).reply.text, /طول/);
+  assert.equal((await ask("شعري طويل وبدون سحب لون")).context.serviceId, "color");
+  assert.match((await ask("ميزانيتي 500 ريال")).reply.text, /500/);
+  const corrected = await ask("خلي ميزانيتي 300 ريال");
+  assert.equal(corrected.memory.budget.value, 30000);
+  assert.equal(corrected.memory.priceAcceptance.status, "pending");
+  const day = await ask("أبغى بكرة العصر");
+  assert.equal(day.context.date, tomorrow);
+  assert.equal(day.memory.time.value.period, "afternoon");
+  assert.equal(calls.some(([path]) => path.endsWith("/availability")), false);
+  const accepted = await ask("ايوا");
+  assert.equal(accepted.memory.priceAcceptance.status, "accepted");
+  assert.equal(accepted.memory.consent, null);
+  assert.ok(accepted.reply.actions.some(a => a.type === "staff"));
+  assert.doesNotMatch(accepted.reply.text, /يناسبك السعر/);
+  assert.ok(calls.some(([path, q]) => path.endsWith("/availability") && q.date === tomorrow));
+});
+
+test("recommendations use current catalog prices, hair length and scoped yes", async () => {
+  const { ask, catalog } = budgetChat();
+  await ask("أبغى أصبغ شعري");
+  await ask("2. شعري طويل وبدون سحب لون");
+  await ask("ميزانيتي 300 ريال");
+  const menu = await ask("وش تنصحيني يناسب ميزانيتي؟");
+  assert.equal(menu.context.serviceId, "color");
+  assert.deepEqual(menu.reply.actions.map(a => a.id), ["blowdry", "nails"]);
+  assert.match(menu.reply.actions[0].label, /80\.5 ريال/);
+  assert.match((await ask("في صبغه ب 300")).reply.text, /خدمات ثانية/);
+  catalog.find(s => s.id === "blowdry").price_halalas = 30100;
+  const accepted = await ask("ايوا");
+  assert.deepEqual(accepted.reply.actions.map(a => a.id), ["nails"]);
+  assert.equal(accepted.memory.priceAcceptance?.status, "pending");
+  assert.equal((await ask("ايوا")).memory.consent, null);
+});
+
+test("price change requires fresh acceptance", async () => {
+  const { ask, catalog } = budgetChat();
+  await ask("أبغى أصبغ شعري");
+  await ask("شعري طويل وبدون سحب لون");
+  await ask("ميزانيتي 300 ريال");
+  catalog[0].price_halalas = 75000;
+  const result = await ask("ايوا");
+  assert.match(result.reply.text, /750/);
+  assert.equal(result.memory.priceAcceptance.status, "pending");
+});
+
+test("closed afternoon offers scoped alternative search after price approval", async () => {
+  const { ask, settings } = budgetChat();
+  settings.holidays = [{date: tomorrow}];
+  await ask("أبغى أصبغ شعري");
+  await ask("شعري طويل وبدون سحب لون");
+  await ask("ميزانيتي 300 ريال");
+  await ask("أبغى بكرة العصر");
+  const first = await ask("ايوا");
+  assert.equal(first.memory.consent.action, "alternative_search");
+  const second = await ask("ايوا");
+  assert.ok(second.reply.actions.some(a => a.type === "alternative" && a.time === "15:00"));
+  assert.equal(second.context.time, null);
+});
+
+test("selecting a specialist retains the afternoon window", async () => {
+  const { ask } = budgetChat();
+  await ask("أبغى أصبغ شعري");
+  await ask("شعري طويل وبدون سحب لون");
+  const day = await ask("أبغى بكرة العصر");
+  const staff = day.reply.actions.find(a => a.type === "staff");
+  assert.ok(staff);
+  const result = await ask(staff);
+  const times = result.reply.actions.filter(a => a.type === "booking");
+  assert.ok(times.length);
+  assert.ok(times.every(a => a.time >= "15:00" && a.time < "18:00"));
+});
+
+test("a hypothetical question does not approve a pending price", async () => {
+  const { ask, calls } = budgetChat();
+  await ask("أبغى أصبغ شعري");
+  await ask("شعري طويل وبدون سحب لون");
+  await ask("ميزانيتي 300 ريال");
+  const question = await ask("وإذا ما فيه موعد بكرة؟");
+  assert.match(question.reply.text, /نتحقق/);
+  const answer = await ask("ايوا");
+  assert.equal(answer.reply.priceAcceptance.status, "pending");
+  assert.equal(answer.context.date, tomorrow);
+  assert.equal(calls.some(([path]) => path.endsWith("/availability")), false);
+});
+
+test("budget option whose price rose cannot silently replace the selected service", async () => {
+  const { ask, catalog } = budgetChat();
+  await ask("أبغى أصبغ شعري");
+  await ask("شعري طويل وبدون سحب لون");
+  await ask("ميزانيتي 300 ريال");
+  const menu = await ask("طيب شي يناسب ميزانيتي");
+  const choice = menu.reply.actions.find(a => a.id === "blowdry");
+  assert.ok(choice);
+  catalog.find(row => row.id === "blowdry").price_halalas = 35000;
+  const result = await ask(choice);
+  assert.match(result.reply.text, /350 ريال/);
+  assert.equal(result.context.serviceId, "color");
+  assert.equal(result.memory.requestedService.value.serviceId, "color");
+});
+
+test("live Saudi budget conversation keeps service across bare numbers and short advice", async () => {
+  const { ask } = budgetChat();
+  await ask("هلا");
+  assert.match((await ask("ابغى اصبغ شعري")).reply.text, /طول/);
+  await ask("شعري طويل وبدون سحب لون");
+  assert.equal((await ask("ميزانيتي 500")).memory.budget.value, 50000);
+  const corrected = await ask("خلي ميزانيتي 300");
+  assert.equal(corrected.memory.budget.value, 30000);
+  assert.equal(corrected.context.serviceId, "color");
+  const advice = await ask("وش تنصحي");
+  assert.deepEqual(advice.reply.actions.map(a => a.id), ["blowdry", "nails"]);
+  assert.equal(advice.context.serviceId, "color");
+  assert.equal(advice.memory.consent, null);
+});
+
+for (const question of ["في صبغه ب 300", "في عندكم صبغة ب 300 ريال ؟", "عندكم صبغة بـ٣٠٠؟"]) {
+  test("dye limit without catalog ids: " + question, async () => {
+    const { ask } = budgetChat();
+    await ask("ابغى اصبغ شعري");
+    await ask("شعري طويل وبدون سحب لون");
+    await ask("ميزانيتي 300");
+    const answer = await ask(question);
+    assert.match(answer.reply.text, /ما لقيت صبغة/);
+    assert.equal(answer.context.serviceId, "color");
+    assert.equal(answer.memory.budget.value, 30000);
+    assert.deepEqual((await ask("ايوا")).reply.actions.map(a => a.id), ["blowdry", "nails"]);
+  });
+}
+
+test("dye price question includes exact boundary and excludes unsuitable lengths", async () => {
+  const { ask, catalog } = budgetChat();
+  await ask("ابغى اصبغ شعري");
+  await ask("شعري طويل وبدون سحب لون");
+  await ask("ميزانيتي 500");
+  catalog[0].price_halalas = 30000;
+  const result = await ask("في عندكم صبغة ب 300 ريال ؟");
+  assert.deepEqual(result.reply.actions.map(a => a.id), ["color"]);
+  assert.match(result.reply.actions[0].label, /300 ريال/);
+  assert.equal(result.memory.budget.value, 50000);
+});
+
+test("yes follows one-off price limit without replacing the saved budget or accepting price", async () => {
+  const { ask } = budgetChat();
+  await ask("ابغى اصبغ شعري");
+  await ask("شعري طويل وبدون سحب لون");
+  await ask("ميزانيتي 500");
+  await ask("في عندكم صبغة ب 80 ريال ؟");
+  const result = await ask("ايوا");
+  assert.deepEqual(result.reply.actions.map(a => a.id), ["nails"]);
+  assert.equal(result.memory.budget.value, 50000);
+  assert.equal(result.memory.priceAcceptance.status, "pending");
+  assert.equal(result.memory.consent, null);
+});
+
+function realDyeMenu() {
+  const session = budgetChat();
+  const { catalog } = session;
+  catalog.splice(1, 2);
+  for (const [id, name, price, duration] of [
+    ["brow", "صبغة حواجب", 30, 15],
+    ["brows", "تشقير وصبغة حواجب", 60, 35],
+    ["roots", "صبغة جذور", 150, 45],
+    ["synthetic", "صبغة شعر — اختبار فقط", 250, 90],
+    ["xs", "صبغة شعر قصير جداً", 300, 60],
+  ]) catalog.push({ ...catalog[0], id, name, price_halalas: price * 100, duration_minutes: duration });
+  return session;
+}
+
+test("live catalog never substitutes brow, roots, test or very short dye for long hair", async () => {
+  const { ask, catalog } = realDyeMenu();
+  await ask("ابغى اصبغ شعري");
+  await ask("شعري طويل وبدون سحب لون");
+  await ask("ميزانيتي 300");
+  catalog.push({ ...catalog[0], id: "bleach", name: "صبغة شعر طويل مع سحب لون", price_halalas: 26000 });
+  const result = await ask("في صبغة ب 300 ريال");
+  assert.match(result.reply.text, /ما لقيت صبغة/);
+  assert.equal(result.reply.actions.length, 0);
+  const options = await ask("ايوا");
+  assert.deepEqual(options.reply.actions.map(a => a.id), ["nails"]);
+  assert.equal(options.context.serviceId, "color");
+});
+
+test("fresh dye budget question asks for length and carries its ceiling into the answer", async () => {
+  const { ask } = realDyeMenu();
+  const prompt = await ask("في صبغة ب 300 ريال");
+  assert.match(prompt.reply.text, /طول شعرك/);
+  assert.equal(prompt.reply.actions.length, 0);
+  const result = await ask("شعري قصير جداً");
+  assert.deepEqual(result.reply.actions.map(a => a.id), ["xs"]);
+  assert.equal(result.memory.budget.value, null);
+  assert.equal(result.context.serviceId, null);
+});
+
+test("test-only service is not sent in the assistant catalog", async () => {
+  realDyeMenu();
+  const rows = await api.loadAssistantCatalog();
+  assert.ok(!rows.some(row => row.id === "synthetic"));
+  assert.ok(rows.some(row => row.id === "brow"));
+});
+
+test("agent protocol owns conversation, keeps preferences before selection and renders Core options", async () => {
+  const {catalog} = fixture();
+  catalog[0].name = "صبغة شعر طويل";
+  catalog[0].price_halalas = 70000;
+  catalog.push({...catalog[0],id:"light",name:"صبغة شعر طويل مع سحب لون",price_halalas:95000});
+  const interpret = async () => assert.fail("legacy interpreter reached");
+  const plans = [
+    {action:"reply",reply:"يا هلا!",clarification:"none"},
+    {action:"reply",reply:"وش طول شعرك؟",requestedService:"صبغة شعر",clarification:"hair_length"},
+    {action:"reply",reply:"مع سحب لون أو بدون؟",hairLength:"long",clarification:"bleaching"},
+    {action:"show_services",reply:"الصبغات المناسبة أعلى من ميزانيتك، تبغين بدائل؟",budgetHalalas:50000,maxPriceHalalas:50000,serviceIds:[],clarification:"recommendation"},
+    {action:"show_services",reply:"أكيد، هذي خيارات تناسبك.",serviceIds:["blowdry","nails"],maxPriceHalalas:50000,clarification:"none"},
+  ];
+  interpret.agent = async (text,history,rows,memory) => {
+    if (text === "ميزانيتي 500") {
+      assert.equal(memory.hairLength.value,"long");
+      assert.equal(memory.pendingClarification.kind,"bleaching");
+      assert.equal(rows.find(s=>s.id==="color").priceHalalas,70000);
+    }
+    if (text === "ايه") assert.equal(memory.budget.value,50000);
+    return {protocol:"agent-v1",...plans.shift()};
+  };
+  const chat=createAssistantConversation(api,interpret);
+  for (const q of ["igh","ابغى اصبغ شعري","شعري طويل","ميزانيتي 500","ايه"]) assert.equal(await chat.submit(q),null);
+  const result=chat.getSnapshot();
+  assert.equal(result.memory.budget.value,50000);
+  assert.equal(result.memory.attributes.hairLength.value,"long");
+  assert.equal(result.memory.pendingClarification,null);
+  assert.equal(result.context.serviceId,null);
+  assert.match(result.reply.text,/80.5 ريال/);
+  assert.deepEqual(result.reply.actions.map(a=>a.id),["blowdry","nails"]);
+});
+
+test("agent availability reads Core, respects budget and requires verified handoff button", async () => {
+  const {catalog,calls}=fixture(); catalog[0].price_halalas=70000;
+  const interpret = async()=>assert.fail("legacy interpreter called");
+  const plans=[
+    {action:"check_availability",reply:"بشيك",serviceId:"color",date,period:"afternoon",budgetHalalas:30000},
+    {action:"check_availability",reply:"تمام",acceptPrice:true},
+  ];
+  interpret.agent=async()=>({protocol:"agent-v1",...plans.shift()});
+  const chat=createAssistantConversation(api,interpret);
+  assert.equal(await chat.submit("صبغة بكرة العصر وميزانيتي 300"),null);
+  assert.match(chat.getSnapshot().reply.text,/700 ريال/);
+  assert.equal(calls.some(([p])=>p.endsWith("/availability")),false);
+  assert.equal(await chat.submit("يناسبني"),null);
+  const state=chat.getSnapshot();
+  assert.equal(state.memory.priceAcceptance.status,"accepted");
+  assert.ok(state.reply.actions.some(a=>a.type==="staff"));
+  const staff=state.reply.actions.find(a=>a.type==="staff");
+  assert.equal(await chat.submit(staff),null);
+  const options=chat.getSnapshot().reply.actions.filter(a=>a.type==="booking");
+  assert.ok(options.length);
+  assert.ok(options.every(a=>a.time>="15:00"&&a.time<"18:00"));
+  const handoff=await chat.submit(options[0]);
+  assert.equal(handoff.serviceId,"color");
+  assert.equal(handoff.date,date);
+});
+
+test("agent failure explicitly reports unavailable and never runs legacy interpreter",async()=>{
+  fixture();
+  const interpret=async()=>assert.fail("legacy interpreter reached");
+  interpret.agent=async()=>({intents:["booking"]});
+  const chat=createAssistantConversation(api,interpret);
+  assert.equal(await chat.submit("هلا"),null);
+  assert.match(chat.getSnapshot().reply.text,/ما قدرت أتصل بالمساعد الذكي/);
+  assert.equal(chat.getSnapshot().context.serviceId,null);
+});
+
+test("reset invalidates in-flight agent result",async()=>{
+  fixture();
+  let release, started;
+  const begun=new Promise(resolve=>{started=resolve;});
+  const interpret=async()=>assert.fail();
+  interpret.agent=async()=>new Promise(resolve=>{release=resolve;started();});
+  const chat=createAssistantConversation(api,interpret);
+  const turn=chat.submit("test");
+  await begun;
+  chat.reset();
+  release({protocol:"agent-v1",action:"reply",reply:"stale"});
+  assert.equal(await turn,null);
+  assert.equal(chat.getSnapshot().messages.length,1);
 });

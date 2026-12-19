@@ -71,6 +71,13 @@ export type BookingReviewConsent = Readonly<{
 }>;
 export type AssistantConsent = AlternativeSearchConsent | BookingReviewConsent;
 
+export type PriceAcceptance = Readonly<{
+  serviceId: string;
+  priceHalalas: number;
+  budgetHalalas: number;
+  status: "pending" | "accepted";
+}>;
+
 export type ConversationLanguage = "ar" | "en" | "fr";
 
 export type RecommendationPreference =
@@ -120,6 +127,7 @@ export type AssistantConversationMemory = Readonly<{
   date: ScalarPreference<DatePreferenceValue>;
   time: ScalarPreference<TimePreferenceValue>;
   staff: ScalarPreference<StaffPreferenceValue>;
+  priceAcceptance: PriceAcceptance | null;
   consent: AssistantConsent | null;
 }>;
 
@@ -140,7 +148,10 @@ export type ConversationClassification = Readonly<{
   intent: ConversationIntent;
 }>;
 
+export type ConversationInterpretationSource = "gemini" | "legacy";
+
 export type ConversationTurnUpdate = Readonly<{
+  interpretationSource?: ConversationInterpretationSource;
   clearPreferences?: readonly ClearablePreference[];
   pendingClarification?: PendingClarification | null;
   serviceChanged?: boolean;
@@ -149,6 +160,7 @@ export type ConversationTurnUpdate = Readonly<{
   explicit?: ConversationFacts;
   inferred?: ConversationFacts;
   candidateServiceIds?: readonly string[];
+  priceAcceptance?: PriceAcceptance | null;
   consent?: AssistantConsent | null;
 }>;
 
@@ -173,6 +185,7 @@ export function createAssistantConversationMemory(): AssistantConversationMemory
     date: unknown(),
     time: unknown(),
     staff: unknown(),
+    priceAcceptance: null,
     consent: null,
   };
 }
@@ -472,7 +485,9 @@ export function applyConversationTurn(
   memory: AssistantConversationMemory,
   input: ConversationTurnUpdate,
 ): AssistantConversationMemory {
-  const classification = input.topic ?? classifyConversationUtterance(input.text);
+  const useLegacyParser = input.interpretationSource !== "gemini";
+  const classification = input.topic ??
+    (useLegacyParser ? classifyConversationUtterance(input.text) : null);
   let next: AssistantConversationMemory = {
     ...memory,
     ...(classification && { topic: classification.topic, intent: classification.intent }),
@@ -496,13 +511,21 @@ export function applyConversationTurn(
   const explicit: ConversationFacts = { ...input.explicit };
   const budgetHalalas = readBudgetHalalas(input.text);
   if (budgetHalalas !== null) explicit.budgetHalalas = budgetHalalas;
-  if (!informationalTopics.has(classification?.topic ?? memory.topic)) {
-    const hairLength = readHairLength(input.text);
-    const bleaching = readBleachPreference(input.text);
-    const period = readTimePeriod(input.text);
-    if (hairLength) explicit.hairLength = hairLength;
-    if (bleaching) explicit.bleaching = bleaching;
-    if (period) explicit.time = { exact: explicit.time?.exact ?? null, period };
+
+  if (useLegacyParser) {
+
+    if (!informationalTopics.has(classification?.topic ?? memory.topic)) {
+      const hairLength = readHairLength(input.text);
+      const bleaching = readBleachPreference(input.text);
+      const period = readTimePeriod(input.text);
+
+      if (hairLength) explicit.hairLength = hairLength;
+      if (bleaching) explicit.bleaching = bleaching;
+      if (period) explicit.time = {
+        exact: explicit.time?.exact ?? null,
+        period,
+      };
+    }
   }
 
   next = updateFacts(next, explicit, "explicit");
@@ -560,6 +583,42 @@ export function applyConversationTurn(
 
   for (const preference of input.clearPreferences ?? []) {
     next = clearConversationPreference(next, preference);
+  }
+
+  const priceScopeChanged =
+    input.serviceChanged ||
+    memory.budget.value !== next.budget.value ||
+    memory.requestedService.value?.serviceId !==
+      next.requestedService.value?.serviceId ||
+    input.clearPreferences?.some(value =>
+      value === "budget" ||
+      value === "requestedService" ||
+      value === "hairLength" ||
+      value === "bleaching"
+    );
+
+  if (priceScopeChanged) {
+    next = { ...next, priceAcceptance: null };
+  }
+
+  if (input.priceAcceptance !== undefined) {
+    const acceptance = input.priceAcceptance;
+
+    next = {
+      ...next,
+      priceAcceptance:
+        acceptance &&
+        acceptance.budgetHalalas === next.budget.value &&
+        acceptance.serviceId === next.requestedService.value?.serviceId &&
+        !input.clearPreferences?.some(value =>
+          value === "budget" ||
+          value === "requestedService" ||
+          value === "hairLength" ||
+          value === "bleaching"
+        )
+          ? acceptance
+          : null,
+    };
   }
 
   if (input.consent && !input.clearPreferences?.length) {
@@ -637,4 +696,47 @@ export function bookingReviewMatches(
   });
   return Boolean(expected && memory.consent?.action === "booking_review" &&
     memory.consent.id === expected.id);
+}
+
+
+export function resolvePriceAcceptance(
+  previous: PriceAcceptance | null,
+  scope: {
+    serviceId: string;
+    priceHalalas: number;
+    budgetHalalas: number | null;
+  },
+  explicitAcceptance = false,
+): PriceAcceptance | null {
+  const { serviceId, priceHalalas, budgetHalalas } = scope;
+
+  if (
+    !validToken(serviceId) ||
+    !Number.isSafeInteger(priceHalalas) ||
+    priceHalalas < 0 ||
+    budgetHalalas === null ||
+    !Number.isSafeInteger(budgetHalalas) ||
+    budgetHalalas <= 0 ||
+    budgetHalalas > maxHalalas ||
+    priceHalalas <= budgetHalalas
+  ) {
+    return null;
+  }
+
+  const sameScope =
+    previous?.serviceId === serviceId &&
+    previous.priceHalalas === priceHalalas &&
+    previous.budgetHalalas === budgetHalalas;
+
+  const accepted = sameScope && (
+    previous.status === "accepted" ||
+    (previous.status === "pending" && explicitAcceptance)
+  );
+
+  return {
+    serviceId,
+    priceHalalas,
+    budgetHalalas,
+    status: accepted ? "accepted" : "pending",
+  };
 }

@@ -1,3 +1,31 @@
+import type { AssistantConversationMemory } from "./assistantConversationContext";
+
+export function buildAIConversationMemory(memory: AssistantConversationMemory) {
+  return {
+    topic: memory.topic,
+    intent: memory.intent,
+    language: memory.language,
+    budget: memory.budget,
+    requestedService: memory.requestedService,
+    candidateServiceIds: memory.candidateServiceIds,
+    hairLength: memory.attributes.hairLength,
+    bleaching: memory.attributes.bleaching,
+    date: memory.date,
+    time: memory.time,
+    staff: {
+      status: memory.staff.status,
+      source: memory.staff.source,
+      value: memory.staff.value?.name ?? null,
+    },
+    recommendationPreferences: memory.recommendationPreferences,
+    pendingClarification: memory.pendingClarification
+      ? { kind: memory.pendingClarification.kind }
+      : null,
+  };
+}
+
+export type AIConversationMemory = ReturnType<typeof buildAIConversationMemory>;
+
 export type AIHistory = {
   role: 'user' | 'assistant';
   text: string;
@@ -10,11 +38,24 @@ export type AICatalog = {
   section: string;
 }[];
 
-export type AIInterpreter = (
+export type AgentCatalog = (AICatalog[number] & {
+  priceHalalas: number;
+  durationMin: number;
+  hairLength: string | null;
+  bleaching: string | null;
+})[];
+
+export type AssistantAgent = (
+  text: string, history: AIHistory, catalog: AgentCatalog,
+  memory: AIConversationMemory
+) => Promise<unknown>;
+
+export type AIInterpreter = ((
   text: string,
   history: AIHistory,
-  catalog?: AICatalog
-) => Promise<unknown>;
+  catalog?: AICatalog,
+  memory?: AIConversationMemory
+) => Promise<unknown>) & { agent?: AssistantAgent };
 
 let previewAccessCode: string | undefined;
 
@@ -39,7 +80,10 @@ export function localAssistantInterpreter(): AIInterpreter | undefined {
     return undefined;
   }
 
-  return async (text, history, catalog = []) => {
+  const request = async (
+    text: string, history: AIHistory, catalog: AICatalog = [],
+    memory?: AIConversationMemory, protocol?: "agent-v1"
+  ) => {
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json'
@@ -72,7 +116,9 @@ export function localAssistantInterpreter(): AIInterpreter | undefined {
             synthetic: true,
             text,
             history,
-            catalog
+            catalog,
+            memory,
+            protocol
           }),
           signal: AbortSignal.timeout(18000),
           cache: 'no-store'
@@ -95,4 +141,14 @@ export function localAssistantInterpreter(): AIInterpreter | undefined {
       return null;
     }
   };
+
+  const interpret: AIInterpreter = (text, history, catalog, memory) =>
+    request(text, history, catalog, memory);
+  // Local synthetic QA uses a distinct protocol. An explicit legacy flag lets
+  // developers compare the old behavior. Preview and production stay unchanged.
+  if (local && params.get("assistantLegacy") !== "1") {
+    interpret.agent = (text, history, catalog, memory) =>
+      request(text, history, catalog, memory, "agent-v1");
+  }
+  return interpret;
 }
