@@ -20,6 +20,8 @@ import {
   requiredId,
 } from './d1.js';
 import { AppError, normalizeError } from './errors.js';
+import { moyasarQA } from './moyasar-qa.js';
+import { moyasarWebhookPath, receiveMoyasarQA, retryMoyasarQA } from './moyasar-qa-webhook.js';
 import { readVerifiedPayrollSettlement, readPayrollSettlementOperation } from "./payroll-settlement-identity.js";
 import { getAuthContext } from './auth-context.js';
 import {
@@ -637,6 +639,10 @@ function match(url, method) {
   const servicePromoDeactivate = /^\/api\/core\/service-promo-prices\/([^/]+)\/deactivate$/.exec(path);
   if (servicePromoDeactivate && method === "POST") {
     return { name: "service-promo-deactivate", id: servicePromoDeactivate[1] };
+  }
+
+  if (path === "/api/core/client/moyasar-qa" && method === "POST") {
+    return { name: "client:moyasar-qa" };
   }
 
   const clientPortalRoutes = new Map([
@@ -1481,6 +1487,7 @@ async function dispatch(ctx, route, method, body, query, env) {
     "client:portal",
     "client:me",
     "client:bookings",
+    "client:moyasar-qa",
     "client:loyalty",
     "client:cashback",
     "client:offers",
@@ -1598,6 +1605,9 @@ async function dispatch(ctx, route, method, body, query, env) {
       if (method === "GET") return getSelfProfile(db, ctx.salonId, ctx.identity);
       if (method === "PATCH") return patchSelfProfile(db, ctx.salonId, ctx.identity, body);
       break;
+
+    case "client:moyasar-qa":
+      return moyasarQA(ctx, env, body);
 
     case "client:bookings":
       if (method === "GET") return listSelfBookings(db, ctx.salonId, ctx.identity);
@@ -5439,6 +5449,9 @@ function observeScheduledTask(task, promise) {
 }
 export default {
   async fetch(request, env, executionCtx) {
+    if (new URL(request.url).pathname === moyasarWebhookPath) {
+      return receiveMoyasarQA(request, env, executionCtx);
+    }
     const startedAt = Date.now();
     const requestId = normalizeRequestId(
       request.headers.get("X-Request-Id")
@@ -5492,6 +5505,8 @@ export default {
         !lifecycleAction &&
         !(method === "POST" && ["payroll-historical-settlements", "payroll-historical-settlement:void"].includes(route?.name)) &&
         (!route || !isPublicRoute(route, method)) &&
+        // This route owns a durable one-invoice-per-booking lock. Never cache checkout URLs.
+        route?.name !== "client:moyasar-qa" &&
         !(method === "POST" && ["/api/core/payments", "/api/core/refunds"].includes(url.pathname)) &&
         !(method === "POST" &&
           /^\/api\/(?:core\/)?packages\/purchase\/*$/.test(url.pathname)) &&
@@ -5702,6 +5717,9 @@ export default {
     return finalResponse;
   },
   async scheduled(event, env, ctx) {
+    if (env.SALON_ID === 'staging' && env.MOYASAR_QA_WEBHOOK_ENABLED === 'true') {
+      ctx.waitUntil(observeScheduledTask("moyasar_qa_retry", retryMoyasarQA(env)));
+    }
     const salonId = cleanText(env.SALON_ID) || "main";
 
     ctx.waitUntil(observeScheduledTask(

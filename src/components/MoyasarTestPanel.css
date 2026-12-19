@@ -1,0 +1,29 @@
+.mk-payment-qa {
+  margin: 1rem auto;
+  padding: 1rem;
+  max-width: 34rem;
+  background: white;
+  border: 1px solid #bbb;
+  border-radius: 16px;
+  text-align: start;
+  color: #171717;
+  line-height: 1.7;
+}
+.mk-payment-qa p { margin: 5px 0; font-size: .94rem; }
+.mk-payment-qa-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
+.mk-payment-qa-actions :is(a, button) {
+  flex: 1 1 auto;
+  padding: .6rem .85rem;
+  text-align: center;
+  font: inherit;
+  font-weight: 700;
+  border: 1px solid #171717;
+  border-radius: 10px;
+  min-height: 44px;
+  background: #171717;
+  color: white;
+  cursor: pointer;
+  text-decoration: none;
+}
+.mk-payment-qa-actions a + button { color: #171717; background: white; }
+.mk-payment-qa-actions button:disabled { opacity: .55; cursor: wait; }

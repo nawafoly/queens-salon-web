@@ -21,6 +21,7 @@ import {
 import { faWhatsapp } from "@fortawesome/free-brands-svg-icons";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import LoadingBrand from "../components/LoadingBrand";
+import MoyasarTestPanel from "../components/MoyasarTestPanel";
 import { readBookingTotalAmount } from "../helpers/bookingPaymentUtils";
 import { printPackageDocument } from "../components/packages/packageFormat";
 
@@ -1371,6 +1372,14 @@ export default function Success() {
           <h1 className="success-title">{heroTitle}</h1>
           {heroDesc ? <p className="success-subtitle">{heroDesc}</p> : null}
 
+
+          {import.meta.env.VITE_MOYASAR_QA_ENABLED === "true" &&
+            import.meta.env.VITE_FIREBASE_PROJECT_ID === "malikat-staging-tests-2026" &&
+            viewer && !viewer.isAnonymous && !isPackageReceipt && successMode === "created" &&
+            summary.bookingIds.length === 1 && views.length > 0 &&
+            views.every(row => row.publicId === firstMk) && /^MK-[0-9]{3,18}$/.test(firstMk) && (
+              <MoyasarTestPanel key={viewer.uid + ":" + firstMk} publicId={firstMk} />
+            )}
 
           {/* ✅ CTA واضح إذا Pending */}
           {!isConfirmed && (
