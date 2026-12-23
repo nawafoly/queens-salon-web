@@ -27,6 +27,7 @@ export type WorkZone = {
   lat: number;
   lng: number;
   radiusMeters: number;
+  ipRestricted?: boolean;
   active: boolean;
   createdAt?: any;
   updatedAt?: any;
@@ -89,6 +90,7 @@ function toWorkZone(id: string, raw: any): WorkZone {
     lat: safeNumber(raw?.lat ?? raw?.latitude, 0),
     lng: safeNumber(raw?.lng ?? raw?.longitude, 0),
     radiusMeters: Math.max(10, safeNumber(raw?.radiusMeters ?? raw?.radius, 100)),
+    ipRestricted: Boolean(raw?.ipRestricted),
     active: raw?.active !== false,
     createdAt: raw?.createdAt,
     updatedAt: raw?.updatedAt,
