@@ -9,6 +9,7 @@ export type CoreAttendanceWorkZone = {
   lat: number;
   lng: number;
   radiusMeters: number;
+  ipRestricted?: boolean;
   active: boolean;
   createdAt?: string | null;
   updatedAt?: string | null;
@@ -94,6 +95,7 @@ function normalizeZone(raw: any): CoreAttendanceWorkZone {
     lat: Number(raw?.center?.lat ?? raw?.lat ?? 0),
     lng: Number(raw?.center?.lng ?? raw?.lng ?? 0),
     radiusMeters: Math.max(10, Number(raw?.radiusMeters ?? raw?.radius_meters ?? 100) || 100),
+    ipRestricted: Boolean(cleanText(raw?.officeIp ?? raw?.office_ip)),
     active: raw?.active !== false && raw?.active !== 0,
     createdAt: cleanText(raw?.createdAt ?? raw?.created_at) || null,
     updatedAt: cleanText(raw?.updatedAt ?? raw?.updated_at) || null,
