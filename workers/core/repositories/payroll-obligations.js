@@ -1408,8 +1408,16 @@ export async function materializeRecurringPayrollObligations(db, salonId, employ
         sql: `INSERT OR IGNORE INTO employee_payroll_obligations
           (id, salon_id, employee_id, recurring_deduction_id, obligation_kind, source_type, source_ref,
            original_payroll_month, original_amount_halalas, remaining_amount_halalas, status, reason, note,
-           created_by_uid, created_by_email, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'recurring_deduction', ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?)`,
+           created_by_uid, created_by_email, created_at, updated_at,
+           labor_deduction_class, written_consent_reference, court_order_reference,
+           judicial_monthly_cap_bps, evidence_reference, compliance_classification_reason,
+           compliance_classified_by_uid, compliance_classified_by_email, compliance_classified_at)
+         SELECT ?, ?, ?, ?, ?, 'recurring_deduction', ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?,
+                labor_deduction_class, written_consent_reference, court_order_reference,
+                judicial_monthly_cap_bps, evidence_reference, compliance_classification_reason,
+                compliance_classified_by_uid, compliance_classified_by_email, compliance_classified_at
+           FROM employee_recurring_deductions
+          WHERE salon_id = ? AND employee_id = ? AND id = ?`,
         params: [
           obligationId,
           salonId,
@@ -1426,6 +1434,9 @@ export async function materializeRecurringPayrollObligations(db, salonId, employ
           actorInfo.email || recurring.created_by_email || null,
           now,
           now,
+          salonId,
+          employeeId,
+          recurring.id,
         ],
       },
       {

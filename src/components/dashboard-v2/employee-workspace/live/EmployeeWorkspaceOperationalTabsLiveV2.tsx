@@ -1882,7 +1882,7 @@ export function EmployeePayrollTabLiveV2({
           <DashboardFieldV2 id="employee-live-v2-other-allowances" label={t("بدلات أخرى")}>
             <DashboardNumberInputV2 id="employee-live-v2-other-allowances" className="dsv2-input" min="0" value={otherAllowances} disabled={readOnly} onChange={(event) => onOtherAllowancesChange(event.target.value)} />
           </DashboardFieldV2>
-          <DashboardFieldV2 id="employee-live-v2-work-days" label={t("أيام العمل")}>
+          <DashboardFieldV2 id="employee-live-v2-work-days" label={t("أيام الاحتساب المالي الشهرية")}>
             <DashboardNumberInputV2 id="employee-live-v2-work-days" className="dsv2-input" min="0" value={workDays} disabled={readOnly} onChange={(event) => onWorkDaysChange(event.target.value)} />
           </DashboardFieldV2>
           <DashboardFieldV2 id="employee-live-v2-daily-hours" label={t("ساعات اليوم")}>

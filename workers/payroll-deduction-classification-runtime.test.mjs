@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { Miniflare } from 'miniflare';
+import { materializeRecurringPayrollObligations } from './core/repositories/payroll-obligations.js';
 
 import {
   cancelPayrollDeductionCourtOverride,
@@ -45,22 +46,6 @@ async function setup() {
   });
   const db = await mf.getD1Database('CORE_DB');
 
-  await db.prepare(`CREATE TABLE employee_recurring_deductions (
-    id TEXT PRIMARY KEY, salon_id TEXT NOT NULL, employee_id TEXT NOT NULL,
-    deduction_kind TEXT NOT NULL, updated_at TEXT
-  )`).run();
-  await db.prepare(`CREATE TABLE employee_payroll_obligations (
-    id TEXT PRIMARY KEY, salon_id TEXT NOT NULL, employee_id TEXT NOT NULL,
-    recurring_deduction_id TEXT, obligation_kind TEXT NOT NULL,
-    source_type TEXT NOT NULL, source_ref TEXT, original_payroll_month TEXT NOT NULL,
-    original_amount_halalas INTEGER NOT NULL, remaining_amount_halalas INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'scheduled', updated_at TEXT
-  )`).run();
-  await db.prepare(`CREATE TABLE employee_payroll_obligation_installments (
-    id TEXT PRIMARY KEY, salon_id TEXT NOT NULL, obligation_id TEXT NOT NULL,
-    target_payroll_month TEXT NOT NULL, amount_halalas INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'scheduled'
-  )`).run();
   await db.prepare(`CREATE TABLE payroll_entries (
     id TEXT PRIMARY KEY, salon_id TEXT NOT NULL, employee_id TEXT NOT NULL,
     payroll_month TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft',
@@ -74,6 +59,7 @@ async function setup() {
   )`).run();
 
   for (const name of [
+    '0030_employee_payroll_obligations.sql',
     '0051_sa_payroll_deduction_compliance.sql',
     '0052_sa_payroll_deduction_classification_audit.sql',
   ]) {
@@ -96,8 +82,8 @@ test('obligation classification requires evidence and writes immutable audit his
   await db.prepare(`INSERT INTO employee_payroll_obligations (
     id, salon_id, employee_id, recurring_deduction_id, obligation_kind,
     source_type, source_ref, original_payroll_month,
-    original_amount_halalas, remaining_amount_halalas, status, updated_at
-  ) VALUES ('ob-1','main','emp-1',NULL,'loan','manual','loan-1','2026-08',10000,10000,'scheduled','2026-08-01')`).run();
+    original_amount_halalas, remaining_amount_halalas, status, updated_at, reason, created_at
+  ) VALUES ('ob-1','main','emp-1',NULL,'loan','manual','loan-1','2026-08',10000,10000,'scheduled','2026-08-01','Test reason','2026-08-01')`).run();
 
   await assert.rejects(
     () => classifyPayrollObligationDeduction(db, 'main', 'ob-1', {
@@ -125,11 +111,11 @@ test('recurring classification propagates only to open linked obligations', asyn
   const { mf, db } = await setup();
   t.after(() => mf.dispose());
 
-  await db.prepare("INSERT INTO employee_recurring_deductions (id,salon_id,employee_id,deduction_kind,updated_at) VALUES ('rec-1','main','emp-1','private','2026-08-01')").run();
+  await db.prepare("INSERT INTO employee_recurring_deductions (id,salon_id,employee_id,deduction_kind,updated_at,title,amount_halalas,start_payroll_month,reason,created_at) VALUES ('rec-1','main','emp-1','private','2026-08-01','Test',5000,'2026-08','Test reason','2026-08-01')").run();
   await db.prepare(`INSERT INTO employee_payroll_obligations (
     id,salon_id,employee_id,recurring_deduction_id,obligation_kind,source_type,source_ref,
-    original_payroll_month,original_amount_halalas,remaining_amount_halalas,status,updated_at
-  ) VALUES ('ob-rec','main','emp-1','rec-1','private','recurring_deduction','rec-1','2026-08',5000,5000,'scheduled','2026-08-01')`).run();
+    original_payroll_month,original_amount_halalas,remaining_amount_halalas,status,updated_at,reason,created_at
+  ) VALUES ('ob-rec','main','emp-1','rec-1','private','recurring_deduction','rec-1','2026-08',5000,5000,'scheduled','2026-08-01','Test reason','2026-08-01')`).run();
 
   const recurring = await classifyRecurringPayrollDeduction(db, 'main', 'rec-1', {
     laborDeductionClass: 'other_with_written_consent',
@@ -149,8 +135,8 @@ test('canonical attendance wage-adjustment classification cannot be relabeled as
 
   await db.prepare(`INSERT INTO employee_payroll_obligations (
     id,salon_id,employee_id,recurring_deduction_id,obligation_kind,source_type,source_ref,
-    original_payroll_month,original_amount_halalas,remaining_amount_halalas,status,updated_at
-  ) VALUES ('ob-att','main','emp-1',NULL,'attendance_missing_hours','attendance','att-ref','2026-07',5000,5000,'scheduled','2026-08-01')`).run();
+    original_payroll_month,original_amount_halalas,remaining_amount_halalas,status,updated_at,reason,created_at
+  ) VALUES ('ob-att','main','emp-1',NULL,'attendance_missing_hours','attendance','att-ref','2026-07',5000,5000,'scheduled','2026-08-01','Test reason','2026-08-01')`).run();
 
   await assert.rejects(
     () => classifyPayrollObligationDeduction(db, 'main', 'ob-att', {
@@ -200,4 +186,34 @@ test('court override is explicit, idempotent, cancelable and locked after payrol
     }, actor),
     { code: 'core_payroll:deduction_override_payroll_locked' }
   );
+});
+
+
+test('new recurring obligations inherit classification and remain idempotent', async (t) => {
+  const { mf, db } = await setup();
+  t.after(() => mf.dispose());
+  for (const [id, salon, employee] of [['rec-new', 'main', 'emp-1'], ['rec-other', 'other', 'emp-1'], ['rec-employee', 'main', 'emp-2'], ['rec-unclassified', 'main', 'emp-1']]) {
+    await db.prepare(`INSERT INTO employee_recurring_deductions
+      (id,salon_id,employee_id,title,deduction_kind,amount_halalas,start_payroll_month,reason,created_at,updated_at)
+      VALUES (?,?,?,'Test deduction','private',5000,'2026-08','Test reason','2026-08-01','2026-08-01')`).bind(id,salon,employee).run();
+  }
+  const source = await classifyRecurringPayrollDeduction(db, 'main', 'rec-new', {
+    laborDeductionClass: 'other_with_written_consent',
+    writtenConsentReference: 'consent-test',
+    reason: 'Verified test consent',
+  }, actor);
+  await materializeRecurringPayrollObligations(db, 'main', 'emp-1', '2026-08', actor);
+  await materializeRecurringPayrollObligations(db, 'main', 'emp-1', '2026-08', actor);
+  const { results } = await db.prepare('SELECT * FROM employee_payroll_obligations ORDER BY recurring_deduction_id').all();
+  assert.equal(results.length, 2);
+  const row = results.find((item) => item.recurring_deduction_id === 'rec-new');
+  assert.ok(row);
+  for (const key of ['labor_deduction_class','written_consent_reference','court_order_reference','judicial_monthly_cap_bps','evidence_reference','compliance_classification_reason','compliance_classified_by_uid','compliance_classified_by_email','compliance_classified_at']) {
+    assert.equal(row[key], source[key], key);
+  }
+  assert.equal(row.labor_deduction_class, 'other_with_written_consent');
+  assert.equal(row.written_consent_reference, 'consent-test');
+  assert.equal(results.find((item) => item.recurring_deduction_id === 'rec-unclassified').labor_deduction_class, null);
+  const count = await db.prepare('SELECT COUNT(*) AS n FROM employee_payroll_obligation_installments').first();
+  assert.equal(count.n, 2);
 });

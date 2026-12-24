@@ -5185,6 +5185,11 @@ function DashboardEmployeesContent() {
       return;
     }
 
+    if (payrollSettingsPreview.workDays <= 0) {
+      rejectSave("حدد أيام الاحتساب المالي الشهرية للراتب. هذا الإعداد مستقل عن جدول الدوام والإجازة الأسبوعية.");
+      return;
+    }
+
     setPayrollSettingsSaving(true);
     setErrorMsg("");
     try {
@@ -8439,7 +8444,7 @@ function DashboardEmployeesContent() {
           : 0;
     const missing: string[] = [];
     if (baseSalaryRiyals <= 0) missing.push("الراتب الأساسي غير محدد");
-    if (workDays <= 0) missing.push("أيام العمل غير محددة");
+    if (workDays <= 0) missing.push("أيام الاحتساب المالي الشهرية غير محددة");
     if (computedMonthlyHours <= 0) missing.push("ساعات العمل غير محددة");
     if (!payrollSocialInsuranceCategory) missing.push("تصنيف التأمينات غير محدد");
     if (!cleanText(payrollSocialInsuranceEffectiveFrom)) {
