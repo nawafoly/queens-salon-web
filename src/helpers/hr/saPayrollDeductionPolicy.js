@@ -163,6 +163,7 @@ export function evaluateSaPayrollDeductionCompliance(input = {}) {
             severity: 'blocking',
             itemId: item.id,
             capHalalas: itemCap,
+            excessHalalas: item.amountHalalas - itemCap,
           });
         }
         break;
@@ -204,6 +205,7 @@ export function evaluateSaPayrollDeductionCompliance(input = {}) {
       code: 'employer_loan_deduction_cap_exceeded',
       severity: 'blocking',
       capHalalas: employerLoanCapHalalas,
+      excessHalalas: employerLoanHalalas - employerLoanCapHalalas,
     });
   }
 
@@ -265,7 +267,12 @@ export function evaluateCanonicalAggregateDeductionCap(input) {
   const totalCapBps = input.activeCourtOverrideBps ?? SA_LABOR_LIMITS.generalDeductionCapBps;
   const totalCapHalalas = Math.floor(capBaseHalalas * totalCapBps / 10000);
   const excessHalalas = Math.max(0, totalProtectedHalalas - totalCapHalalas);
-  return { ready: excessHalalas === 0, code: excessHalalas > 0
+  const classCapIssues = evaluateSaPayrollDeductionCompliance({
+    capBaseHalalas, salaryAdvanceDeductionHalalas: input.advancesHalalas,
+    items: input.items,
+  }).issues.filter(issue => ['employer_loan_deduction_cap_exceeded',
+    'judicial_deduction_cap_exceeded'].includes(issue.code));
+  return { classCapIssues, ready: excessHalalas === 0, code: excessHalalas > 0
     ? 'payroll_aggregate_deduction_cap_exceeded' : '', capBaseHalalas,
     totalProtectedHalalas, totalCapBps, totalCapHalalas, excessHalalas };
 }

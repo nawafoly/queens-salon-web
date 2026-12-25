@@ -3724,6 +3724,7 @@ export async function upsertPayrollEntry(db, salonId, data, actor = {}, options 
     manualDeductionsHalalas: canonicalManualDeductionsHalalas,
     advancesHalalas: canonicalAdvanceHalalas,
     activeCourtOverrideBps: courtOverride?.cap_bps ?? null,
+    items: canonicalDeductions,
   });
   const canonicalLegacyOtherDeductionsHalalas = 0;
   // Partial payroll deferral is a collection-timing adjustment only.

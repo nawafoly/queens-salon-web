@@ -205,6 +205,15 @@ export function payrollApprovalReadiness(entry = {}) {
         stage: "deduction",
       };
     }
+    const capIssue = Array.isArray(aggregate?.classCapIssues)
+      ? aggregate.classCapIssues.find(issue => ["employer_loan_deduction_cap_exceeded", "judicial_deduction_cap_exceeded"].includes(issue?.code))
+      : null;
+    if (capIssue) {
+      const label = capIssue.code === "employer_loan_deduction_cap_exceeded" ? "استرداد قروض صاحب العمل" : "استقطاع الدين القضائي";
+      return { ready: false, code: `payroll_${capIssue.code}`,
+        message: `${label} يتجاوز الحد النظامي بمقدار ${(nonNegativeNumber(capIssue.excessHalalas) / 100).toFixed(2)} ريال.`,
+        stage: "deduction" };
+    }
     const deductions = Array.isArray(source.deductions) ? source.deductions : [];
     for (const item of deductions) {
       if (cleanText(item?.kind) !== "payroll_obligation" &&

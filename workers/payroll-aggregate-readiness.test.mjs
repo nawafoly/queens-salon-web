@@ -15,3 +15,16 @@ test('canonical court override raises cap; zero wage permits zero deductions onl
   assert.equal(evaluate({...base, grossSalaryHalalas: 0}).ready, false);
   assert.equal(evaluate({...base, grossSalaryHalalas: 0, insuranceDeductionHalalas: 0, manualDeductionsHalalas: 0, advancesHalalas: 0}).ready, true);
 });
+
+test('loan cap combines advances and classified installments without using aggregate override', () => {
+  const result = evaluate({...base, activeCourtOverrideBps: 8000, items: [
+    {laborDeductionClass: 'employer_loan', amountHalalas: 8001},
+  ]});
+  assert.equal(result.classCapIssues[0].code, 'employer_loan_deduction_cap_exceeded');
+  assert.equal(result.classCapIssues[0].excessHalalas, 1);
+});
+test('judicial cap follows each documented judgment, including explicit higher cap', () => {
+  const item = {laborDeductionClass: 'judicial_debt', courtOrderReference: 'test-order', amountHalalas: 45001};
+  assert.equal(evaluate({...base, items: [item]}).classCapIssues[0].excessHalalas, 1);
+  assert.equal(evaluate({...base, items: [{...item, judicialMonthlyCapBps: 3000}]}).classCapIssues.length, 0);
+});

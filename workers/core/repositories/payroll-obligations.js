@@ -1526,6 +1526,9 @@ function deductionDtoFromActual(row) {
     status: row.status,
     sequenceNo: Number(row.sequence_no || 0),
     synthetic: false,
+    laborDeductionClass: row.labor_deduction_class,
+    courtOrderReference: row.court_order_reference,
+    judicialMonthlyCapBps: row.judicial_monthly_cap_bps,
     deductionReadiness: obligationDeductionReadiness({ ...row, source_ref: row.obligation_source_ref }),
   };
 }
@@ -1576,6 +1579,9 @@ async function syntheticRecurringDeductions(db, salonId, employeeId, payrollMont
       status: 'scheduled',
       sequenceNo: 1,
       synthetic: true,
+      laborDeductionClass: recurring.labor_deduction_class,
+      courtOrderReference: recurring.court_order_reference,
+      judicialMonthlyCapBps: recurring.judicial_monthly_cap_bps,
       deductionReadiness: obligationDeductionReadiness({ ...recurring, source_ref: recurring.id }),
     });
   }
