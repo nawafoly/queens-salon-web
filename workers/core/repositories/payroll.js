@@ -1,3 +1,4 @@
+import { evaluateCanonicalAggregateDeductionCap } from '../../../src/helpers/hr/saPayrollDeductionPolicy.js';
 import { payrollSettlementFingerprint, buildPayrollSettlementOperationStatement, readPayrollSettlementOperation, matchesPayrollSettlementOperation, payrollSettlementCompletionStatements } from "../payroll-settlement-identity.js";
 import { classifyPayrollConstraintError } from "../errors.js";
 import { calculateAttendanceMinutePolicy } from "../../../src/helpers/hr/attendancePolicyMath.js";
@@ -3709,6 +3710,21 @@ export async function upsertPayrollEntry(db, salonId, data, actor = {}, options 
     authority.allowancesHalalas +
     canonicalManualAdditionsHalalas +
     authority.overtimeValueHalalas;
+  const courtOverride = await dbFirst(db,
+    `SELECT MAX(max_total_deduction_bps) AS cap_bps
+       FROM employee_payroll_deduction_overrides
+      WHERE salon_id = ? AND employee_id = ? AND payroll_month = ?
+        AND status = 'active' AND TRIM(labor_court_reference) <> ''`,
+    [salonId, employeeId, payrollMonth]);
+  const aggregateDeductionReadiness = evaluateCanonicalAggregateDeductionCap({
+    grossSalaryHalalas: canonicalGrossSalaryHalalas,
+    absenceDeductionHalalas: authority.absenceDeductionHalalas,
+    missingHoursDeductionHalalas: authority.missingHoursDeductionHalalas,
+    insuranceDeductionHalalas: authority.insuranceDeductionHalalas,
+    manualDeductionsHalalas: canonicalManualDeductionsHalalas,
+    advancesHalalas: canonicalAdvanceHalalas,
+    activeCourtOverrideBps: courtOverride?.cap_bps ?? null,
+  });
   const canonicalLegacyOtherDeductionsHalalas = 0;
   // Partial payroll deferral is a collection-timing adjustment only.
   // Statutory deductions (including GOSI/social insurance) are never part of
@@ -3805,6 +3821,7 @@ export async function upsertPayrollEntry(db, salonId, data, actor = {}, options 
     netSalaryHalalas: canonicalNetSalaryHalalas,
     finalSalaryHalalas: canonicalNetSalaryHalalas,
     scheduleSnapshot: {
+      aggregateDeductionReadiness,
       workDays: authority.workDays,
       monthlyHours: authority.monthlyHours,
       dailyScheduledHours: authority.dailyScheduledHours,

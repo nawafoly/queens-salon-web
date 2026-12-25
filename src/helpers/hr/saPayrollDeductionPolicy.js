@@ -254,3 +254,18 @@ export function evaluateSaPayrollDeductionCompliance(input = {}) {
     issues,
   });
 }
+
+// Mirrors the aggregate approval trigger in migration 0051. The Core caller
+// supplies canonical amounts and the active, evidenced court override only.
+export function evaluateCanonicalAggregateDeductionCap(input) {
+  const capBaseHalalas = Math.max(0, input.grossSalaryHalalas -
+    input.absenceDeductionHalalas - input.missingHoursDeductionHalalas);
+  const totalProtectedHalalas = input.insuranceDeductionHalalas +
+    input.manualDeductionsHalalas + input.advancesHalalas;
+  const totalCapBps = input.activeCourtOverrideBps ?? SA_LABOR_LIMITS.generalDeductionCapBps;
+  const totalCapHalalas = Math.floor(capBaseHalalas * totalCapBps / 10000);
+  const excessHalalas = Math.max(0, totalProtectedHalalas - totalCapHalalas);
+  return { ready: excessHalalas === 0, code: excessHalalas > 0
+    ? 'payroll_aggregate_deduction_cap_exceeded' : '', capBaseHalalas,
+    totalProtectedHalalas, totalCapBps, totalCapHalalas, excessHalalas };
+}

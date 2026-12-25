@@ -43,6 +43,7 @@ export type PayrollEntryView = PayrollSnapshot & {
   id?: string;
   periodId?: string | null;
   saved: boolean;
+  aggregateDeductionReadiness?: unknown;
   absenceEntries?: PayrollAbsenceEntry[];
   approvedAt?: string | null;
   approvedByUid?: string | null;
@@ -1015,6 +1016,7 @@ export function normalizePayrollEntry(row: CorePayrollEntry): PayrollEntryView {
     finalSalaryHalalas:
       lateApprovedNetHalalas ??
       (numberValue(row.finalSalaryHalalas) + legacyCarryoverHalalas),
+    aggregateDeductionReadiness: scheduleSnapshot?.aggregateDeductionReadiness,
     payrollSetupComplete,
     payrollSetupMissing,
     monthlyHoursSource: setup.monthlyHoursSource,

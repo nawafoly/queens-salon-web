@@ -196,6 +196,15 @@ export function payrollApprovalReadiness(entry = {}) {
 
   // Locked historical snapshots are not reclassified using current evidence.
   if (!["approved", "paid"].includes(cleanText(source.status))) {
+    const aggregate = source.aggregateDeductionReadiness;
+    if (aggregate?.ready === false) {
+      return {
+        ready: false,
+        code: "payroll_aggregate_deduction_cap_exceeded",
+        message: `إجمالي الاستقطاعات يتجاوز الحد النظامي بمقدار ${(nonNegativeNumber(aggregate.excessHalalas) / 100).toFixed(2)} ريال.`,
+        stage: "deduction",
+      };
+    }
     const deductions = Array.isArray(source.deductions) ? source.deductions : [];
     for (const item of deductions) {
       if (cleanText(item?.kind) !== "payroll_obligation" &&

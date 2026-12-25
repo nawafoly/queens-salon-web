@@ -104,3 +104,13 @@ for (const [check, expected] of [
     assert.equal(payrollApprovalReadiness({ ...entry, status: "approved" }).ready, true);
   });
 }
+
+
+test("canonical aggregate cap blocks draft but preserves locked history", () => {
+  const entry = { ...readyPayroll, aggregateDeductionReadiness: { ready: false, excessHalalas: 123 } };
+  const result = payrollApprovalReadiness(entry);
+  assert.equal(result.code, "payroll_aggregate_deduction_cap_exceeded");
+  assert.match(result.message, /1\.23/);
+  assert.equal(payrollApprovalReadiness({ ...entry, status: "approved" }).ready, true);
+  assert.equal(payrollApprovalReadiness({ ...entry, status: "paid" }).ready, true);
+});
