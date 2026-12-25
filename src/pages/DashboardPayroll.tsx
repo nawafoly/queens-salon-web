@@ -636,20 +636,11 @@ function hasManualAdjustments(entry: PayrollEntryView) {
   return entry.additions.length > 0 || entry.deductions.length > 0;
 }
 
-function payrollOfficialExclusionReason(entry: PayrollEntryView) {
-  const exportReason = payrollExportExclusionReason(entry);
-  if (exportReason) return exportReason;
-
-  const readiness = payrollApprovalReadiness(
-    entry as unknown as Record<string, unknown>
-  );
-  return readiness.ready ? "" : readiness.message;
-}
+const payrollOfficialExclusionReason = payrollExportExclusionReason;
 
 function isPayrollOfficialExportEligible(entry: PayrollEntryView) {
   return !payrollOfficialExclusionReason(entry);
 }
-
 
 
 function DashboardPayrollContent() {

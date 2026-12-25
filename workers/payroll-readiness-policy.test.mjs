@@ -114,3 +114,8 @@ test("canonical aggregate cap blocks draft but preserves locked history", () => 
   assert.equal(payrollApprovalReadiness({ ...entry, status: "approved" }).ready, true);
   assert.equal(payrollApprovalReadiness({ ...entry, status: "paid" }).ready, true);
 });
+
+ test("explicit zero salary cannot pass shared approval readiness", () => {
+  assert.equal(payrollApprovalReadiness({...readyPayroll, baseSalaryHalalas: 0}).code, "payroll_setup_incomplete");
+  assert.equal(payrollApprovalReadiness({...readyPayroll, baseSalaryHalalas: 200000}).ready, true);
+});

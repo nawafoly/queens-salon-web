@@ -1,3 +1,4 @@
+import { payrollExportExclusionReason } from "./exportPayrollReport";
 import malikatLogo from "../../assets/images/ssunnamed.png";
 import {
   calculatePayrollAccrualView,
@@ -359,6 +360,12 @@ export function buildPayrollReportDataV2(
   input: PayrollReportV2Input
 ): ExportV2Report<PayrollExportRow> {
   const entries = Array.isArray(input.entries) ? input.entries : [];
+  if (!input.isForecast && !input.includeIncomplete) {
+    for (const entry of entries) {
+      const reason = payrollExportExclusionReason(entry);
+      if (reason) throw new Error(reason);
+    }
+  }
   const rows: PayrollExportRow[] = entries.map((entry) => {
     const accrual = calculatePayrollAccrualView(entry);
     const leaveCompensationHalalas = payrollLeaveCompensationHalalas(entry);
@@ -491,10 +498,10 @@ export function buildPayrollReportDataV2(
     reportCode: "HR-PAYROLL",
     title: input.isForecast
       ? "تقرير مسيرة الرواتب التقديري"
-      : "تقرير مسيرة الرواتب",
+      : input.includeIncomplete ? "تقرير مسيرة الرواتب — مراجعة داخلية غير معتمدة" : "تقرير مسيرة الرواتب",
     subtitle: input.isForecast
       ? "معاينة مستقبلية غير معتمدة؛ تعتمد القيم النهائية بعد بدء الفترة واحتساب الحضور."
-      : "ملخص تنفيذي واضح للمسيرة الشهرية؛ تفاصيل الحضور التشغيلية الكاملة متاحة في Excel وكشف الموظفة.",
+      : input.includeIncomplete ? "للمراجعة الداخلية فقط؛ لا يمثل مسيرة رسمية معتمدة." : "ملخص تنفيذي واضح للمسيرة الشهرية؛ تفاصيل الحضور التشغيلية الكاملة متاحة في Excel وكشف الموظفة.",
     summarySheetName: "ملخص الرواتب",
     detailsSheetName: "تفاصيل الرواتب",
     period: periodLabel(input.filters),
@@ -638,6 +645,10 @@ export function exportPayrollReportMobileExcelV2(input: PayrollReportV2Input) {
 export function buildPayrollPayslipDataV2(
   input: PayrollPayslipV2Input
 ): ExportV2Report<PayslipExportRow> {
+  if (!input.isForecast) {
+    const reason = payrollExportExclusionReason(input.entry);
+    if (reason) throw new Error(reason);
+  }
   const entry = input.entry;
   const accrual = calculatePayrollAccrualView(entry);
   const isLocked =

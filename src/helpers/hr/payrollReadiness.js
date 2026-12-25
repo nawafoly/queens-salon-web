@@ -152,7 +152,7 @@ export function payrollApprovalReadiness(entry = {}) {
     source.payrollSetupComplete ?? source.payroll_setup_complete
   );
 
-  if (!setupComplete) {
+  if (!setupComplete || (source.baseSalaryHalalas != null && !(Number(source.baseSalaryHalalas) > 0))) {
     return {
       ready: false,
       code: "payroll_setup_incomplete",

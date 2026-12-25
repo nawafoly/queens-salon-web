@@ -1347,6 +1347,7 @@ export async function updatePayrollEntryAdjustments(entry: PayrollEntryView) {
 export async function approvePayrollEntry(entry: PayrollEntryView) {
   assertPayrollEntryApprovalReady(entry);
   const saved = await savePayrollEntrySnapshot(entry);
+  assertPayrollEntryApprovalReady(saved);
   const CoreHrService = await coreHrService();
   return normalizePayrollEntry(await CoreHrService.approvePayrollEntry(saved.id!));
 }
@@ -1362,6 +1363,7 @@ export async function recordLatePayrollApproval(
   if (!entry.id || !entry.saved) {
     throw new Error("payroll_late_approval_entry_must_be_saved");
   }
+  assertPayrollEntryApprovalReady(entry);
   const CoreHrService = await coreHrService();
   return normalizePayrollEntry(
     await CoreHrService.recordLatePayrollApproval(entry.id, input)
