@@ -19,7 +19,7 @@ export type PayrollApprovalReadinessResult = {
   ready: boolean;
   code: string;
   message: string;
-  stage: "setup" | "attendance" | "gosi" | "ready";
+  stage: "setup" | "attendance" | "gosi" | "deduction" | "ready";
 };
 
 export function payrollApprovalReadiness(

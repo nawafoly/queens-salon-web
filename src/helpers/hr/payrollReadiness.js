@@ -194,6 +194,28 @@ export function payrollApprovalReadiness(entry = {}) {
     };
   }
 
+  // Locked historical snapshots are not reclassified using current evidence.
+  if (!["approved", "paid"].includes(cleanText(source.status))) {
+    const deductions = Array.isArray(source.deductions) ? source.deductions : [];
+    for (const item of deductions) {
+      if (cleanText(item?.kind) !== "payroll_obligation" &&
+          cleanText(item?.sourceType ?? item?.source_type) !== "payroll_obligation") continue;
+      const check = item?.deductionReadiness;
+      if (check?.ready === true) continue;
+      const code = cleanText(check?.code) || "obligation_compliance_refresh_required";
+      return {
+        ready: false,
+        code,
+        message: code === "deduction_legal_class_required"
+          ? "يوجد خصم غير مصنف نظاميًا. أكمل تصنيف الخصم قبل الاعتماد أو التصدير الرسمي."
+          : code === "obligation_compliance_refresh_required"
+            ? "تعذر التحقق من امتثال الخصومات. أعد حساب المسيرة من الخادم."
+            : "يوجد خصم يحتاج مستندًا أو مرجع إثبات قبل الاعتماد أو التصدير الرسمي.",
+        stage: "deduction",
+      };
+    }
+  }
+
   return {
     ready: true,
     code: "",

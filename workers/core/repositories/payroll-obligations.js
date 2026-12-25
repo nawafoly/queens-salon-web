@@ -14,6 +14,7 @@ import {
   requiredText,
 } from '../d1.js';
 import { AppError } from '../errors.js';
+import { evaluateSaPayrollDeductionCompliance } from '../../../src/helpers/hr/saPayrollDeductionPolicy.js';
 import {
   payrollDeductionClassificationEventStatement,
   payrollDeductionClassificationInput,
@@ -1464,13 +1465,32 @@ export async function materializeRecurringPayrollObligations(db, salonId, employ
   return recurringRows.map(recurringDto);
 }
 
+// Evaluate item-level compliance using canonical D1 evidence, not browser data.
+// Aggregate limits remain enforced by the approval transaction in D1.
+export function obligationDeductionReadiness(row) {
+  const result = evaluateSaPayrollDeductionCompliance({
+    capBaseHalalas: 1,
+    items: [{ ...row, trusted: true }],
+  });
+  const issue = result.issues.find((item) => [
+    'deduction_legal_class_required',
+    'employer_loan_reference_required',
+    'court_order_reference_required',
+    'written_consent_reference_required',
+    'deduction_evidence_reference_required',
+  ].includes(item.code));
+  return { ready: !issue, code: issue?.code || '' };
+}
+
 async function actualScheduledRows(db, salonId, employeeId, payrollMonth) {
   const employeeFilter = employeeId ? ' AND o.employee_id = ?' : '';
   return dbAll(
     db,
     `SELECT i.*, o.employee_id, o.recurring_deduction_id, o.obligation_kind, o.source_type AS obligation_source_type,
             o.source_ref AS obligation_source_ref, o.original_payroll_month, o.reason AS obligation_reason,
-            o.note AS obligation_note, o.status AS obligation_status, r.title AS recurring_title
+            o.note AS obligation_note, o.status AS obligation_status, r.title AS recurring_title,
+            o.labor_deduction_class, o.written_consent_reference,
+            o.court_order_reference, o.evidence_reference, o.judicial_monthly_cap_bps
        FROM employee_payroll_obligation_installments i
        JOIN employee_payroll_obligations o
          ON o.salon_id = i.salon_id AND o.id = i.obligation_id
@@ -1506,6 +1526,7 @@ function deductionDtoFromActual(row) {
     status: row.status,
     sequenceNo: Number(row.sequence_no || 0),
     synthetic: false,
+    deductionReadiness: obligationDeductionReadiness({ ...row, source_ref: row.obligation_source_ref }),
   };
 }
 
@@ -1555,6 +1576,7 @@ async function syntheticRecurringDeductions(db, salonId, employeeId, payrollMont
       status: 'scheduled',
       sequenceNo: 1,
       synthetic: true,
+      deductionReadiness: obligationDeductionReadiness({ ...recurring, source_ref: recurring.id }),
     });
   }
   return result;

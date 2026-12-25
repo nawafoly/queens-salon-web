@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { payrollAttendanceReadiness } from "../src/helpers/hr/payrollReadiness.js";
+import { payrollAttendanceReadiness, payrollApprovalReadiness } from "../src/helpers/hr/payrollReadiness.js";
 
 test("required attendance is ready only when link is confirmed and punches are complete", () => {
   const result = payrollAttendanceReadiness({
@@ -85,3 +85,22 @@ test("B03-F03 financial evidence supports canonical snake case",()=>{
   assert.equal(result.ready,false);
   assert.equal(result.code,"payroll_financial_evidence_conflict");
 });
+
+const readyPayroll = {
+  payrollSetupComplete: true,
+  attendanceSummary: { attendancePayrollMode: "exempt", attendancePayrollExemptionReason: "Documented" },
+  gosiSnapshot: { policyVersion: "v1", insuranceCategory: "configured" },
+  status: "draft",
+};
+for (const [check, expected] of [
+  [{ ready: false, code: "deduction_legal_class_required" }, false],
+  [{ ready: false, code: "written_consent_reference_required" }, false],
+  [undefined, false],
+  [{ ready: true, code: "" }, true],
+]) {
+  test(`canonical obligation readiness: ${JSON.stringify(check)}`, () => {
+    const entry = { ...readyPayroll, deductions: [{ kind: "payroll_obligation", deductionReadiness: check }] };
+    assert.equal(payrollApprovalReadiness(entry).ready, expected);
+    assert.equal(payrollApprovalReadiness({ ...entry, status: "approved" }).ready, true);
+  });
+}

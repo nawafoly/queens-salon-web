@@ -59,6 +59,28 @@ async function setup() {
       await db.prepare(statement).run();
     }
   }
+  // Keep the isolated settlement fixture aligned with the canonical
+  // compliance columns introduced by migrations 0051 and 0052.
+  for (const name of [
+    '0051_sa_payroll_deduction_compliance.sql',
+    '0052_sa_payroll_deduction_classification_audit.sql',
+  ]) {
+    const sql = await readFile(
+      new URL(`../migrations/core/${name}`, import.meta.url),
+      'utf8'
+    );
+    const statements = sql.match(
+      /ALTER\s+TABLE\s+(?:employee_recurring_deductions|employee_payroll_obligations)\s+ADD\s+COLUMN\s+[^;]+;/gi
+    ) || [];
+
+    const expectedCount = name.startsWith('0051') ? 10 : 8;
+    assert.equal(statements.length, expectedCount);
+
+    for (const statement of statements) {
+      await db.prepare(statement).run();
+    }
+  }
+
   return { mf, db };
 }
 
