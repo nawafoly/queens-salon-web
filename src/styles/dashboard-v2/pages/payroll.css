@@ -2684,3 +2684,65 @@ body > .dashboard-v2.payroll-modal-backdrop
 }
 
 /* MALIKAT_LATE_APPROVAL_MODAL_V3_20261010_END */
+
+/* Payroll Workspace V3 — presentation only */
+.dashboard-v2 .dsv2-payroll-page .payroll-v3-grid { font-variant-numeric: tabular-nums; }
+.dashboard-v2 .dsv2-payroll-page .payroll-v3-grid td,
+.dashboard-v2 .dsv2-payroll-page .payroll-v3-grid th { padding: 14px 12px; font-size: .82rem; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.dashboard-v2 .dsv2-payroll-page .payroll-v3-grid td > small { display: block; font-size: .72rem; margin-top: 5px; }
+.payroll-v3-name, .payroll-v3-amount { font: inherit; font-weight: 750; color: inherit; background: transparent; border: 0; padding: 4px 0; text-align: start; cursor: pointer; }
+.payroll-v3-name:hover, .payroll-v3-amount:hover { text-decoration: underline; }
+.payroll-v3-name:focus-visible, .payroll-v3-amount:focus-visible { outline: 2px solid #a47d20; outline-offset: 3px; }
+.payroll-v3-sort { display: flex; align-items: center; gap: 8px; font-size: .78rem; }
+.payroll-v3-sort select { font: inherit; padding: 8px; border: 1px solid #d6d9de; border-radius: 8px; background: white; color: #20242b; }
+.dashboard-v2 .dsv2-payroll-page .payroll-financial-grid { gap: 12px; }
+.dashboard-v2 .dsv2-payroll-page .payroll-financial-item { border: 1px solid var(--dsv2-border, #e4e7eb); border-radius: 12px; padding: 16px; font-variant-numeric: tabular-nums; }
+@media (min-width: 768px) {
+  .dashboard-v2 .dsv2-payroll-page .payroll-table-wrap { overflow: auto; max-height: 70vh; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid { min-width: 980px; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid :is(th,td):nth-child(n) { width: auto; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid :is(th,td):nth-child(1) { width: 19%; position: sticky; inset-inline-start: 0; background: var(--dsv2-surface, white); z-index: 2; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid :is(th,td):nth-child(5) { width: 15%; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid :is(th,td):nth-child(6) { width: 19%; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid thead th { position: sticky; top: 0; background: #f6f7f9; z-index: 3; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid thead th:first-child { z-index: 4; background: #f6f7f9; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid :is(th,td):last-child { position: static; }
+}
+@media (max-width: 767.98px) {
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid tbody td:nth-child(n) { position: static; width: 100%; display: block; padding: 10px 14px; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid tbody td:nth-child(n)::before { display: block; margin-bottom: 4px; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid tbody td:nth-child(1)::before { content: "الموظف"; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid tbody td:nth-child(2)::before { content: "الراتب الأساسي"; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid tbody td:nth-child(3)::before { content: "الاستحقاقات الإضافية"; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid tbody td:nth-child(4)::before { content: "الخصومات"; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid tbody td:nth-child(5)::before { content: "المستحق / المتوقع"; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid tbody td:nth-child(6)::before { content: "الجاهزية"; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid tbody td:nth-child(7)::before { content: "الحالة"; }
+  .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid tbody td:nth-child(8)::before { content: none; }
+}
+body > .dashboard-v2.payroll-v3-drawer-layer { display: flex; justify-content: flex-start; align-items: stretch; padding: 0; }
+body > .dashboard-v2.payroll-v3-drawer-layer .payroll-detail-modal { width: min(820px, 100vw); max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; overflow-y: auto; }
+
+/* MALIKAT payroll workspace V4 */
+.dashboard-v2 .payroll-workspace-v4 { --pw-ink:#171717; --pw-gold:#c5a052; gap:18px; }
+.dashboard-v2 .payroll-workspace-v4 [hidden] { display:none !important; }
+.dashboard-v2 .payroll-workspace-v4 .payroll-page-head { padding:18px 0 8px; margin:0; }
+.dashboard-v2 .payroll-v4-kpis { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }
+.dashboard-v2 .payroll-v4-kpis article { background:#fff; border:1px solid #e5e3df; border-radius:16px; padding:22px; display:grid; gap:12px; min-width:0; }
+.dashboard-v2 .payroll-v4-kpis article span { font-size:13px; color:#656565; font-weight:600; }
+.dashboard-v2 .payroll-v4-kpis article strong { font-size:clamp(18px,2vw,29px); font-variant-numeric:tabular-nums; color:#171717; }
+.dashboard-v2 .payroll-v4-kpis article small { color:#737373; font-size:12px; }
+.dashboard-v2 .payroll-v4-kpis article.is-net { background:#171717; border-color:#171717; }
+.dashboard-v2 .payroll-v4-kpis article.is-net strong { color:#f1d58e; }
+.dashboard-v2 .payroll-v4-kpis article.is-net span,.dashboard-v2 .payroll-v4-kpis article.is-net small { color:#eee; }
+.dashboard-v2 .payroll-v4-tabs { display:flex; gap:8px; border-bottom:1px solid #dedbd5; overflow-x:auto; }
+.dashboard-v2 .payroll-v4-tabs button { border:0; border-bottom:3px solid transparent; background:transparent; padding:15px 20px; font:inherit; font-weight:700; color:#666; white-space:nowrap; cursor:pointer; }
+.dashboard-v2 .payroll-v4-tabs button[aria-pressed=true] { border-color:#b68b38; color:#171717; background:#faf7ef; }
+.dashboard-v2 .payroll-v4-tabs button span { background:#eee9dd; border-radius:20px; padding:3px 8px; margin-inline-start:6px; }
+.dashboard-v2 .payroll-v4-financial-details { border:1px solid #e5e3df; border-radius:12px; background:#fff; }
+.dashboard-v2 .payroll-v4-financial-details > summary { padding:14px 18px; cursor:pointer; font-weight:700; }
+.dashboard-v2 .payroll-workspace-v4 .payroll-table-wrap { max-height:none; }
+.dashboard-v2 .payroll-workspace-v4 .payroll-table th { background:#f4f3f0; }
+.dashboard-v2 .payroll-workspace-v4 .payroll-table td { font-variant-numeric:tabular-nums; }
+@media(max-width:1000px){.dashboard-v2 .payroll-v4-kpis{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:480px){.dashboard-v2 .payroll-v4-kpis article{padding:12px;}.dashboard-v2 .payroll-v4-tabs button{padding:12px;}}

@@ -657,6 +657,8 @@ function DashboardPayrollContent() {
   const [month, setMonth] = useState(initial.month);
   const [employeeFilter, setEmployeeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [workspaceTab, setWorkspaceTab] = useState<"payroll" | "readiness" | "compliance">("payroll");
+  const [payrollSort, setPayrollSort] = useState("original");
   const [employees, setEmployees] = useState<CoreHrEmployee[]>([]);
   const [entries, setEntries] = useState<PayrollEntryView[]>([]);
   const [selectedEntry, setSelectedEntry] = useState<PayrollEntryView | null>(null);
@@ -924,6 +926,14 @@ function DashboardPayrollContent() {
       }),
     [employeeFilter, entries, payrollMonth, statusFilter]
   );
+
+  const orderedPayrollEntries = useMemo(() => {
+    const rows = [...visibleEntries];
+    if (payrollSort === "name") rows.sort((a, b) => a.employeeName.localeCompare(b.employeeName, "ar"));
+    if (payrollSort === "net") rows.sort((a, b) => Number(b.netSalaryHalalas || 0) - Number(a.netSalaryHalalas || 0));
+    if (payrollSort === "deductions") rows.sort((a, b) => Number(b.totalDeductionsHalalas || 0) - Number(a.totalDeductionsHalalas || 0));
+    return rows;
+  }, [visibleEntries, payrollSort]);
 
   const lateApprovalCandidates = useMemo(
     () =>
@@ -2065,7 +2075,7 @@ function DashboardPayrollContent() {
   };
 
   return (
-    <section className="dsv2-page dsv2-payroll-page payroll-page" dir="rtl">
+    <section className="dsv2-page dsv2-payroll-page payroll-page payroll-workspace-v4" dir="rtl">
       <header className="dsv2-page-head payroll-page-head">
         <div className="payroll-page-heading">
           <span className="dsv2-badge dsv2-badge--gold">نظام الرواتب</span>
@@ -2083,6 +2093,12 @@ function DashboardPayrollContent() {
         </button>
       </header>
 
+      <div className="payroll-v4-kpis">
+        <article><span>الرواتب الأساسية</span><strong>{formatPayrollMoney(summary.base)}</strong><small>{summary.count} موظف بالمسير</small></article>
+        <article><span>الخصومات</span><strong>{formatPayrollMoney(summary.deductions)}</strong><small>إجمالي خصومات الفترة</small></article>
+        <article><span>المستحق حتى اليوم</span><strong>{formatPayrollMoney(summary.earned)}</strong><small>حسب الفترة المحددة</small></article>
+        <article className="is-net"><span>الصافي المتوقع</span><strong>{formatPayrollMoney(summary.net)}</strong><small>{summary.exportReady} جاهز للتصدير</small></article>
+      </div>
       <section className="dsv2-card dsv2-card--padded payroll-control-panel">
         <div className="payroll-filter-grid">
           <label className="dsv2-field">
@@ -2269,14 +2285,58 @@ function DashboardPayrollContent() {
         <strong>{payrollPartialLabel}</strong>
       </div>
 
-      <PayrollComplianceWorkspace
-        employees={employees}
-        payrollMonth={payrollMonth}
-        canManage={canManage}
-      />
+
 
       {!canManage ? <div className="payroll-alert is-readonly">وضع قراءة فقط: يمكنك مراجعة الرواتب دون تعديلها.</div> : null}
 
+      {summary.incomplete > 0 || summary.gosiReview > 0 ? (
+        <div className="payroll-alert is-warning payroll-setup-warning" role="status">
+          <FiAlertTriangle />
+          <div>
+            <strong>يوجد موظفون يحتاجون استكمال إعداد الراتب أو GOSI قبل الاعتماد أو التصدير الرسمي.</strong>
+            <small>سبب النقص ظاهر داخل كل صف. الموظف المعفى من الحضور لا يحتاج ساعات شهر أو ساعات يومية.</small>
+          </div>
+        </div>
+      ) : null}
+
+      <details className="payroll-v4-financial-details"><summary>تفاصيل الملخص المالي ومطابقة المسيرة</summary>
+      <section className="dsv2-card payroll-financial-summary">
+        <div className="payroll-financial-head">
+          <div>
+            <span className="payroll-overview-eyebrow">الملخص المالي</span>
+            <h2>أرقام الفترة الحالية</h2>
+          </div>
+          <span className="dsv2-badge">{payrollMonth}</span>
+        </div>
+        <div className="payroll-financial-grid">
+          <div className="payroll-financial-item"><span>إجمالي الرواتب الأساسية</span><strong>{formatPayrollMoney(summary.base)}</strong></div>
+          <div className="payroll-financial-item"><span>البدلات التعاقدية</span><strong>{formatPayrollMoney(summary.allowances)}</strong></div>
+          <div className="payroll-financial-item is-positive"><span>الإضافات والمكافآت</span><strong>{formatPayrollMoney(summary.additions)}</strong></div>
+          <div className="payroll-financial-item is-positive"><span>الأوفر تايم</span><strong>{formatPayrollMoney(summary.overtime)}</strong></div>
+          <div className="payroll-financial-item"><span>تعويض رصيد الإجازات</span><strong>{formatPayrollMoney(summary.leaveCompensation)}</strong></div>
+          <div className="payroll-financial-item"><span>تسويات فترات سابقة (صافي)</span><strong>{summary.carryover > 0 ? "+" : summary.carryover < 0 ? "−" : ""}{formatPayrollMoney(Math.abs(summary.carryover))}</strong></div>
+          <div className="payroll-financial-item is-negative"><span>الخصومات</span><strong>{formatPayrollMoney(summary.deductions)}</strong></div>
+          <div className="payroll-financial-item is-accrued"><span>المستحق حتى اليوم</span><strong>{formatPayrollMoney(summary.earned)}</strong></div>
+          <div className="payroll-financial-item is-net"><span>الصافي المتوقع</span><strong>{formatPayrollMoney(summary.net)}</strong></div>
+        </div>
+        <p className="small text-muted">التسويات الموجبة تضاف للمستحقات، والتسويات السالبة مدرجة ضمن إجمالي الخصومات؛ لا تُخصم مرتين.</p>
+        {Math.abs(netReconciliationDifference) > 1 ? (
+          <div className="payroll-alert is-warning" role="alert">تعذر مطابقة صافي المسيرة مع البنود الظاهرة؛ فرق المطابقة: {formatPayrollMoney(Math.abs(netReconciliationDifference))}. يلزم فحص مصدر البنود قبل الاعتماد.</div>
+        ) : null}
+        <div className="payroll-status-strip" aria-label="حالات المسيرات">
+          <span>المسودات <strong>{summary.drafts}</strong></span>
+          <span>المعتمدة <strong>{summary.approved}</strong></span>
+          <span>المدفوعة <strong>{summary.paid}</strong></span>
+        </div>
+      </section>
+
+      </details>
+      <div className="payroll-v4-tabs" aria-label="أقسام إدارة الرواتب">
+        <button type="button" aria-pressed={workspaceTab === "payroll"} onClick={() => setWorkspaceTab("payroll")}>مسيرات الرواتب <span>{summary.count}</span></button>
+        <button type="button" aria-pressed={workspaceTab === "readiness"} onClick={() => setWorkspaceTab("readiness")}>الجاهزية والمراجعة <span>{summary.count - summary.exportReady}</span></button>
+        <button type="button" aria-pressed={workspaceTab === "compliance"} onClick={() => setWorkspaceTab("compliance")}>الامتثال والسلف</button>
+      </div>
+      <div hidden={workspaceTab !== "readiness"}>
       <section className="payroll-readiness-overview" aria-label="حالة جاهزية الرواتب">
         <div className="payroll-overview-head">
           <div>
@@ -2328,46 +2388,14 @@ function DashboardPayrollContent() {
         </div>
       </section>
 
-      <section className="dsv2-card payroll-financial-summary">
-        <div className="payroll-financial-head">
-          <div>
-            <span className="payroll-overview-eyebrow">الملخص المالي</span>
-            <h2>أرقام الفترة الحالية</h2>
-          </div>
-          <span className="dsv2-badge">{payrollMonth}</span>
-        </div>
-        <div className="payroll-financial-grid">
-          <div className="payroll-financial-item"><span>إجمالي الرواتب الأساسية</span><strong>{formatPayrollMoney(summary.base)}</strong></div>
-          <div className="payroll-financial-item"><span>البدلات التعاقدية</span><strong>{formatPayrollMoney(summary.allowances)}</strong></div>
-          <div className="payroll-financial-item is-positive"><span>الإضافات والمكافآت</span><strong>{formatPayrollMoney(summary.additions)}</strong></div>
-          <div className="payroll-financial-item is-positive"><span>الأوفر تايم</span><strong>{formatPayrollMoney(summary.overtime)}</strong></div>
-          <div className="payroll-financial-item"><span>تعويض رصيد الإجازات</span><strong>{formatPayrollMoney(summary.leaveCompensation)}</strong></div>
-          <div className="payroll-financial-item"><span>تسويات فترات سابقة (صافي)</span><strong>{summary.carryover > 0 ? "+" : summary.carryover < 0 ? "−" : ""}{formatPayrollMoney(Math.abs(summary.carryover))}</strong></div>
-          <div className="payroll-financial-item is-negative"><span>الخصومات</span><strong>{formatPayrollMoney(summary.deductions)}</strong></div>
-          <div className="payroll-financial-item is-accrued"><span>المستحق حتى اليوم</span><strong>{formatPayrollMoney(summary.earned)}</strong></div>
-          <div className="payroll-financial-item is-net"><span>الصافي المتوقع</span><strong>{formatPayrollMoney(summary.net)}</strong></div>
-        </div>
-        <p className="small text-muted">التسويات الموجبة تضاف للمستحقات، والتسويات السالبة مدرجة ضمن إجمالي الخصومات؛ لا تُخصم مرتين.</p>
-        {Math.abs(netReconciliationDifference) > 1 ? (
-          <div className="payroll-alert is-warning" role="alert">تعذر مطابقة صافي المسيرة مع البنود الظاهرة؛ فرق المطابقة: {formatPayrollMoney(Math.abs(netReconciliationDifference))}. يلزم فحص مصدر البنود قبل الاعتماد.</div>
-        ) : null}
-        <div className="payroll-status-strip" aria-label="حالات المسيرات">
-          <span>المسودات <strong>{summary.drafts}</strong></span>
-          <span>المعتمدة <strong>{summary.approved}</strong></span>
-          <span>المدفوعة <strong>{summary.paid}</strong></span>
-        </div>
-      </section>
-
-      {summary.incomplete > 0 || summary.gosiReview > 0 ? (
-        <div className="payroll-alert is-warning payroll-setup-warning" role="status">
-          <FiAlertTriangle />
-          <div>
-            <strong>يوجد موظفون يحتاجون استكمال إعداد الراتب أو GOSI قبل الاعتماد أو التصدير الرسمي.</strong>
-            <small>سبب النقص ظاهر داخل كل صف. الموظف المعفى من الحضور لا يحتاج ساعات شهر أو ساعات يومية.</small>
-          </div>
-        </div>
-      ) : null}
-
+      </div>
+      <div hidden={workspaceTab !== "compliance"}>
+      <PayrollComplianceWorkspace
+        employees={employees}
+        payrollMonth={payrollMonth}
+        canManage={canManage}
+      />      </div>
+      <div hidden={workspaceTab !== "payroll"} className="payroll-v4-table-panel">
       <section className="dsv2-table-card payroll-table-section">
         <header className="payroll-table-section__head">
           <div>
@@ -2376,6 +2404,14 @@ function DashboardPayrollContent() {
             <p className="dsv2-section-caption">تظهر المسيرات للموظفين المؤهلين حاليًا، وتبقى السجلات المعتمدة/المدفوعة التاريخية ظاهرة حتى بعد إيقاف الموظف. السجل غير المحفوظ يظهر كمعاينة آمنة حتى تضغط حفظ المسودات.</p>
           </div>
           <div className="payroll-table-counts">
+            <label className="payroll-v3-sort">ترتيب العرض
+              <select value={payrollSort} onChange={(event) => setPayrollSort(event.target.value)}>
+                <option value="original">الترتيب الأصلي</option>
+                <option value="name">الاسم</option>
+                <option value="net">الصافي المتوقع (الأعلى)</option>
+                <option value="deductions">الخصومات (الأعلى)</option>
+              </select>
+            </label>
             <span className="dsv2-badge">{visibleEntries.length} سجل</span>
             <span className="dsv2-badge dsv2-badge--success">
               {summary.exportReady}{" "}
@@ -2384,33 +2420,21 @@ function DashboardPayrollContent() {
           </div>
         </header>
         <div className="dsv2-table-scroll payroll-table-wrap">
-          <table className="dsv2-table payroll-table">
+          <table className="dsv2-table payroll-table payroll-v3-grid">
           <thead>
             <tr>
-              <th>الموظفة</th>
-              <th>الجاهزية</th>
-              <th>إعداد الراتب</th>
+              <th>الموظف</th>
               <th>الراتب الأساسي</th>
-              <th>البدلات التعاقدية</th>
-              <th>الإضافات والمكافآت</th>
-              <th>الأوفر تايم</th>
-              <th>تعويض رصيد الإجازات</th>
-              <th>تسويات فترات سابقة</th>
+              <th>الاستحقاقات الإضافية</th>
               <th>الخصومات</th>
               <th>المستحق / المتوقع</th>
+              <th>الجاهزية</th>
               <th>الحالة</th>
               <th>الإجراءات</th>
             </tr>
           </thead>
           <tbody>
-            {visibleEntries.map((entry) => {
-              const actions = payrollActionVisibility({
-                status: entry.status,
-                payrollSetupComplete: entry.payrollSetupComplete,
-                canManage,
-                role,
-              });
-              const missingLabels = setupMissingLabels(entry);
+            {orderedPayrollEntries.map((entry) => {
               const approvalReadiness = payrollApprovalReadiness(
                 entry as unknown as Record<string, unknown>
               );
@@ -2434,14 +2458,6 @@ function DashboardPayrollContent() {
                 : selectedPeriodExportExclusionReason(entry);
               const manualAdjustments = hasManualAdjustments(entry);
               const payrollMoney = calculatePayrollAccrualView(entry);
-              const attendanceObligationDeductionHalalas =
-                payrollAttendanceObligationDeductionTotal(entry.deductions || []);
-              const otherObligationDeductionHalalas =
-                payrollOtherObligationDeductionTotal(entry.deductions || []);
-              const manualDeductionHalalas = ordinaryManualDeductionsHalalas(entry);
-              const unclassifiedDeductionHalalas = payrollUnclassifiedDeductionsHalalas(entry);
-              const deferredAttendanceHalalas = attendanceDeferredAmountHalalas(entry);
-              const deferredAttendanceTarget = attendanceDeferralTargetMonth(entry);
               const rowState =
                 isFuturePayrollPeriod && exportEligible
                   ? "is-future"
@@ -2455,8 +2471,8 @@ function DashboardPayrollContent() {
               return (
                 <tr className={`payroll-row ${rowState}`} key={`${entry.employeeId}:${entry.payrollMonth}`}>
                   <td className="payroll-employee-cell">
-                    <strong>{entry.employeeName}</strong>
-                    <small>{entry.jobTitle || entry.employeeId}</small>
+                    <button type="button" className="payroll-v3-name" onClick={() => setSelectedEntry(entry)}>{entry.employeeName}</button>
+                    {entry.jobTitle ? <small>{entry.jobTitle}</small> : null}
                     <div className="payroll-row-badges">
                       <span className={`payroll-mini-badge ${entry.saved ? "is-saved" : "is-preview"}`}>
                         {entry.saved ? "محفوظ" : "معاينة غير محفوظة"}
@@ -2472,6 +2488,41 @@ function DashboardPayrollContent() {
                         description={payrollRowFeedback.message}
                         className="payroll-row-feedback"
                       />
+                    ) : null}
+                  </td>
+                  <td className="payroll-money-cell">
+                    <strong>{formatBaseSalary(entry)}</strong>
+                    {!entry.payrollSetupComplete ? (
+                      <small><a href={employeePayrollPath(entry)}>إعداد الراتب</a></small>
+                    ) : null}
+                  </td>
+                  <td className="payroll-money-cell is-positive">
+                    <button type="button" className="payroll-v3-amount" onClick={() => setSelectedEntry(entry)}>
+                      {formatPayrollMoney(Number(entry.allowancesHalalas || 0) + payrollOrdinaryAdditionsHalalas(entry) + Number(entry.overtimeValueHalalas || 0) + payrollLeaveCompensationHalalas(entry) + Math.max(0, payrollEntryCarryoverNetHalalas(entry)))}
+                    </button>
+                    <small>تفاصيل الاستحقاقات</small>
+                  </td>
+                  <td className="payroll-money-cell is-negative">
+                    <button type="button" className="payroll-v3-amount" onClick={() => setSelectedEntry(entry)}>{formatPayrollMoney(entry.totalDeductionsHalalas)}</button>
+                    <small>تفاصيل الخصومات</small>
+                  </td>
+                  <td className="payroll-net-cell">
+                    <button type="button" className="payroll-v3-amount" onClick={() => setSelectedEntry(entry)}>{formatSetupMoney(entry, payrollMoney.earnedToDateHalalas)}</button>
+                    {entry.payrollSetupComplete && approvalReadiness.stage === "gosi" ? (
+          <div className="payroll-alert is-warning">
+            <FiAlertTriangle />
+            <div>
+              <strong>إعداد GOSI غير جاهز لهذه الفترة.</strong>
+              <small>{approvalReadiness.message}</small>
+            </div>
+          </div>
+        ) : null}
+
+        {entry.payrollSetupComplete && payrollMoney.isPartial ? (
+                      <>
+                        <small>المتوقع {formatPayrollMoney(payrollMoney.expectedNetHalalas)}</small>
+                        <small>حتى {payrollMoney.completedThroughDate || "لم تبدأ الفترة"}</small>
+                      </>
                     ) : null}
                   </td>
                   <td className="payroll-readiness-cell">
@@ -2495,7 +2546,7 @@ function DashboardPayrollContent() {
                             ? "يحتاج إعداد راتب"
                             : gosiReview
                               ? "يحتاج إعداد GOSI"
-                              : "يحتاج مراجعة حضور"}
+                              : attendanceReview ? "يحتاج مراجعة حضور" : "يحتاج مراجعة"}
                     </span>
                     {payrollExempt ? <span className="payroll-mini-badge is-exempt">معفى من البصمة</span> : null}
                     {isFuturePayrollPeriod && exportEligible ? (
@@ -2506,62 +2557,8 @@ function DashboardPayrollContent() {
                     {attendanceReview ? (
                       <small className="payroll-readiness-reason">{attendanceReadiness.message || attendanceLinkLabel(entry)}</small>
                     ) : null}
-                    {(setupBlocked || gosiReview) && exclusionReason ? (
+                    {!exportEligible && !attendanceReview && exclusionReason ? (
                       <small className="payroll-readiness-reason">{exclusionReason}</small>
-                    ) : null}
-                  </td>
-                  <td className="payroll-setup-cell">
-                    <span className={`payroll-setup-badge ${entry.payrollSetupComplete ? "is-complete" : "is-incomplete"}`}>
-                      {entry.payrollSetupComplete ? "مكتمل" : "غير مكتمل"}
-                    </span>
-                    {!entry.payrollSetupComplete ? <small>{missingLabels.join("، ")}</small> : null}
-                  </td>
-                  <td className="payroll-money-cell">
-                    <strong>{formatBaseSalary(entry)}</strong>
-                    {!entry.payrollSetupComplete ? (
-                      <small><a href={employeePayrollPath(entry)}>إعداد الراتب</a></small>
-                    ) : null}
-                  </td>
-                  <td className="payroll-money-cell">{formatPayrollMoney(entry.allowancesHalalas)}</td>
-                  <td className="payroll-money-cell is-positive">{formatPayrollMoney(payrollOrdinaryAdditionsHalalas(entry))}</td>
-                  <td className="payroll-money-cell is-positive">{formatPayrollMoney(entry.overtimeValueHalalas)}</td>
-                  <td className="payroll-money-cell">{formatPayrollMoney(payrollLeaveCompensationHalalas(entry))}</td>
-                  <td className="payroll-money-cell"><strong>{payrollEntryCarryoverNetHalalas(entry) > 0 ? "+" : payrollEntryCarryoverNetHalalas(entry) < 0 ? "−" : ""}{formatPayrollMoney(Math.abs(payrollEntryCarryoverNetHalalas(entry)))}</strong></td>
-                  <td className="payroll-money-cell is-negative">
-                    <strong>{formatPayrollMoney(entry.totalDeductionsHalalas)}</strong>
-                    <small>غياب {formatPayrollMoney(entry.absenceDeductionHalalas)}</small>
-                    <small>نقص ساعات {formatPayrollMoney(entry.missingHoursDeductionHalalas)}</small>
-                    {Number(entry.insuranceDeductionHalalas || 0) > 0 ? <small>GOSI {formatPayrollMoney(entry.insuranceDeductionHalalas)}</small> : null}
-                    {Number(entry.advancesHalalas || 0) > 0 ? <small>سلف {formatPayrollMoney(entry.advancesHalalas)}</small> : null}
-                    {attendanceObligationDeductionHalalas > 0 ? (
-                      <small>خصم حضور (لم يخصم في الفترة السابقة) {formatPayrollMoney(attendanceObligationDeductionHalalas)}</small>
-                    ) : null}
-                    {otherObligationDeductionHalalas > 0 ? (
-                      <small>استقطاع مجدول {formatPayrollMoney(otherObligationDeductionHalalas)}</small>
-                    ) : null}
-                    {manualDeductionHalalas > 0 ? <small>يدوي {formatPayrollMoney(manualDeductionHalalas)}</small> : null}
-                    {unclassifiedDeductionHalalas > 0 ? <small>أخرى {formatPayrollMoney(unclassifiedDeductionHalalas)}</small> : null}
-                    {deferredAttendanceHalalas > 0 ? (
-                      <small>خصم حضور مؤجل (لا يخصم هذه الفترة) {formatPayrollMoney(deferredAttendanceHalalas)} · إلى {deferredAttendanceTarget || "شهر لاحق"}</small>
-                    ) : null}
-                  </td>
-                  <td className="payroll-net-cell">
-                    <strong>{formatSetupMoney(entry, payrollMoney.earnedToDateHalalas)}</strong>
-                    {entry.payrollSetupComplete && approvalReadiness.stage === "gosi" ? (
-          <div className="payroll-alert is-warning">
-            <FiAlertTriangle />
-            <div>
-              <strong>إعداد GOSI غير جاهز لهذه الفترة.</strong>
-              <small>{approvalReadiness.message}</small>
-            </div>
-          </div>
-        ) : null}
-
-        {entry.payrollSetupComplete && payrollMoney.isPartial ? (
-                      <>
-                        <small>المتوقع {formatPayrollMoney(payrollMoney.expectedNetHalalas)}</small>
-                        <small>حتى {payrollMoney.completedThroughDate || "لم تبدأ الفترة"}</small>
-                      </>
                     ) : null}
                   </td>
                   <td><span className={`payroll-status ${statusClass(entry.status)}`}>{STATUS_LABELS[entry.status] || entry.status}</span></td>
@@ -2585,6 +2582,8 @@ function DashboardPayrollContent() {
           ) : null}
         </div>
       </section>
+
+      </div>
 
       {actionMenu
         ? createPortal(
@@ -3897,7 +3896,7 @@ function PayrollDetailsModal({
     payrollOtherObligationDeductionTotal(entry.deductions || []);
   const unclassifiedDeductionHalalas = payrollUnclassifiedDeductionsHalalas(entry);
   return createPortal(
-    <div className="dashboard-v2 payroll-modal-backdrop" role="presentation" onMouseDown={onClose}>
+    <div className="dashboard-v2 payroll-modal-backdrop payroll-v3-drawer-layer" dir="rtl" role="presentation" onMouseDown={onClose}>
       <aside className="payroll-modal payroll-detail-modal dsv2-workflow-reference dsv2-workflow-reference--wide" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
         <header>
           <div>
