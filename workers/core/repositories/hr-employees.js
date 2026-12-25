@@ -493,6 +493,7 @@ export async function upsertHrEmployee(db, salonId, data, actor = {}) {
         existingEmployment?.payroll_deduction_method ??
         'hourly'
     ),
+    payroll_eligible: activeFlag(employmentInput.payrollEligible ?? employmentInput.payroll_eligible ?? existingEmployment?.payroll_eligible, 1),
     attendance_payroll_mode: attendancePayrollMode(
       employmentInput.attendancePayrollMode ??
         employmentInput.attendance_payroll_mode ??
@@ -847,7 +848,7 @@ export async function upsertHrEmployee(db, salonId, data, actor = {}) {
          contract_id, start_date, end_date, leave_balance, base_salary_halalas, housing_allowance_halalas,
          transportation_allowance_halalas, other_allowances_halalas, expected_work_days, expected_work_hours,
          daily_scheduled_hours, overtime_enabled, overtime_multiplier, payroll_deduction_method,
-         attendance_payroll_mode, attendance_payroll_exemption_reason,
+         payroll_eligible, attendance_payroll_mode, attendance_payroll_exemption_reason,
          social_insurance_category, social_insurance_effective_from, social_insurance_classification_note,
          gosi_wage_mode, gosi_contributory_wage_override_halalas, gosi_contributory_wage_override_reason,
          gcc_home_country_code, social_insurance_updated_by_uid, social_insurance_updated_by_email,
@@ -869,6 +870,7 @@ export async function upsertHrEmployee(db, salonId, data, actor = {}) {
         overtime_enabled = excluded.overtime_enabled,
         overtime_multiplier = excluded.overtime_multiplier,
         payroll_deduction_method = excluded.payroll_deduction_method,
+        payroll_eligible = excluded.payroll_eligible,
         attendance_payroll_mode = excluded.attendance_payroll_mode,
         attendance_payroll_exemption_reason = excluded.attendance_payroll_exemption_reason,
         social_insurance_category = excluded.social_insurance_category,

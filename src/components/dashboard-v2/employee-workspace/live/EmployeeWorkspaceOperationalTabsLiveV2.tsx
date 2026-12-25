@@ -1744,6 +1744,8 @@ export type EmployeePayrollTabLiveV2Props = {
   overtimeEnabled: boolean;
   overtimeMultiplier: string;
   deductionMethod: string;
+  payrollEligible: boolean;
+  onPayrollEligibleChange: (value: boolean) => void;
   attendancePayrollMode: "required" | "exempt";
   attendancePayrollExemptionReason: string;
   savingSettings: boolean;
@@ -1793,6 +1795,8 @@ export function EmployeePayrollTabLiveV2({
   overtimeEnabled,
   overtimeMultiplier,
   deductionMethod,
+  payrollEligible,
+  onPayrollEligibleChange,
   attendancePayrollMode,
   attendancePayrollExemptionReason,
   savingSettings,
@@ -1865,6 +1869,11 @@ export function EmployeePayrollTabLiveV2({
         </div>
       ) : null}
 
+      <WorkspaceCardV2 title="الخضوع لنظام الرواتب" description="مستقل عن البصمة وصلاحيات الحساب. تبقى الرواتب المعتمدة والمدفوعة محفوظة.">
+        <DashboardFieldV2 id="employee-payroll-eligibility" label={t("أهلية الرواتب")}>
+          <DashboardSelectV2 id="employee-payroll-eligibility" value={payrollEligible ? "enabled" : "disabled"} disabled={readOnly || savingSettings} options={[{value: "enabled", label: t("خاضع للرواتب")}, {value: "disabled", label: t("غير خاضع للرواتب") }]} onChange={value => onPayrollEligibleChange(value === "enabled")} />
+        </DashboardFieldV2>
+      </WorkspaceCardV2>
       <WorkspaceCardV2
         title="هيكل الراتب والدوام"
         description="الراتب الأساسي والبدلات محفوظة كعناصر مستقلة؛ إجمالي الراتب التعاقدي يُحسب تلقائيًا من مجموعها."

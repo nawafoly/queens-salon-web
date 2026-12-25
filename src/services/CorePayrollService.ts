@@ -1126,17 +1126,20 @@ export async function generatePayrollEntriesForMonths(input: {
     const employmentStatus = text(
       employment.employment_status ?? employment.employmentStatus
     ).toLowerCase();
+    if (Number(employment.payroll_eligible ?? employment.payrollEligible ?? 1) === 0) return false;
     if (profileStatus && profileStatus !== "active") return false;
     if (employmentStatus && employmentStatus !== "active") return false;
     return true;
   });
 
-  const rows: PayrollEntryView[] = [];
+  const rows: PayrollEntryView[] = currentEntries.filter(entry =>
+    monthKeys.includes(entry.payrollMonth) && isPayrollSnapshotLocked(entry.status) &&
+    (!input.employeeId || entry.employeeId === input.employeeId) &&
+    (!input.status || entry.status === input.status));
   for (const payrollMonth of monthKeys) {
     for (const employee of payrollEmployees) {
       const existing = existingMap.get(`${payrollMonth}|${employee.id}`);
       if (existing && isPayrollSnapshotLocked(existing.status)) {
-        if (!input.status || existing.status === input.status) rows.push(existing);
         continue;
       }
       let preview: PayrollEntryView;

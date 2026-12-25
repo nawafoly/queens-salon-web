@@ -98,6 +98,8 @@ type EmployeeStatsSectionProps = {
     overtimeEnabled: boolean;
     overtimeMultiplier: string;
     deductionMethod: PayrollDeductionMethodLiveV2;
+    payrollEligible: boolean;
+    onPayrollEligibleChange: (value: boolean) => void;
     attendancePayrollMode: "required" | "exempt";
     attendancePayrollExemptionReason: string;
     summary: PayrollSummary;
@@ -292,6 +294,8 @@ export default function EmployeeStatsSection({
           overtimeEnabled={payroll.overtimeEnabled}
           overtimeMultiplier={payroll.overtimeMultiplier}
           deductionMethod={payroll.deductionMethod}
+          payrollEligible={payroll.payrollEligible}
+          onPayrollEligibleChange={payroll.onPayrollEligibleChange}
           attendancePayrollMode={
             payroll.attendancePayrollMode
           }

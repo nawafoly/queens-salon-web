@@ -405,6 +405,9 @@ async function canonicalEmployment(db, salonId, employeeId, options = {}) {
     );
   }
 
+  if (options.allowInactive !== true && employment.payroll_eligible === 0) {
+    throw new AppError(409, 'core_payroll:employee_not_payroll_eligible');
+  }
   if (Number(employment.base_salary_halalas || 0) <= 0) {
     throw new AppError(409, 'core_payroll:employee_not_payroll_eligible');
   }
@@ -1510,17 +1513,7 @@ async function assertPayrollApprovalReady(
   if (options.validateCanonicalPolicy !== false) {
     const employment = await dbFirst(
       db,
-      `SELECT attendance_payroll_mode,
-              attendance_payroll_exemption_reason,
-              attendance_policy_authority,
-              employment_status,
-              base_salary_halalas,
-              housing_allowance_halalas,
-              transportation_allowance_halalas,
-              other_allowances_halalas,
-              updated_at,
-              social_insurance_category,
-              social_insurance_effective_from
+      `SELECT *
          FROM employee_employment
         WHERE salon_id = ?
           AND employee_id = ?
@@ -1538,7 +1531,7 @@ async function assertPayrollApprovalReady(
     const canonicalBaseSalaryHalalas = intMoney(
       employment.base_salary_halalas
     );
-    if (canonicalBaseSalaryHalalas <= 0) {
+    if (employment.payroll_eligible === 0 || canonicalBaseSalaryHalalas <= 0) {
       throw new AppError(409, 'core_payroll:employee_not_payroll_eligible');
     }
 
@@ -1833,6 +1826,9 @@ export async function upsertPayrollPeriod(db, salonId, data, actor = {}) {
 
 export async function listPayrollEntries(db, salonId, query = {}) {
   let rows = await dbAll(db, 'SELECT * FROM payroll_entries WHERE salon_id = ? ORDER BY payroll_month DESC, employee_id LIMIT 2000', [salonId]);
+  const employmentRows = await dbAll(db, 'SELECT * FROM employee_employment WHERE salon_id = ?', [salonId]);
+  const excluded = new Set(employmentRows.filter(row => row.payroll_eligible === 0).map(row => normalizeId(row.employee_id)));
+  rows = rows.filter(row => lockedStatus(row.status) || !excluded.has(normalizeId(row.employee_id)));
   const employeeId = normalizeId(query.employeeId || query.employee_id);
   const payrollMonth = cleanText(query.payrollMonth || query.payroll_month);
   const status = cleanText(query.status);

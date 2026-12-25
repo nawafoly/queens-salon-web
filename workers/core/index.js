@@ -2791,6 +2791,8 @@ async function dispatch(ctx, route, method, body, query, env) {
       }
       if (method === "POST") {
         requireAnyPermission(ctx, ["employees.create", "employees.manage"]);
+        const eligibilityInput = body.employment || body;
+        if (eligibilityInput.payrollEligible != null || eligibilityInput.payroll_eligible != null) requirePermission(ctx, "payroll.manage");
         return upsertHrEmployee(db, ctx.salonId, body, actorInfo);
       }
       if (method === "PATCH" && route.id) {
@@ -2800,6 +2802,13 @@ async function dispatch(ctx, route, method, body, query, env) {
           "payroll.manage",
           "attendance.leaves.manage",
         ]);
+        const eligibilityInput = body.employment || body;
+        if (eligibilityInput.payrollEligible != null || eligibilityInput.payroll_eligible != null) {
+          const current = await getHrEmployee(db, ctx.salonId, route.id);
+          const requested = eligibilityInput.payrollEligible ?? eligibilityInput.payroll_eligible;
+          const enabled = requested === true || requested === 1 || requested === "1" || requested === "true";
+          if (enabled !== (current.employment?.payroll_eligible !== 0)) requirePermission(ctx, "payroll.manage");
+        }
         return upsertHrEmployee(db, ctx.salonId, { ...body, id: route.id }, actorInfo);
       }
       break;

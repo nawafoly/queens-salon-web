@@ -2081,6 +2081,7 @@ function DashboardEmployeesContent() {
   const [payrollOvertimeEnabled, setPayrollOvertimeEnabled] = useState(false);
   const [payrollOvertimeMultiplier, setPayrollOvertimeMultiplier] = useState("1.5");
   const [payrollDeductionMethod, setPayrollDeductionMethod] = useState<"hourly" | "daily">("hourly");
+  const [payrollEligible, setPayrollEligible] = useState(true);
   const [payrollAttendanceMode, setPayrollAttendanceMode] =
     useState<"required" | "exempt">("required");
   const [
@@ -3518,6 +3519,7 @@ function DashboardEmployeesContent() {
     setPayrollOvertimeEnabled(false);
     setPayrollOvertimeMultiplier("1.5");
     setPayrollDeductionMethod("hourly");
+    setPayrollEligible(true);
     setPayrollAttendanceMode("required");
     setPayrollAttendanceExemptionReason("");
     setOvertimeMethod("hours_from_salary");
@@ -3717,6 +3719,7 @@ function DashboardEmployeesContent() {
     setPayrollDeductionMethod(
       payrollDeductionMethodSetting((x as any).payrollDeductionMethod ?? (x as any).payroll_deduction_method)
     );
+    setPayrollEligible(true);
     setPayrollAttendanceMode(
       payrollAttendanceModeSetting(
         (x as any).attendancePayrollMode ??
@@ -4130,6 +4133,7 @@ function DashboardEmployeesContent() {
         setPayrollDeductionMethod(
           payrollDeductionMethodSetting(employment.payroll_deduction_method ?? employment.payrollDeductionMethod)
         );
+        setPayrollEligible(Number(employment.payroll_eligible ?? employment.payrollEligible ?? 1) !== 0);
         setPayrollAttendanceMode(
           payrollAttendanceModeSetting(
             employment.attendance_payroll_mode ??
@@ -5155,6 +5159,18 @@ function DashboardEmployeesContent() {
 
 
 
+    if (!payrollEligible) {
+      setPayrollSettingsSaving(true);
+      try {
+        const existing = await CoreHrService.getEmployee(targetEmployeeId);
+        if (!existing) throw new Error("تعذر تحميل سجل الموظفة من Core.");
+        await CoreHrService.saveEmployee({ id: targetEmployeeId, employment: { payrollEligible: false }, enforceConcurrency: true, expectedUpdatedAt: existing.updatedAt });
+        if (isCurrentSaveContext()) setPayrollSaveNotice({ tone: "success", text: "تم استبعاد الحساب من مسيرات الرواتب دون تغيير سجلاته التاريخية." });
+      } catch (error) {
+        rejectSave(toFirestoreErrorMessage(error, "تعذر حفظ أهلية الرواتب."));
+      } finally { setPayrollSettingsSaving(false); }
+      return;
+    }
     if (!payrollSocialInsuranceCategory) {
       rejectSave("حدد تصنيف التأمينات الاجتماعية للموظفة قبل حفظ إعدادات الراتب.");
       return;
@@ -5217,6 +5233,7 @@ function DashboardEmployeesContent() {
         jobTitle: cleanText((currentEmployee as any).jobTitle || (currentEmployee as any).title || existingEmployment.job_title || existingEmployment.jobTitle),
         department: cleanText((currentEmployee as any).department || existingEmployment.department),
         // Preserve Core employment lifecycle; payroll cannot change it.
+        payrollEligible: true,
         baseSalaryHalalas,
         housingAllowanceHalalas,
         transportationAllowanceHalalas,
@@ -10222,6 +10239,8 @@ function DashboardEmployeesContent() {
                   overtimeEnabled: payrollOvertimeEnabled,
                   overtimeMultiplier: payrollOvertimeMultiplier,
                   deductionMethod: payrollDeductionMethod,
+                  payrollEligible,
+                  onPayrollEligibleChange: setPayrollEligible,
                   attendancePayrollMode:
                     payrollAttendanceMode,
                   attendancePayrollExemptionReason:
