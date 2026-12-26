@@ -342,7 +342,9 @@ type PayrollRowFeedback = {
 } | null;
 
 type PayrollPaymentControlDraft = {
-  mode: "pay-batch" | "unpay-batch" | "unpay-one";
+  mode: "pay-batch" | "pay-history" | "unpay-batch" | "unpay-one";
+  paymentDate?: string;
+  paidAmountRiyals?: string;
   entry: PayrollEntryView | null;
   reason: string;
 };
@@ -1293,12 +1295,30 @@ function DashboardPayrollContent() {
     });
   };
 
+  const openHistoricalPayment = (entry: PayrollEntryView) => {
+    setError("");
+    setPaymentControl({ mode: "pay-history", entry, reason: "", paymentDate: "", paidAmountRiyals: "" });
+  };
+
+  const historicalPaymentAmount = paymentControl?.mode === "pay-history" &&
+    /^\d+(?:\.\d{1,2})?$/.test(paymentControl.paidAmountRiyals || "")
+      ? Math.round(Number(paymentControl.paidAmountRiyals) * 100)
+      : null;
+  const historicalPaymentReady = paymentControl?.mode === "pay-history" &&
+    Boolean(paymentControl.paymentDate && paymentControl.reason.trim()) &&
+    paymentControl.paymentDate! >= (paymentControl.entry?.payrollMonth || "") + "-01" &&
+    paymentControl.paymentDate! <= riyadhTodayDateKey() &&
+    historicalPaymentAmount !== null &&
+    historicalPaymentAmount === paymentControl.entry?.netSalaryHalalas;
+
   const submitPaymentControl = async () => {
     if (!paymentControl || !canManage || !paymentControlTargets.length) {
       return;
     }
 
-    const reversing = paymentControl.mode !== "pay-batch";
+    const history = paymentControl.mode === "pay-history";
+    const reversing = paymentControl.mode === "unpay-batch" || paymentControl.mode === "unpay-one";
+    if (history && !historicalPaymentReady) return;
     const reason = paymentControl.reason.trim();
 
     if (reversing && !reason) {
@@ -1311,7 +1331,7 @@ function DashboardPayrollContent() {
         ? "pay-batch"
         : paymentControl.mode === "unpay-batch"
           ? "unpay-batch"
-          : `unpay:${paymentControl.entry?.employeeId || "entry"}`
+          : `${history ? "pay-history" : "unpay"}:${paymentControl.entry?.employeeId || "entry"}`
     );
     setError("");
 
@@ -1323,7 +1343,11 @@ function DashboardPayrollContent() {
       try {
         const saved = reversing
           ? await reversePayrollEntryPayment(target, reason)
-          : await markPayrollEntryPaid(target);
+          : await markPayrollEntryPaid(target, history ? {
+              paymentDate: paymentControl.paymentDate!,
+              paidNetHalalas: historicalPaymentAmount!,
+              reason,
+            } : undefined);
         nextEntries = replaceEntry(nextEntries, saved);
         successCount += 1;
       } catch (actionError: any) {
@@ -2756,6 +2780,19 @@ function DashboardPayrollContent() {
                         </button>
                       ) : null}
 
+                      {actions.showMarkPaid && ["owner", "admin", "hr", "accountant"].includes(String(role || "").trim().toLowerCase()) ? (
+                        <button
+                          type="button"
+                          disabled={!actions.canMarkPaid}
+                          onClick={() => {
+                            setActionMenu(null);
+                            openHistoricalPayment(entry);
+                          }}
+                        >
+                          تسجيل صرف سابق
+                        </button>
+                      ) : null}
+
                       {actions.showReopen ? (
                         <button
                           type="button"
@@ -3082,12 +3119,16 @@ function DashboardPayrollContent() {
             <header>
               <div>
                 <span>
-                  {paymentControl.mode === "pay-batch"
+                  {paymentControl.mode === "pay-history"
+                    ? "توثيق صرف تم بالفعل"
+                    : paymentControl.mode === "pay-batch"
                     ? "تأكيد تنفيذ الدفع"
                     : "تصحيح تسجيل الدفع"}
                 </span>
                 <h2>
-                  {paymentControl.mode === "pay-batch"
+                  {paymentControl.mode === "pay-history"
+                    ? `تسجيل صرف سابق — ${paymentControl.entry?.employeeName || ""}`
+                    : paymentControl.mode === "pay-batch"
                     ? "تسجيل دفع المسيرة"
                     : paymentControl.mode === "unpay-batch"
                       ? "إلغاء تسجيل دفع المسيرة"
@@ -3106,12 +3147,12 @@ function DashboardPayrollContent() {
             <div
               className={
                 "payroll-payment-control-summary " +
-                (paymentControl.mode === "pay-batch"
+                (paymentControl.mode === "pay-batch" || paymentControl.mode === "pay-history"
                   ? "is-pay"
                   : "is-reversal")
               }
             >
-              {paymentControl.mode === "pay-batch" ? (
+              {paymentControl.mode === "pay-batch" || paymentControl.mode === "pay-history" ? (
                 <FiDollarSign />
               ) : (
                 <FiUnlock />
@@ -3128,7 +3169,33 @@ function DashboardPayrollContent() {
               </div>
             </div>
 
-            {paymentControl.mode === "pay-batch" ? (
+            {paymentControl.mode === "pay-history" ? (
+              <>
+                <div className="payroll-payment-control-note">
+                  <FiAlertTriangle />
+                  <p>سجل بيانات التحويل الفعلي فقط. يجب أن يطابق المبلغ صافي الراتب المعتمد. لا ينفذ هذا الإجراء تحويلًا جديدًا.</p>
+                </div>
+                <label className="payroll-payment-control-reason">
+                  <span>تاريخ الصرف الفعلي</span>
+                  <input type="date" min={(paymentControl.entry?.payrollMonth || "") + "-01"} max={riyadhTodayDateKey()}
+                    value={paymentControl.paymentDate || ""}
+                    onChange={(event) => setPaymentControl({ ...paymentControl, paymentDate: event.target.value })} />
+                </label>
+                <label className="payroll-payment-control-reason">
+                  <span>المبلغ المحول فعليًا (ر.س)</span>
+                  <input type="text" inputMode="decimal" dir="ltr" placeholder="0.00"
+                    value={paymentControl.paidAmountRiyals || ""}
+                    onChange={(event) => setPaymentControl({ ...paymentControl, paidAmountRiyals: event.target.value })} />
+                  {paymentControl.paidAmountRiyals && historicalPaymentAmount !== paymentControl.entry?.netSalaryHalalas
+                    ? <small>المبلغ لا يطابق صافي المسيرة المعتمدة.</small> : null}
+                </label>
+                <label className="payroll-payment-control-reason">
+                  <span>سبب التسجيل ومرجع التحويل أو إثبات الصرف</span>
+                  <textarea rows={3} maxLength={1000} value={paymentControl.reason}
+                    onChange={(event) => setPaymentControl({ ...paymentControl, reason: event.target.value })} />
+                </label>
+              </>
+            ) : paymentControl.mode === "pay-batch" ? (
               <div className="payroll-payment-control-note">
                 <FiAlertTriangle />
                 <p>
@@ -3177,12 +3244,15 @@ function DashboardPayrollContent() {
                 disabled={
                   Boolean(busy) ||
                   paymentControlTargets.length === 0 ||
-                  (paymentControl.mode !== "pay-batch" &&
-                    !paymentControl.reason.trim())
+                  (paymentControl.mode === "pay-history"
+                    ? !historicalPaymentReady
+                    : paymentControl.mode !== "pay-batch" && !paymentControl.reason.trim())
                 }
                 onClick={() => void submitPaymentControl()}
               >
-                {paymentControl.mode === "pay-batch"
+                {paymentControl.mode === "pay-history"
+                  ? "تأكيد توثيق الصرف السابق"
+                  : paymentControl.mode === "pay-batch"
                   ? "تأكيد تسجيل الدفع"
                   : "تأكيد إلغاء تسجيل الدفع"}
               </button>
@@ -3884,6 +3954,9 @@ function PayrollDetailsModal({
   payrollBounds: { monthStart: string; monthEnd: string; payDate: string; payrollMonth: string };
 }) {
   const missingLabels = setupMissingLabels(entry);
+  const recordedPayment = entry.status === "paid"
+    ? [...(entry.auditLog || [])].reverse().find((event) => event.action === "paid")
+    : undefined;
   const payrollMoney = calculatePayrollAccrualView(entry);
   const approvalReadiness = payrollApprovalReadiness(
     entry as unknown as Record<string, unknown>
@@ -3903,6 +3976,9 @@ function PayrollDetailsModal({
             <span>{entry.payrollMonth}</span>
             <h2>{entry.employeeName}</h2>
             <p>{entry.jobTitle || "موظفة"} · {STATUS_LABELS[entry.status] || entry.status}</p>
+            {recordedPayment?.actualPaymentDate ? (
+              <p>تاريخ الصرف الفعلي: {String(recordedPayment.actualPaymentDate)} · تاريخ التسجيل: {String(entry.paidAt || "").slice(0, 10)}</p>
+            ) : null}
           </div>
           <div className="payroll-modal-actions">
             <a className="payroll-action-link" href={employeeTargetPath(entry)}><FiTarget />تارقت الموظفة</a>

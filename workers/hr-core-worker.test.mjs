@@ -3218,8 +3218,25 @@ test('payroll obligations API contract is canonical, traceable and settlement-sa
     { code: 'core_payroll:obligation_target_payroll_locked' }
   );
 
-  const paid = await markPayrollEntryPaid(db, 'main', payroll.id, actor);
+  const historicalPayment = {
+    paymentDate: '2026-09-28',
+    paidNetHalalas: payroll.net_salary_halalas,
+    reason: 'Test bank receipt REF-OBLIGATION',
+  };
+  await assert.rejects(
+    () => markPayrollEntryPaid(db, 'main', payroll.id, actor, {
+      historicalPayment: { ...historicalPayment, paidNetHalalas: historicalPayment.paidNetHalalas + 1 },
+    }),
+    { code: 'core_payroll:historical_payment_amount_mismatch' }
+  );
+  assert.equal((await db.prepare("SELECT status FROM payroll_entries WHERE id=?").bind(payroll.id).first()).status, 'approved');
+  const paid = await markPayrollEntryPaid(db, 'main', payroll.id, actor, { historicalPayment });
   assert.equal(paid.status, 'paid');
+  const paymentAudit = JSON.parse(paid.audit_log_json).findLast(event => event.action === 'paid');
+  assert.equal(paymentAudit.actualPaymentDate, historicalPayment.paymentDate);
+  assert.equal(paymentAudit.actualPaymentHalalas, historicalPayment.paidNetHalalas);
+  assert.equal(paymentAudit.paymentEvidence, historicalPayment.reason);
+  assert.ok(paymentAudit.at);
   let obligations = await listPayrollObligations(db, 'main', {
     employeeId: 'emp-obligation',
   });
@@ -3233,7 +3250,13 @@ test('payroll obligations API contract is canonical, traceable and settlement-sa
   assert.equal(recurringSeptember.status, 'settled');
   assert.equal(recurringSeptember.remainingAmountHalalas, 0);
 
-  await markPayrollEntryPaid(db, 'main', payroll.id, actor);
+  await markPayrollEntryPaid(db, 'main', payroll.id, actor, { historicalPayment });
+  await assert.rejects(
+    () => markPayrollEntryPaid(db, 'main', payroll.id, actor, {
+      historicalPayment: { ...historicalPayment, paymentDate: '2026-09-29' },
+    }),
+    { code: 'core_payroll:historical_payment_already_recorded' }
+  );
   obligations = await listPayrollObligations(db, 'main', {
     employeeId: 'emp-obligation',
   });

@@ -4075,7 +4075,12 @@ async function dispatch(ctx, route, method, body, query, env) {
 
     case "payroll-entry:paid":
       requirePermission(ctx, "payroll.manage");
-      if (method === "POST") return markPayrollEntryPaid(db, ctx.salonId, route.id, actorInfo);
+      if (method === "POST") {
+        if (body?.historicalPayment !== undefined) requireRole(ctx.role, PAYROLL_MANAGEMENT_ROLES);
+        return markPayrollEntryPaid(db, ctx.salonId, route.id, actorInfo, {
+          historicalPayment: body?.historicalPayment,
+        });
+      }
       break;
 
     case "payroll-entry:unpay":

@@ -25,6 +25,7 @@ import {
   validDate,
 } from '../d1.js';
 import { AppError } from '../errors.js';
+import { validateHistoricalPayment, matchesHistoricalPayment } from '../payroll-payment-evidence.js';
 import { calculateGosi } from '../../../src/helpers/hr/gosiPolicy.js';
 import {
   SA_LABOR_POLICY_VERSION,
@@ -5985,9 +5986,17 @@ export async function reopenPayrollEntry(db, salonId, id, data = {}, actor = {})
   return reopened;
 }
 
-export async function markPayrollEntryPaid(db, salonId, id, actor = {}) {
+export async function markPayrollEntryPaid(db, salonId, id, actor = {}, options = {}) {
   const existing = await getPayrollEntry(db, salonId, id);
-  if (cleanText(existing.status) === 'paid') return existing;
+  const historical = options.historicalPayment === undefined
+    ? null
+    : validateHistoricalPayment(options.historicalPayment, existing, payrollRiyadhTodayKey());
+  if (cleanText(existing.status) === 'paid') {
+    if (historical && !matchesHistoricalPayment(parseJsonArray(existing.audit_log_json), historical)) {
+      throw new AppError(409, 'core_payroll:historical_payment_already_recorded');
+    }
+    return existing;
+  }
   if (cleanText(existing.status) !== 'approved') throw new AppError(409, 'core_payroll:not_approved');
   await assertPayrollApprovalReady(
     db,
@@ -6047,7 +6056,17 @@ export async function markPayrollEntryPaid(db, salonId, id, actor = {}) {
         optionalText(actor.uid) || null,
         now,
         optionalText(actor.uid) || null,
-        appendAudit(existing, 'paid', actor),
+        historical
+          ? appendAuditEntry(existing, {
+              action: 'paid',
+              actualPaymentDate: historical.paymentDate,
+              actualPaymentHalalas: historical.paidNetHalalas,
+              paymentEvidence: historical.reason,
+              byUid: actor.uid,
+              byEmail: actor.email,
+              at: now,
+            })
+          : appendAudit(existing, 'paid', actor),
         now,
         salonId,
         existing.id,
@@ -6135,6 +6154,10 @@ export async function markPayrollEntryPaid(db, salonId, id, actor = {}) {
   const paidEntry = await getPayrollEntry(db, salonId, existing.id);
   if (cleanText(paidEntry.status) !== 'paid') {
     throw new AppError(409, 'core_payroll:payment_concurrent_mutation');
+  }
+
+  if (historical && !matchesHistoricalPayment(parseJsonArray(paidEntry.audit_log_json), historical)) {
+    throw new AppError(409, 'core_payroll:historical_payment_already_recorded');
   }
 
   const staleScheduledAdvance = await dbFirst(

@@ -1373,14 +1373,14 @@ export async function recordLatePayrollApproval(
   );
 }
 
-export async function markPayrollEntryPaid(entry: PayrollEntryView) {
+export async function markPayrollEntryPaid(entry: PayrollEntryView, historicalPayment?: { paymentDate: string; paidNetHalalas: number; reason: string }) {
   assertPayrollEntryReady(entry);
   if (entry.status !== "approved") {
     throw new Error("payroll_not_approved");
   }
   const saved = entry.id ? entry : await savePayrollEntrySnapshot(entry);
   const CoreHrService = await coreHrService();
-  return normalizePayrollEntry(await CoreHrService.markPayrollEntryPaid(saved.id!));
+  return normalizePayrollEntry(await CoreHrService.markPayrollEntryPaid(saved.id!, historicalPayment));
 }
 
 export async function reversePayrollEntryPayment(

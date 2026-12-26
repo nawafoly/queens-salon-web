@@ -1713,8 +1713,8 @@ export const CoreHrService = {
     );
     return camel<CorePayrollEntry>(row);
   },
-  async markPayrollEntryPaid(id: string) {
-    const row = await coreApiRequest<Record<string, unknown>>(`/api/core/hr/payroll-entries/${encodeURIComponent(id)}/paid`, { method: "POST" });
+  async markPayrollEntryPaid(id: string, historicalPayment?: { paymentDate: string; paidNetHalalas: number; reason: string }) {
+    const row = await coreApiRequest<Record<string, unknown>>(`/api/core/hr/payroll-entries/${encodeURIComponent(id)}/paid`, { method: "POST", ...(historicalPayment ? { body: { historicalPayment } } : {}) });
     return camel<CorePayrollEntry>(row);
   },
   async reversePayrollEntryPayment(id: string, input: { reason: string }) {
