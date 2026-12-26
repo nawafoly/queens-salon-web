@@ -180,6 +180,7 @@ function formatAttendanceDate(value: unknown) {
 
 function attendanceRowStatus(row?: EmployeeAttendanceRowLiveV2 | null) {
   if (!row) return "";
+  if (row.evidenceIssue) return "غير مكتمل";
   const type = cleanText(row.type).toLowerCase();
   const rawStatus = cleanText(row.status).toLowerCase();
   if (type === "leave") return "إجازة";
@@ -218,6 +219,9 @@ function attendanceSurfaceTone(status: string): "neutral" | "gold" | "success" |
 }
 
 function attendanceReviewText(status: string, row?: EmployeeAttendanceRowLiveV2 | null) {
+  if (row?.evidenceIssue === "duplicate") return "بصمات متعددة — يجب مراجعة السجل قبل اعتماد الراتب";
+  if (row?.evidenceIssue === "late_checkout") return "الانصراف بعد انتهاء مهلة الدوام — يلزم مراجعة البصمة";
+  if (row?.evidenceIssue === "invalid_duration") return "مدة حضور غير صالحة — يلزم مراجعة البصمة";
   if (status === "غياب") return "يحتاج مراجعة";
   if (status === "غير مكتمل") return "لم تُسجّل بصمة الخروج — يجب مراجعة السجل قبل اعتماد الراتب";
   if (status.includes("تأخير") || status.includes("خروج مبكر") || status.includes("نقص ساعات")) {
@@ -1025,6 +1029,8 @@ export type EmployeeAttendanceRowLiveV2 = {
   earlyLeaveGraceMinutes?: number;
   notes?: string;
   recordCount?: number;
+  punchEvents?: { type: string; time: string; zone: string }[];
+  evidenceIssue?: "duplicate" | "invalid_duration" | "late_checkout" | null;
   workZoneName?: string;
 };
 
@@ -1635,12 +1641,17 @@ export function EmployeeAttendanceTabLiveV2({
             <div className="dsv2-ew-drawer-content">
               <div className="dsv2-ew-metrics">
                 <WorkspaceMetricV2 label="الدخول" value={formatAttendanceTime(drawerRow?.checkInAtClient) || "-"} tone={attendanceSurfaceTone(drawerStatus)} />
-                <WorkspaceMetricV2 label="الخروج" value={formatAttendanceTime(drawerRow?.checkOutAtClient) || "-"} tone={drawerRow?.checkOutAtClient ? "success" : "neutral"} />
+                <WorkspaceMetricV2 label="الخروج" value={formatAttendanceTime(drawerRow?.checkOutAtClient) || "-"} tone={drawerRow?.evidenceIssue ? "gold" : drawerRow?.checkOutAtClient ? "success" : "neutral"} />
               </div>
 
               <WorkspaceTableV2
                 headers={["الحدث", "الوقت", "المصدر", "الحالة"]}
-                rows={[
+                rows={drawerRow?.punchEvents?.length ? drawerRow.punchEvents.map(event => [
+                  t(event.type === "check_in" ? "دخول" : event.type === "check_out" ? "خروج" : event.type),
+                  event.time ? new Date(event.time).toLocaleString("ar-SA-u-nu-latn", { timeZone: "Asia/Riyadh", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "-",
+                  event.zone || "-",
+                  t(drawerRow.evidenceIssue ? "يحتاج مراجعة" : "مسجل"),
+                ]) : [
                   [t("دخول"), formatAttendanceTime(drawerRow?.checkInAtClient) || "-", cleanText(drawerRow?.workZoneName) || "-", <WorkspaceStatusBadgeV2 key="in-status" tone={attendanceStatusTone(drawerStatus)}>{t(drawerStatus)}</WorkspaceStatusBadgeV2>],
                   [t("خروج"), formatAttendanceTime(drawerRow?.checkOutAtClient) || "-", cleanText(drawerRow?.workZoneName) || "-", <WorkspaceStatusBadgeV2 key="out-status" tone={drawerRow?.checkOutAtClient ? "success" : "default"}>{drawerRow?.checkOutAtClient ? t("مكتمل") : t("غير مسجل")}</WorkspaceStatusBadgeV2>],
                 ]}

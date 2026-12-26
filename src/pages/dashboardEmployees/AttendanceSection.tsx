@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import RestReschedulingDatePicker from "../../components/dashboard-v2/DashboardDatePickerV2";
 import RestReschedulingTimePicker from "../../components/dashboard-v2/DashboardTimePickerV2";
 
+import { attendanceEvidenceReview } from "../../helpers/hr/attendanceEvidenceReview.js";
 import type { StaffAttendanceWithId } from "../../services/attendanceTypes";
 import { CoreHrService, type CoreWeeklyRestRescheduling } from "../../services/CoreHrService";
 import { isCanonicalEmployeeIdentityId } from "../../helpers/employeeIdentityId";
@@ -749,6 +750,8 @@ function toLiveAttendanceRow(
     recordCount:
       dayRecords.length ||
       records.length,
+    punchEvents: dayRecords.map(item => ({ type: item.type, time: item.serverTime || "", zone: cleanText(item.zoneName) })),
+    evidenceIssue: attendanceEvidenceReview(dayRecords, date, resolvedSchedule?.startTime, resolvedSchedule?.endTime),
 
     workZoneName:
       cleanText(
