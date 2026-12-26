@@ -1,3 +1,4 @@
+import { activeDeferrals, currentApproval, evidenceHalalas, previewPaymentRevision, type ActiveDeferral } from "../helpers/hr/payrollReview";
 import { CoreApiError as PayrollEligibilityError } from "./coreApiClient";
 import { getCoreErrorMessage, payrollActionErrorMessage } from "./coreErrorMessages";
 import type {
@@ -43,6 +44,8 @@ export type PayrollEntryView = PayrollSnapshot & {
   id?: string;
   periodId?: string | null;
   saved: boolean;
+  paymentRevision?: string;
+  activeDeferrals?: ActiveDeferral[];
   aggregateDeductionReadiness?: unknown;
   absenceEntries?: PayrollAbsenceEntry[];
   approvedAt?: string | null;
@@ -367,7 +370,8 @@ function payrollCalendarProgressRatio(
 
 export function calculatePayrollAccrualView(entry: PayrollEntryView): PayrollAccrualView {
   const period = payrollAccrualPeriodStatus(entry.payrollMonth);
-  const isPartial = period.isPartial;
+  // A locked full-month snapshot keeps its net even if payment was early.
+  const isPartial = period.isPartial && !isPayrollSnapshotLocked(entry.status);
   const attendancePayrollMode =
     entry.attendanceSummary?.attendancePayrollMode === "exempt"
       ? "exempt"
@@ -887,14 +891,11 @@ export function normalizePayrollEntry(row: CorePayrollEntry): PayrollEntryView {
   ));
   const status = (text(row.status) || "draft") as PayrollStatus;
   const auditLog = readJson<Array<Record<string, unknown>>>(row.auditLogJson, []);
-  const lateApprovalAudit = [...auditLog]
-    .reverse()
-    .find((event) => text(event.action) === "late_approval_recorded");
+  const lateApprovalAudit = currentApproval(auditLog);
   const lateApprovedNetHalalas =
-    lateApprovalAudit &&
-    ["approved", "paid"].includes(status) &&
-    Number.isFinite(Number(lateApprovalAudit.approvedNetHalalas))
-      ? Math.max(0, Number(lateApprovalAudit.approvedNetHalalas))
+    lateApprovalAudit?.action === "late_approval_recorded" &&
+    ["approved", "paid"].includes(status)
+      ? evidenceHalalas(lateApprovalAudit.approvedNetHalalas)
       : null;
   const additions = readJson<PayrollManualItem[]>(row.additionsJson, []);
   const rawDeductions = readJson<PayrollManualItem[]>(row.deductionsJson, []);
@@ -950,6 +951,8 @@ export function normalizePayrollEntry(row: CorePayrollEntry): PayrollEntryView {
     id: row.id,
     periodId: text(row.periodId) || null,
     saved: true,
+    paymentRevision: row.preview ? undefined : text(row.updatedAt),
+    activeDeferrals: activeDeferrals(row.activeDeferrals, row.payrollMonth),
     employeeId: row.employeeId,
     employeeName: text(row.employeeName) || row.employeeId,
     jobTitle: text(row.jobTitle) || null,
@@ -1055,6 +1058,7 @@ export async function previewPayrollEntrySnapshot(entry: PayrollEntryView) {
     id: entry.id,
     periodId: entry.periodId || preview.periodId,
     saved: Boolean(entry.saved),
+    paymentRevision: previewPaymentRevision(entry, preview),
   } as PayrollEntryView;
 }
 
@@ -1186,6 +1190,7 @@ export async function generatePayrollEntriesForMonths(input: {
         id: existing?.id,
         periodId: existing?.periodId || preview.periodId,
         saved: Boolean(existing?.saved),
+        paymentRevision: previewPaymentRevision(existing, preview),
         approvedAt: existing?.approvedAt || null,
         approvedByUid: existing?.approvedByUid || null,
         paidAt: existing?.paidAt || null,
@@ -1345,6 +1350,20 @@ export async function updatePayrollEntryAdjustments(entry: PayrollEntryView) {
   return normalizePayrollEntry(
     await CoreHrService.updatePayrollEntryAdjustments(entry.id, payrollEntryPayload(entry))
   );
+}
+
+export async function recordDirectPayrollPayment(entry: PayrollEntryView, reason: string, expectedPaymentDate: string) {
+  if (!entry.id || !entry.saved || !entry.paymentRevision || !["draft", "reviewed"].includes(entry.status)) {
+    throw new Error("يجب حفظ المسودة وتحديثها قبل الصرف المباشر.");
+  }
+  assertPayrollEntryApprovalReady(entry);
+  const service = await coreHrService();
+  return normalizePayrollEntry(await service.recordDirectPayrollPayment(entry.id, {
+    expectedUpdatedAt: entry.paymentRevision,
+    expectedPaymentDate,
+    paidNetHalalas: entry.netSalaryHalalas,
+    reason,
+  }));
 }
 
 export async function approvePayrollEntry(entry: PayrollEntryView) {

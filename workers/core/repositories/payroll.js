@@ -1,3 +1,4 @@
+import { PAYROLL_PAYMENT_MODE_KEY } from './settings.js';
 import { evaluateCanonicalAggregateDeductionCap } from '../../../src/helpers/hr/saPayrollDeductionPolicy.js';
 import { payrollSettlementFingerprint, buildPayrollSettlementOperationStatement, readPayrollSettlementOperation, matchesPayrollSettlementOperation, payrollSettlementCompletionStatements } from "../payroll-settlement-identity.js";
 import { classifyPayrollConstraintError } from "../errors.js";
@@ -1836,6 +1837,48 @@ export async function upsertPayrollPeriod(db, salonId, data, actor = {}) {
       month_start = excluded.month_start, month_end = excluded.month_end, status = excluded.status,
       closed_by_uid = excluded.closed_by_uid, closed_at = excluded.closed_at, updated_at = excluded.updated_at`, Object.values(row));
   return dbFirst(db, 'SELECT * FROM payroll_periods WHERE salon_id = ? AND payroll_month = ? LIMIT 1', [salonId, payrollMonth]);
+}
+
+// Current, active partial deferrals only. Never derive a deferral from the
+// difference between a displayed subtotal and the persisted payroll total.
+export async function withPayrollDeferralEvidence(db, salonId, result) {
+  const rows = Array.isArray(result) ? result : [result];
+  if (!rows.length || rows.some(row => !row?.employee_id || !row.payroll_month || row.salon_id !== salonId)) return result;
+  const key = (employee, month) => JSON.stringify([employee, month]);
+  const grouped = new Map();
+  try {
+    const params = [salonId];
+    let scope = "";
+    if (rows.every(row => row.payroll_month === rows[0].payroll_month)) {
+      scope += " AND source_payroll_month = ?";
+      params.push(rows[0].payroll_month);
+    }
+    if (rows.length === 1) {
+      scope += " AND employee_id = ?";
+      params.push(rows[0].employee_id);
+    }
+    const amounts = await dbAll(db,
+      `SELECT employee_id, source_payroll_month, target_payroll_month, SUM(amount_halalas) AS amount
+         FROM payroll_deduction_deferrals
+        WHERE salon_id = ? AND status = 'active'${scope}
+        GROUP BY employee_id, source_payroll_month, target_payroll_month
+        ORDER BY target_payroll_month`, params);
+    for (const row of amounts) {
+      const id = key(row.employee_id, row.source_payroll_month);
+      const items = grouped.get(id) || [];
+      items.push({targetPayrollMonth: row.target_payroll_month, amountHalalas: row.amount});
+      grouped.set(id, items);
+    }
+  } catch {
+    // The response may follow an already committed payment. Unknown evidence
+    // must not be reported as zero or turn a successful write into a retry.
+    console.warn("payroll_deferral_evidence_unavailable");
+    return result;
+  }
+  const projected = rows.map(row => ({
+    ...row, active_deferrals: grouped.get(key(row.employee_id, row.payroll_month)) || [],
+  }));
+  return Array.isArray(result) ? projected : projected[0];
 }
 
 export async function listPayrollEntries(db, salonId, query = {}) {
@@ -3977,8 +4020,21 @@ export async function upsertPayrollEntry(db, salonId, data, actor = {}, options 
   }
 
   const payrollMutation = buildPayrollEntryMutationStatement(row);
-  await dbRun(db, payrollMutation.sql, payrollMutation.params);
+  const review = options[DIRECT_PAYMENT_REQUEST];
+  if (review) {
+    if (existing?.updated_at !== review.expectedUpdatedAt || existing?.id !== row.id ||
+        !['draft', 'reviewed'].includes(existing.status) || row.net_salary_halalas !== review.paidNetHalalas) {
+      throw new AppError(409, 'core_payroll:direct_payment_review_stale');
+    }
+    payrollMutation.sql += " WHERE payroll_entries.id = ? AND payroll_entries.updated_at = ? AND payroll_entries.status IN ('draft','reviewed')";
+    payrollMutation.params.push(existing.id, review.expectedUpdatedAt);
+  }
+  const mutationResult = await dbRun(db, payrollMutation.sql, payrollMutation.params);
+  if (review && changes(mutationResult) !== 1) throw new AppError(409, 'core_payroll:direct_payment_review_stale');
   const saved = await dbFirst(db, 'SELECT * FROM payroll_entries WHERE salon_id = ? AND employee_id = ? AND payroll_month = ? LIMIT 1', [salonId, employeeId, payrollMonth]);
+  if (review && (saved?.id !== row.id || saved?.updated_at !== row.updated_at)) {
+    throw new AppError(409, 'core_payroll:direct_payment_review_stale');
+  }
   if (saved?.id) {
     await dbRun(
       db,
@@ -5290,8 +5346,18 @@ function appendAtomicPayrollCarryoverApproval(salonId, entry, now, statements, g
   });
 }
 
+const DIRECT_PAYMENT_REQUEST = Symbol('directPayrollPayment');
+
 export async function approvePayrollEntry(db, salonId, id, actor = {}, options = {}) {
+  const direct = options[DIRECT_PAYMENT_REQUEST];
   let existing = await getPayrollEntry(db, salonId, id);
+  if (direct) {
+    if (!['draft', 'reviewed'].includes(cleanText(existing.status)) ||
+        existing.updated_at !== direct.expectedUpdatedAt ||
+        existing.net_salary_halalas !== direct.paidNetHalalas) {
+      throw new AppError(409, 'core_payroll:direct_payment_review_stale');
+    }
+  }
   if (cleanText(existing.status) === 'paid') throw new AppError(409, 'core_payroll:already_paid');
   if (cleanText(existing.status) === 'approved') return existing;
 
@@ -5329,6 +5395,9 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
   const now = nowIso();
 
 
+  if (direct && existing.net_salary_halalas !== direct.paidNetHalalas) {
+    throw new AppError(409, 'core_payroll:direct_payment_review_stale');
+  }
   const approvalAuditLog = appendAudit(existing, 'approved', actor);
   const snapshotStatement = await buildApprovalSnapshotStatement(
     db,
@@ -5402,6 +5471,67 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
 
   appendAtomicPayrollCarryoverApproval(salonId,existing,now,statements,guardIds);
 
+  // Recheck the tenant policy in the same transaction as the snapshot.
+  // The trusted route supplies the version. Historical approvals stay separate.
+  const policy = options.paymentPolicy;
+  if (policy) {
+    const guardId = generatedId('payroll_payment_policy_guard');
+    guardIds.push(guardId);
+    statements.unshift({
+      sql: `INSERT INTO payroll_approval_transaction_guards
+              (id,salon_id,payroll_entry_id,transition_matches)
+            VALUES (?,?,?,CASE WHEN COALESCE((
+              SELECT visibility = 'private' AND value_json = ? AND updated_at IS ?
+                FROM salon_settings WHERE salon_id = ? AND setting_key = ?
+            ), ?) THEN 1 ELSE 0 END)`,
+      params: [guardId, salonId, existing.id, JSON.stringify(direct ? 'direct' : 'two_step'),
+        policy.updatedAt, salonId, PAYROLL_PAYMENT_MODE_KEY, !policy.configured && !direct ? 1 : 0],
+    });
+  }
+
+  if (direct) {
+    const paymentDate = payrollRiyadhTodayKey(new Date(now));
+    if (direct.expectedPaymentDate !== undefined && direct.expectedPaymentDate !== paymentDate) {
+      throw new AppError(409, 'core_payroll:direct_payment_date_changed');
+    }
+    const historical = validateHistoricalPayment({
+      paymentDate,
+      paidNetHalalas: direct.paidNetHalalas,
+      reason: direct.reason,
+    }, existing, paymentDate);
+    const paymentStatements = await buildPayrollPaymentStatements(
+      db, salonId, { ...existing, audit_log_json: approvalAuditLog }, actor, now, historical, { atomicDirect: true }
+    );
+    for (const paymentStatement of paymentStatements) {
+      statements.push(paymentStatement);
+      const guardId = generatedId('payroll_direct_payment_step');
+      guardIds.push(guardId);
+      const assertion = buildPayrollApprovalTransactionAssertion(salonId, existing.id, guardId);
+      if (paymentStatement.expectedChanges !== undefined) {
+        assertion.sql = assertion.sql.replace('changes() = 1', 'changes() = ?');
+        assertion.params.push(paymentStatement.expectedChanges);
+      }
+      statements.push(assertion);
+    }
+    const guardId = generatedId('payroll_direct_payment_installment_guard');
+    guardIds.push(guardId);
+    statements.push({
+      sql: `INSERT INTO payroll_approval_transaction_guards
+              (id,salon_id,payroll_entry_id,transition_matches)
+            VALUES (?,?,?,CASE WHEN NOT EXISTS (
+              SELECT 1 FROM salary_advance_installments i JOIN salary_advances a
+                ON a.salon_id=i.salon_id AND a.id=i.advance_id
+              WHERE i.salon_id=? AND a.employee_id=? AND i.payroll_month=? AND i.status='scheduled'
+            ) AND NOT EXISTS (
+              SELECT 1 FROM employee_payroll_obligation_installments i JOIN employee_payroll_obligations o
+                ON o.salon_id=i.salon_id AND o.id=i.obligation_id
+              WHERE i.salon_id=? AND o.employee_id=? AND i.target_payroll_month=? AND i.status='scheduled'
+            ) THEN 1 ELSE 0 END)`,
+      params: [guardId,salonId,existing.id,salonId,existing.employee_id,existing.payroll_month,
+        salonId,existing.employee_id,existing.payroll_month],
+    });
+  }
+
   try {
     statements.push(
       buildPayrollApprovalTransactionCleanup(
@@ -5413,6 +5543,7 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
 
     await dbBatch(db, statements);
   } catch (error) {
+    if (direct) throw error;
     const current = await getPayrollEntry(db, salonId, existing.id);
     if (['approved', 'paid'].includes(cleanText(current.status))) {
       return current;
@@ -5424,7 +5555,25 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
   if (!['approved', 'paid'].includes(cleanText(approvedEntry.status))) {
     throw new AppError(409, 'core_payroll:approval_concurrent_mutation');
   }
+  if (direct && cleanText(approvedEntry.status) !== 'paid') {
+    throw new AppError(409, 'core_payroll:payment_concurrent_mutation');
+  }
   return approvedEntry;
+}
+
+// Called after the HTTP role and tenant policy checks.
+export async function recordDirectPayrollPayment(db, salonId, id, data = {}, actor = {}, options = {}) {
+  if (!Number.isSafeInteger(data.paidNetHalalas) || data.paidNetHalalas < 0 ||
+      !cleanText(data.expectedUpdatedAt) || !cleanText(data.reason)) {
+    throw new AppError(400, 'core_payroll:direct_payment_evidence_required');
+  }
+  if (data.expectedPaymentDate !== undefined && data.expectedPaymentDate !== payrollRiyadhTodayKey()) {
+    throw new AppError(409, 'core_payroll:direct_payment_date_changed');
+  }
+  return approvePayrollEntry(db, salonId, id, actor, {
+    ...options,
+    [DIRECT_PAYMENT_REQUEST]: data,
+  });
 }
 
 export async function recordLatePayrollApproval(
@@ -5986,31 +6135,13 @@ export async function reopenPayrollEntry(db, salonId, id, data = {}, actor = {})
   return reopened;
 }
 
-export async function markPayrollEntryPaid(db, salonId, id, actor = {}, options = {}) {
-  const existing = await getPayrollEntry(db, salonId, id);
-  const historical = options.historicalPayment === undefined
-    ? null
-    : validateHistoricalPayment(options.historicalPayment, existing, payrollRiyadhTodayKey());
-  if (cleanText(existing.status) === 'paid') {
-    if (historical && !matchesHistoricalPayment(parseJsonArray(existing.audit_log_json), historical)) {
-      throw new AppError(409, 'core_payroll:historical_payment_already_recorded');
-    }
-    return existing;
-  }
-  if (cleanText(existing.status) !== 'approved') throw new AppError(409, 'core_payroll:not_approved');
-  await assertPayrollApprovalReady(
-    db,
-    salonId,
-    existing,
-    {
-      validateCanonicalPolicy: false,
-    }
-  );
-  await ensureApprovalSnapshotExists(db, salonId, existing, actor);
-  const now = nowIso();
+async function buildPayrollPaymentStatements(db, salonId, existing, actor, now, historical, options = {}) {
   const installments = await dbAll(
     db,
-    `SELECT sai.advance_id, COALESCE(SUM(sai.amount_halalas), 0) AS amount_halalas
+    `SELECT sai.advance_id, COUNT(*) AS installment_count, COALESCE(SUM(sai.amount_halalas), 0) AS amount_halalas,
+            json_group_array(json_array(sai.id, sai.amount_halalas)) AS installment_identity,
+            sa.remaining_halalas AS parent_remaining, sa.paid_halalas AS parent_paid,
+            sa.approved_halalas AS parent_approved, sa.payment_status AS parent_status
        FROM salary_advance_installments sai
        JOIN salary_advances sa
          ON sa.salon_id = sai.salon_id
@@ -6035,7 +6166,7 @@ export async function markPayrollEntryPaid(db, salonId, id, actor = {}, options 
     salonId,
     existing,
     now,
-    { requirePayrollPaid: true }
+    { requirePayrollPaid: true, atomicDirect: options.atomicDirect === true }
   );
 
   const statements = [
@@ -6096,6 +6227,15 @@ export async function markPayrollEntryPaid(db, salonId, id, actor = {}, options 
                       AND payroll_month = ?
                       AND status = 'scheduled'
                  )
+                 ${options.atomicDirect ? `AND remaining_halalas >= ? AND paid_halalas + ? <= approved_halalas
+                   AND employee_id = ? AND remaining_halalas = ? AND paid_halalas = ?
+                   AND approved_halalas = ? AND payment_status = ?
+                   AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE NOT EXISTS (
+                     SELECT 1 FROM salary_advance_installments i WHERE i.salon_id = salary_advances.salon_id
+                       AND i.advance_id = salary_advances.id AND i.payroll_month = ? AND i.status = 'scheduled'
+                       AND i.id = json_extract(j.value, '$[0]') AND i.amount_halalas = json_extract(j.value, '$[1]')))
+                   AND (SELECT COALESCE(SUM(amount_halalas),0) FROM salary_advance_installments
+                     WHERE salon_id=? AND advance_id=? AND payroll_month=? AND status='scheduled') = ?` : ''}
                  AND EXISTS (
                    SELECT 1
                      FROM payroll_entries pe
@@ -6113,11 +6253,13 @@ export async function markPayrollEntryPaid(db, salonId, id, actor = {}, options 
           salonId,
           installment.advance_id,
           existing.payroll_month,
+          ...(options.atomicDirect ? [amount, amount, existing.employee_id, installment.parent_remaining, installment.parent_paid, installment.parent_approved, installment.parent_status, installment.installment_identity, existing.payroll_month, salonId, installment.advance_id, existing.payroll_month, amount] : []),
           salonId,
           existing.id,
         ],
       },
       {
+        expectedChanges: Number(installment.installment_count),
         sql: `UPDATE salary_advance_installments
                  SET status = 'deducted',
                      payroll_entry_id = ?,
@@ -6149,6 +6291,51 @@ export async function markPayrollEntryPaid(db, salonId, id, actor = {}, options 
   }
 
   statements.push(...obligationStatements);
+  return statements;
+}
+
+export async function markPayrollEntryPaid(db, salonId, id, actor = {}, options = {}) {
+  const existing = await getPayrollEntry(db, salonId, id);
+  let paymentEntry = existing;
+  if (options.historicalPayment !== undefined && ['approved', 'paid'].includes(cleanText(existing.status))) {
+    const approval = parseJsonArray(existing.audit_log_json)
+      .findLast((event) => ['approved', 'late_approval_recorded', 'reopened'].includes(event?.action));
+    if (approval?.action === 'late_approval_recorded') {
+      const snapshot = await latestPayrollApprovalSnapshot(db, salonId, existing.id);
+      const marker = parseJsonObject(snapshot?.entry_snapshot_json)?.late_approval_record;
+      const amount = snapshot?.approved_net_halalas;
+      if (!marker || !Number.isSafeInteger(amount) || amount < 0 ||
+          amount !== approval.approvedNetHalalas || amount !== marker.approved_net_halalas ||
+          marker.recorded_at !== approval.at ||
+          marker.effective_approval_date !== approval.effectiveApprovalDate ||
+          payrollApprovalDateKey(snapshot.approved_at) !== approval.effectiveApprovalDate ||
+          payrollApprovalDateKey(existing.approved_at) !== approval.effectiveApprovalDate) {
+        throw new AppError(409, 'core_payroll:historical_payment_amount_mismatch');
+      }
+      paymentEntry = { ...existing, net_salary_halalas: amount };
+    }
+  }
+  const historical = options.historicalPayment === undefined
+    ? null
+    : validateHistoricalPayment(options.historicalPayment, paymentEntry, payrollRiyadhTodayKey());
+  if (cleanText(existing.status) === 'paid') {
+    if (historical && !matchesHistoricalPayment(parseJsonArray(existing.audit_log_json), historical)) {
+      throw new AppError(409, 'core_payroll:historical_payment_already_recorded');
+    }
+    return existing;
+  }
+  if (cleanText(existing.status) !== 'approved') throw new AppError(409, 'core_payroll:not_approved');
+  await assertPayrollApprovalReady(
+    db,
+    salonId,
+    existing,
+    {
+      validateCanonicalPolicy: false,
+    }
+  );
+  await ensureApprovalSnapshotExists(db, salonId, existing, actor);
+  const now = nowIso();
+  const statements = await buildPayrollPaymentStatements(db, salonId, existing, actor, now, historical);
   await dbBatch(db, statements);
 
   const paidEntry = await getPayrollEntry(db, salonId, existing.id);

@@ -1685,7 +1685,7 @@ export async function payrollObligationPaidStatements(
   const placeholders = installmentIds.map(() => '?').join(',');
   const rows = await dbAll(
     db,
-    `SELECT i.*, o.employee_id
+    `SELECT i.*, o.employee_id, o.remaining_amount_halalas AS parent_remaining, o.status AS parent_status
        FROM employee_payroll_obligation_installments i
        JOIN employee_payroll_obligations o
          ON o.salon_id = i.salon_id AND o.id = i.obligation_id
@@ -1699,6 +1699,10 @@ export async function payrollObligationPaidStatements(
     );
   }
 
+  if (options.atomicDirect && JSON.stringify(items.map(itemKey).sort()) !==
+      JSON.stringify(rows.map(row => itemKey({ installmentId: row.id, amountHalalas: row.amount_halalas })).sort())) {
+    throw new AppError(409, 'core_payroll:obligation_snapshot_stale');
+  }
   const snapshotTotal = payrollObligationDeductionTotal(items);
   const canonicalTotal = rows.reduce(
     (sum, row) => sum + money(row.amount_halalas),
@@ -1763,7 +1767,8 @@ export async function payrollObligationPaidStatements(
                  updated_at = ?
            WHERE salon_id = ?
              AND id = ?
-             AND status = 'scheduled'${payrollPaidGuard}`,
+             AND status = 'scheduled'${payrollPaidGuard}
+             ${options.atomicDirect ? 'AND amount_halalas = ? AND obligation_id = ? AND target_payroll_month = ?' : ''}`,
     params: [
       entry.id,
       paidAt,
@@ -1771,6 +1776,7 @@ export async function payrollObligationPaidStatements(
       salonId,
       row.id,
       ...(requirePayrollPaid ? [salonId, entry.id] : []),
+      ...(options.atomicDirect ? [money(row.amount_halalas), row.obligation_id, entry.payroll_month] : []),
     ],
   }));
 
@@ -1786,7 +1792,8 @@ export async function payrollObligationPaidStatements(
                    END,
                    updated_at = ?
              WHERE salon_id = ?
-               AND id = ?${payrollPaidGuard}`,
+               AND id = ?${payrollPaidGuard}
+               ${options.atomicDirect ? "AND employee_id = ? AND remaining_amount_halalas >= ? AND remaining_amount_halalas = ? AND status = ?" : ''}`,
       params: [
         amountHalalas,
         amountHalalas,
@@ -1794,6 +1801,7 @@ export async function payrollObligationPaidStatements(
         salonId,
         obligationId,
         ...(requirePayrollPaid ? [salonId, entry.id] : []),
+        ...(options.atomicDirect ? [entry.employee_id, amountHalalas, rows.find(row => row.obligation_id === obligationId).parent_remaining, rows.find(row => row.obligation_id === obligationId).parent_status] : []),
       ],
     });
   }

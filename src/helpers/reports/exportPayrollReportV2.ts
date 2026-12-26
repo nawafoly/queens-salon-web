@@ -1,3 +1,4 @@
+import { deductionReview, evidenceHalalas, payrollPaymentReview } from "../hr/payrollReview";
 import { payrollExportExclusionReason } from "./exportPayrollReport";
 import malikatLogo from "../../assets/images/ssunnamed.png";
 import {
@@ -8,7 +9,6 @@ import {
 import { formatAttendanceHours } from "../hr/attendanceDiscipline";
 import {
   isPayrollCarryoverItem,
-  nextPayrollMonth,
 } from "../hr/payrollCarryoverPolicy.js";
 import {
   payrollAttendanceObligationDeductionTotal,
@@ -333,7 +333,8 @@ function rowNotes(entry: PayrollEntryView) {
     );
   }
 
-  return uniqueCleanTexts(notes).join(" | ") || "—";
+  return uniqueCleanTexts(notes).map(note => note === "Canonical Core D1 attendance summary."
+    ? "ملخص الحضور المعتمد من النظام" : note).join(" | ") || "—";
 }
 
 function periodLabel(filters: PayrollReportV2Filters) {
@@ -369,6 +370,7 @@ export function buildPayrollReportDataV2(
   const rows: PayrollExportRow[] = entries.map((entry) => {
     const accrual = calculatePayrollAccrualView(entry);
     const leaveCompensationHalalas = payrollLeaveCompensationHalalas(entry);
+    const payment = payrollPaymentReview(entry);
     const attendanceSnapshot =
       entry.attendanceSummary as PayrollAttendanceExportSnapshot;
     const attendanceDeferral =
@@ -431,6 +433,10 @@ export function buildPayrollReportDataV2(
       previousPeriodAdjustment: halalasToRiyals(payrollEntryCarryoverNetHalalas(entry)),
       expectedNet: halalasToRiyals(accrual.expectedNetHalalas),
       status: statusLabel(entry.status),
+      approvalDate: payment.approvalDate || "—",
+      actualDate: entry.status === "paid" ? payment.actualDate || "غير موثق" : "—",
+      paymentRegistered: payment.registered || "—",
+      confirmedDeferrals: entry.activeDeferrals?.map(d => d.targetPayrollMonth + " · " + (d.amountHalalas / 100).toFixed(2) + " ر.س").join("، ") ?? "غير متاح",
       notes: rowNotes(entry),
     };
   });
@@ -581,6 +587,10 @@ export function buildPayrollReportDataV2(
       { key: "previousPeriodAdjustment", header: "تسوية فترات سابقة", type: "currency", width: 17, align: "center" },
       { key: "expectedNet", header: netExportLabel, type: "currency", width: 18, align: "center" },
       { key: "status", header: "الحالة", type: "status", width: 14, align: "center" },
+      { key: "approvalDate", header: "تاريخ الاعتماد الفعلي", width: 18, hideInPdf: true },
+      { key: "actualDate", header: "تاريخ الصرف الفعلي", width: 18, hideInPdf: true },
+      { key: "paymentRegistered", header: "تاريخ تسجيل الصرف", width: 18, hideInPdf: true },
+      { key: "confirmedDeferrals", header: "تأجيلات جزئية نشطة", width: 28, hideInPdf: true },
       { key: "notes", header: "ملاحظات", width: 34, hideInPdf: true },
     ],
     rows,
@@ -695,94 +705,32 @@ export function buildPayrollPayslipDataV2(
   const manualDeductionsHalalas =
     payrollOrdinaryManualDeductionsHalalas(entry);
 
-  const unclassifiedDeductionsHalalas =
-    payrollUnclassifiedDeductionsHalalas(entry);
+  // The gross and stored deductions already include inbound carryovers.
+  // Their signed value is shown separately for information only.
+  const countedDeductionsHalalas = entry.totalDeductionsHalalas;
+  const deductionsBeforeDeferralHalalas = absenceDeductionHalalas +
+    missingHoursDeductionHalalas + insuranceDeductionHalalas + advanceDeductionsHalalas +
+    carriedAttendanceDeductionHalalas + otherScheduledDeductionsHalalas +
+    manualDeductionsHalalas + payrollCarryoverDeductionHalalas(entry);
+  const review = deductionReview(entry, deductionsBeforeDeferralHalalas, countedDeductionsHalalas);
+  const deferredDeductionHalalas = review.deferred;
+  const payment = payrollPaymentReview(entry);
+  const historicalApprovedNetHalalas = isLocked
+    ? evidenceHalalas(payment.late?.approvedNetHalalas) ?? entry.netSalaryHalalas
+    : null;
 
-  const countedDeductionsHalalas =
-    payrollOrdinaryDeductionsHalalas(entry);
-
-  /*
-   * The persisted payroll total is canonical. Individual source rows can
-   * still describe amounts that were valid before a partial deferral.
-   * Their excess over the canonical current-period total is disclosure-only
-   * deferred deduction, not another deduction in the current payroll.
-   */
-  const displayedDeductionComponentsHalalas =
-    absenceDeductionHalalas +
-    missingHoursDeductionHalalas +
-    insuranceDeductionHalalas +
-    advanceDeductionsHalalas +
-    carriedAttendanceDeductionHalalas +
-    otherScheduledDeductionsHalalas +
-    manualDeductionsHalalas +
-    unclassifiedDeductionsHalalas;
-
-  const deferredDeductionHalalas =
-    Math.max(
-      0,
-      displayedDeductionComponentsHalalas -
-        countedDeductionsHalalas
-    );
-
-  const deductionsBeforeDeferralHalalas =
-    countedDeductionsHalalas +
-    deferredDeductionHalalas;
-
-  const finiteHalalas = (value: unknown) => {
-    const parsed = Number(value);
-    return Number.isFinite(parsed)
-      ? Math.round(parsed)
-      : null;
-  };
-
-  const lateApprovalAudit =
-    [...(entry.auditLog || [])]
-      .reverse()
-      .find(
-        (event) =>
-          String(event.action || "").trim() ===
-          "late_approval_recorded"
-      );
-
-  const sourceCarryover =
-    [...(input.sourceCarryovers || [])]
-      .filter(
-        (row) =>
-          row.sourcePayrollEntryId === entry.id &&
-          row.sourcePayrollMonth === entry.payrollMonth &&
-          row.status !== "void"
-      )
-      .sort((a, b) =>
-        String(
-          b.updatedAt ||
-            b.createdAt ||
-            ""
-        ).localeCompare(
-          String(
-            a.updatedAt ||
-              a.createdAt ||
-              ""
-          )
-        )
-      )[0];
-
-  const historicalApprovedNetHalalas =
-    finiteHalalas(
-      sourceCarryover?.approvedNetHalalas
-    ) ??
-    finiteHalalas(
-      lateApprovalAudit?.approvedNetHalalas
-    ) ??
-    (
-      isLocked
-        ? Math.max(
-            0,
-            Number(
-              accrual.expectedNetHalalas || 0
-            )
-          )
-        : null
-    );
+  const sourceRows = (input.sourceCarryovers || []).filter(row =>
+    isLocked && entry.id && row.sourcePayrollEntryId === entry.id &&
+    row.employeeId === entry.employeeId && row.sourcePayrollMonth === entry.payrollMonth &&
+    (row.status === "pending" || row.status === "applied") &&
+    row.approvedNetHalalas === historicalApprovedNetHalalas &&
+    (row.direction === "addition" || row.direction === "deduction") &&
+    (evidenceHalalas(row.amountHalalas) ?? 0) > 0
+  );
+  const pending = sourceRows.filter(row => row.status === "pending");
+  const sourceCarryover = [...sourceRows].sort((a,b) =>
+    String(b.updatedAt || b.createdAt || "").localeCompare(String(a.updatedAt || a.createdAt || ""))
+  )[0];
 
   const derivedCanonicalNetHalalas =
     Math.max(
@@ -794,41 +742,14 @@ export function buildPayrollPayslipDataV2(
     );
 
   const canonicalNetHalalas =
-    finiteHalalas(
-      sourceCarryover?.recalculatedNetHalalas
-    ) ??
-    finiteHalalas(
-      lateApprovalAudit
-        ?.systemCalculatedNetHalalasAtRecording
-    ) ??
-    derivedCanonicalNetHalalas;
-
-  const carryoverAmountHalalas =
-    Math.max(
-      0,
-      Number(
-        sourceCarryover?.amountHalalas || 0
-      )
-    );
-
-  const settlementDifferenceHalalas =
-    sourceCarryover
-      ? sourceCarryover.direction === "deduction"
-        ? -carryoverAmountHalalas
-        : carryoverAmountHalalas
-      : isLocked &&
-          historicalApprovedNetHalalas != null
-        ? canonicalNetHalalas -
-          historicalApprovedNetHalalas
-        : 0;
-
-  const settlementTargetMonth =
-    String(
-      sourceCarryover?.targetPayrollMonth ||
-        ""
-    ).trim() ||
-    nextPayrollMonth(entry.payrollMonth) ||
-    "الفترة التالية";
+    evidenceHalalas(sourceCarryover?.recalculatedNetHalalas) ?? derivedCanonicalNetHalalas;
+  const atApproval = evidenceHalalas(payment.late?.systemCalculatedNetHalalasAtRecording);
+  const settlementDifferenceHalalas = pending.reduce((total,row) =>
+    total + (row.direction === "deduction" ? -row.amountHalalas : row.amountHalalas), 0);
+  const pendingNote = pending.length
+    ? pending.map(row => (row.direction === "deduction" ? "خصم" : "إضافة") +
+        " معلّقة إلى " + row.targetPayrollMonth + " بمبلغ " + (row.amountHalalas / 100).toFixed(2) + " ر.س").join("، ")
+    : "لم يرد ترحيل معلّق في بيانات الكشف. فرق الحساب وحده لا يثبت الاستحقاق.";
 
   const leaveCompensationHalalas =
     payrollLeaveCompensationHalalas(entry);
@@ -881,6 +802,11 @@ export function buildPayrollPayslipDataV2(
         entry.overtimeEnabled
           ? "محتسب"
           : "غير محتسب",
+    },
+    {
+      item: "إجمالي الاستحقاقات",
+      value: halalasToRiyals(entry.grossSalaryHalalas),
+      note: "شامل البدلات والإضافات وأي تسويات موجبة.",
     },
     {
       item: "خصم الغياب",
@@ -949,56 +875,29 @@ export function buildPayrollPayslipDataV2(
         "لا تشمل GOSI أو الالتزامات المجدولة أو تسويات الفترات السابقة.",
     },
     {
-      item: "خصومات أخرى غير مصنفة",
-      value: halalasToRiyals(
-        unclassifiedDeductionsHalalas
-      ),
-      note:
-        unclassifiedDeductionsHalalas > 0
-          ? "فرق خصومات قائم داخل المسيرة ويحتاج تصنيفًا واضحًا."
-          : "لا توجد",
-    },
-    {
-      item:
-        "إجمالي الخصومات المستحقة قبل التأجيل",
-      value: halalasToRiyals(
-        deductionsBeforeDeferralHalalas
-      ),
-      note:
-        deferredDeductionHalalas > 0
-          ? "يشمل المبلغ الذي تقرر تأجيل خصمه إلى فترة لاحقة."
-          : "لا توجد خصومات مؤجلة.",
+      item: "إجمالي الخصومات المستحقة قبل التأجيل",
+      value: halalasToRiyals(deductionsBeforeDeferralHalalas),
+      note: "مجموع البنود، بما فيها أي تسوية سالبة من فترة سابقة.",
     },
     {
       item: "خصومات مؤجلة لفترة لاحقة",
-      value: halalasToRiyals(
-        deferredDeductionHalalas
-      ),
-      note:
-        deferredDeductionHalalas > 0
-          ? `لا تدخل في خصومات هذه الفترة؛ تم ترحيلها إلى ${settlementTargetMonth}.`
-          : "لا يوجد",
+      value: review.known ? halalasToRiyals(deferredDeductionHalalas) : "غير متاح",
+      note: review.known ? review.targets || "لا يوجد تأجيل جزئي نشط." : "تعذر التحقق من سجل التأجيل.",
     },
+    ...(review.difference !== 0 ? [{
+      item: "فرق مطابقة الخصومات",
+      value: halalasToRiyals(Math.abs(review.difference)),
+      note: (review.difference > 0 ? "البنود أعلى من المسجل." : "المسجل أعلى من البنود.") + " للمراجعة ولا يُخصم مجددًا.",
+    }] : []),
     {
       item: "تسويات فترات سابقة",
-      value: halalasToRiyals(
-        previousPeriodAdjustmentHalalas
-      ),
-      note:
-        previousPeriodAdjustmentHalalas === 0
-          ? "لا توجد"
-          : "تسوية موثقة من مسيرة سابقة؛ الموجب إضافة والسالب خصم.",
+      value: halalasToRiyals(previousPeriodAdjustmentHalalas),
+      note: "للعرض فقط. الإضافة ضمن الإجمالي والخصم ضمن الخصومات.",
     },
     {
-      item:
-        "إجمالي الخصومات المحتسبة لهذه الفترة",
-      value: halalasToRiyals(
-        countedDeductionsHalalas
-      ),
-      note:
-        deferredDeductionHalalas > 0
-          ? "هذا هو المبلغ الذي دخل فعليًا في حساب صافي هذه الفترة بعد استبعاد الخصومات المؤجلة."
-          : "إجمالي الخصومات الفعلي في هذه الفترة.",
+      item: "إجمالي الخصومات المحتسبة لهذه الفترة",
+      value: halalasToRiyals(countedDeductionsHalalas),
+      note: "إجمالي الخصومات المسجل بعد استبعاد أي تأجيل نشط.",
     },
     {
       item: "مساهمة المنشأة في GOSI",
@@ -1012,35 +911,30 @@ export function buildPayrollPayslipDataV2(
       isLocked
         ? [
             {
-              item:
-                "الصافي النظامي بعد إعادة الاحتساب",
-              value: halalasToRiyals(
-                canonicalNetHalalas
-              ),
-              note:
-                "القيمة الحالية المحسوبة Canonically داخل Core بعد جميع التصحيحات.",
+              item: "الصافي المحتسب من الإجماليات المسجلة",
+              value: halalasToRiyals(derivedCanonicalNetHalalas),
+              note: "إجمالي الاستحقاقات ناقص الخصومات المسجلة.",
             },
+            ...(sourceCarryover && canonicalNetHalalas !== derivedCanonicalNetHalalas ? [{
+              item: "الصافي النظامي بعد إعادة الاحتساب",
+              value: halalasToRiyals(canonicalNetHalalas),
+              note: "بحسب أحدث تسوية مسجلة.",
+            }] : []),
             {
-              item:
-                "فرق التسوية للفترة التالية",
-              value: halalasToRiyals(
-                settlementDifferenceHalalas
-              ),
-              note:
-                settlementDifferenceHalalas > 0
-                  ? `إضافة مستحقة للموظفة تُرحّل إلى ${settlementTargetMonth}.`
-                  : settlementDifferenceHalalas < 0
-                    ? `خصم تسوية يُرحّل إلى ${settlementTargetMonth}.`
-                    : "لا يوجد فرق بين الاعتماد التاريخي والحساب النظامي الحالي.",
+              item: "الصافي المعتمد تاريخيًا للصرف",
+              value: halalasToRiyals(historicalApprovedNetHalalas),
+              note: atApproval === null ? "القيمة المثبتة عند الاعتماد." :
+                "الصافي المحسوب عند تسجيل الاعتماد " + (atApproval/100).toFixed(2) + " ر.س.",
             },
+            ...(entry.status === "paid" ? [{
+              item: "مبلغ الصرف الفعلي الموثق",
+              value: payment.actualHalalas === null ? "غير موثق" : halalasToRiyals(payment.actualHalalas),
+              note: payment.actualHalalas === null ? "لا يوجد مبلغ مستقل في سجل الصرف." : "حسب آخر تسجيل صرف ساري.",
+            }] : []),
             {
-              item:
-                "الصافي المعتمد تاريخيًا للصرف",
-              value: halalasToRiyals(
-                historicalApprovedNetHalalas
-              ),
-              note:
-                "المبلغ المثبت فعليًا عند الاعتماد التاريخي؛ لا يعاد تغيير الشهر المعتمد بسبب تصحيحات لاحقة.",
+              item: "فرق التسوية للفترة التالية",
+              value: halalasToRiyals(settlementDifferenceHalalas),
+              note: pendingNote,
             },
           ]
         : [
@@ -1063,11 +957,12 @@ export function buildPayrollPayslipDataV2(
   const periodTo =
     input.payrollBounds?.monthEnd;
 
-  const approvalOrPayDate =
-    isLocked
-      ? entry.approvedAt || "غير محدد"
-      : input.payrollBounds?.payDate ||
-        "غير محدد";
+  const paymentDates = isLocked ? [
+    {label: "تاريخ الاعتماد الفعلي", value: payment.approvalDate || "غير موثق"},
+    {label: "تاريخ تسجيل الاعتماد", value: payment.approvalRegistered || "غير موثق"},
+    {label: "تاريخ الصرف الفعلي", value: entry.status === "paid" ? payment.actualDate || "غير موثق" : "لم يُصرف"},
+    {label: "تاريخ تسجيل الصرف", value: entry.status === "paid" ? payment.registered || "غير موثق" : "—"},
+  ] : [{label:"تاريخ الصرف المتوقع", value:input.payrollBounds?.payDate || "غير محدد"}];
 
   const reconciliationTone: "danger" | "success" | "neutral" =
     settlementDifferenceHalalas < 0
@@ -1131,12 +1026,7 @@ export function buildPayrollPayslipDataV2(
         label: "حالة الراتب",
         value: statusLabel(entry.status),
       },
-      {
-        label: isLocked
-          ? "تاريخ الاعتماد الفعلي"
-          : "تاريخ الصرف المتوقع",
-        value: approvalOrPayDate,
-      },
+      ...paymentDates,
     ],
 
     summary: [
@@ -1208,10 +1098,8 @@ export function buildPayrollPayslipDataV2(
       {
         label:
           "خصومات مؤجلة لفترة لاحقة",
-        value: halalasToRiyals(
-          deferredDeductionHalalas
-        ),
-        type: "currency",
+        value: review.known ? halalasToRiyals(deferredDeductionHalalas) : "غير متاح",
+        type: review.known ? "currency" : "text",
         tone:
           deferredDeductionHalalas > 0
             ? "gold"
@@ -1325,23 +1213,8 @@ export function buildPayrollPayslipDataV2(
           .totalActualWorkedHours
       )}.`,
 
-      deferredDeductionHalalas > 0
-        ? `تم تأجيل ${halalasToRiyals(
-            deferredDeductionHalalas
-          ).toFixed(2)} ر.س من خصومات ${entry.payrollMonth} إلى ${settlementTargetMonth}، لذلك لا تدخل في إجمالي خصومات الفترة الحالية.`
-        : "",
-
-      isLocked &&
-      settlementDifferenceHalalas !== 0
-        ? `الصافي المعتمد تاريخيًا ${halalasToRiyals(
-            historicalApprovedNetHalalas
-          ).toFixed(2)} ر.س، بينما الصافي النظامي بعد إعادة الاحتساب ${halalasToRiyals(
-            canonicalNetHalalas
-          ).toFixed(2)} ر.س؛ فرق التسوية ${halalasToRiyals(
-            settlementDifferenceHalalas
-          ).toFixed(2)} ر.س يُرحّل إلى ${settlementTargetMonth}.`
-        : "",
-
+      review.targets ? "مواعيد تحصيل التأجيل الجزئي حسب السجل " + review.targets : "",
+      pending.length ? pendingNote : "",
       rowNotes(entry),
     ].filter(
       (note) =>

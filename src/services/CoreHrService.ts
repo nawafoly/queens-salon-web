@@ -1695,6 +1695,15 @@ export const CoreHrService = {
     const row = await coreApiRequest<Record<string, unknown>>(`/api/core/hr/payroll-entries/${encodeURIComponent(id)}/overtime`, { method: "PATCH", body: input });
     return camel<CorePayrollEntry>(row);
   },
+  async getPayrollPaymentPolicy() {
+    return coreApiRequest<{ mode: "direct" | "two_step" }>("/api/core/hr/payroll-payment-policy", { method: "GET" });
+  },
+  async setPayrollPaymentPolicy(mode: "direct" | "two_step") {
+    return coreApiRequest<{ mode: "direct" | "two_step" }>("/api/core/hr/payroll-payment-policy", { method: "PATCH", body: { mode } });
+  },
+  async recordDirectPayrollPayment(id: string, input: { expectedUpdatedAt: string; expectedPaymentDate: string; paidNetHalalas: number; reason: string }) {
+    return camel<CorePayrollEntry>(await coreApiRequest<Record<string, unknown>>(`/api/core/hr/payroll-entries/${encodeURIComponent(id)}/direct-payment`, { method: "POST", body: input }));
+  },
   async approvePayrollEntry(id: string) {
     const row = await coreApiRequest<Record<string, unknown>>(`/api/core/hr/payroll-entries/${encodeURIComponent(id)}/approve`, { method: "POST" });
     return camel<CorePayrollEntry>(row);

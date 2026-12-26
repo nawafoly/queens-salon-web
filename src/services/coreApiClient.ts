@@ -1,3 +1,4 @@
+import { payrollDateKey } from "../helpers/hr/payrollReview";
 import { auth, getAuthSessionGeneration } from "./firebase";
 import { pendingResponseReconciliations, confirmedResponseReconciliations } from "../helpers/hr/reconciliationStatus.js";
 import { requireCoreWorkerUrl } from "../config/dataSourceFlags";
@@ -111,7 +112,7 @@ function isMutatingCoreMethod(method: CoreApiRequestOptions["method"]) {
 function requiresConfirmedPayrollWrite(path: string, method: CoreApiRequestOptions["method"]) {
   if (!isMutatingCoreMethod(method)) return false;
   const pathname = new URL(path, "https://core.invalid").pathname;
-  return /^\/api\/core\/hr\/(?:payroll-entries\/[^/]+\/(?:approve|late-approve|reopen|paid|unpay)|payroll-historical-settlements(?:\/[^/]+\/void)?)$/.test(pathname);
+  return /^\/api\/core\/hr\/(?:payroll-entries\/[^/]+\/(?:approve|late-approve|reopen|paid|unpay|direct-payment)|payroll-historical-settlements(?:\/[^/]+\/void)?)$/.test(pathname);
 }
 
 function confirmedPayrollWriteData(path: string, data: unknown, options: CoreApiRequestOptions): boolean {
@@ -119,10 +120,25 @@ function confirmedPayrollWriteData(path: string, data: unknown, options: CoreApi
   const validId = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
   const pathname = new URL(path, "https://core.invalid").pathname;
   try {
-    const payroll = pathname.match(/^\/api\/core\/hr\/payroll-entries\/([^/]+)\/(approve|late-approve|reopen|paid|unpay)$/);
+    const payroll = pathname.match(/^\/api\/core\/hr\/payroll-entries\/([^/]+)\/(approve|late-approve|reopen|paid|unpay|direct-payment)$/);
     if (payroll) {
       const expectedId = decodeURIComponent(payroll[1]);
       const action = payroll[2];
+      if (action === "direct-payment") {
+        const paidAt = field(data,"paid_at") ?? field(data,"paidAt");
+        const approvedAt = field(data,"approved_at") ?? field(data,"approvedAt");
+        const audit = field(data,"audit_log_json") ?? field(data,"auditLogJson");
+        const events = typeof audit === "string" ? JSON.parse(audit) : null;
+        if (!Array.isArray(events) || !validId(paidAt) || paidAt !== approvedAt) return false;
+        const payment = events.at(-1);
+        const amount = options.body?.paidNetHalalas;
+        return field(data,"id") === expectedId && field(data,"status") === "paid" &&
+          typeof amount === "number" && Number.isSafeInteger(amount) && amount >= 0 &&
+          (field(data,"net_salary_halalas") ?? field(data,"netSalaryHalalas")) === amount &&
+          payment?.action === "paid" && payment.actualPaymentHalalas === amount &&
+          validId(payment.actualPaymentDate) && payment.actualPaymentDate === payrollDateKey(paidAt) &&
+          payment.actualPaymentDate === options.body?.expectedPaymentDate;
+      }
       const expectedStatus = action === "paid" ? "paid" : action === "reopen" ? (options.body?.status ?? "draft") : "approved";
       if (action === "reopen" && expectedStatus !== "draft" && expectedStatus !== "reviewed") return false;
       return field(data, "id") === expectedId && field(data, "status") === expectedStatus;

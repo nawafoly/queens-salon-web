@@ -96,13 +96,15 @@ function filterValue(report: AnyReport, token: string, fallback = "—") {
 }
 
 function payrollDateValue(report: AnyReport) {
-  const item = report.filters?.find(
-    (filter) =>
-      filter.label.includes("تاريخ الاعتماد") ||
-      filter.label.includes("تاريخ الصرف")
-  );
+  const filters = report.filters || [];
+  const date = filters.find(f => f.label === "تاريخ الصرف الفعلي")
+    ?? filters.find(f => f.label === "تاريخ الصرف المتوقع");
+  return {label: date?.label || "تاريخ الصرف الفعلي", value: clean(date?.value, "غير موثق")};
+}
 
-  return clean(item?.value, "—");
+function otherDates(report: AnyReport) {
+  return (report.filters || []).filter(f =>
+    ["تاريخ الاعتماد الفعلي","تاريخ تسجيل الاعتماد","تاريخ تسجيل الصرف"].includes(f.label));
 }
 
 function rowValue(report: AnyReport, token: string) {
@@ -296,7 +298,7 @@ function buildDesktopSheet(report: AnyReport) {
   const merges: string[] = [];
   const employee = employeeName(report);
   const base = num(summaryValue(report, "الراتب الأساسي"));
-  const additions = num(summaryValue(report, "إجمالي الإضافات"));
+  const additions = num(summaryValue(report, "الإضافات والمكافآت"));
   const leaveComp = num(summaryValue(report, "تعويض رصيد الإجازات"));
   const prior = rowValue(report, "تسويات فترات سابقة");
   const deductions = num(summaryValue(report, "إجمالي الخصومات"));
@@ -311,8 +313,8 @@ function buildDesktopSheet(report: AnyReport) {
   addMergedToRow(meta1, merges, 2, 3, clean(report.period), S.metaValue);
   addMergedToRow(meta1, merges, 4, 5, "حالة الراتب", S.metaLabel);
   addMergedToRow(meta1, merges, 6, 7, filterValue(report, "حالة الراتب"), statusStyle(filterValue(report, "حالة الراتب")));
-  addMergedToRow(meta1, merges, 8, 9, "تاريخ الصرف", S.metaLabel);
-  addMergedToRow(meta1, merges, 10, 11, payrollDateValue(report), S.metaValue);
+  addMergedToRow(meta1, merges, 8, 9, payrollDateValue(report).label, S.metaLabel);
+  addMergedToRow(meta1, merges, 10, 11, payrollDateValue(report).value, S.metaValue);
   rows.push(meta1);
 
   const meta2: Row = { index: 6, height: 24, cells: [] };
@@ -323,6 +325,13 @@ function buildDesktopSheet(report: AnyReport) {
   addMergedToRow(meta2, merges, 8, 9, "الجهة", S.metaLabel);
   addMergedToRow(meta2, merges, 10, 11, "مَلِكات — إدارة الرواتب", S.metaValue);
   rows.push(meta2);
+  const dates: Row = { index: 7, height: 28, cells: [] };
+  otherDates(report).forEach((item, index) => {
+    const start = index * 4;
+    addMergedToRow(dates, merges, start, start + 1, item.label, S.metaLabel);
+    addMergedToRow(dates, merges, start + 2, start + 3, clean(item.value), S.metaValue);
+  });
+  if (dates.cells.length) rows.push(dates);
 
   addMerged(rows, merges, 8, 0, 11, "الملخص المالي", S.section, 28);
   const kpiLabels: Row = { index: 9, height: 28, cells: [] };
@@ -352,16 +361,16 @@ function buildDesktopSheet(report: AnyReport) {
   let cursor = 14;
   report.rows.forEach((item, index) => {
     const label = clean(item.item);
-    const value = num(item.value);
+    const value = typeof item.value === "number" ? item.value : clean(item.value);
     const note = clean(item.note);
     let moneyStyle: number = index % 2 ? S.currencyAlt : S.currency;
-    if (label.includes("خصم") || label.includes("الخصومات") || value < 0) moneyStyle = S.currencyRed;
+    if (label.includes("خصم") || label.includes("الخصومات") || num(value) < 0) moneyStyle = S.currencyRed;
     else if (label.includes("تعويض رصيد") || label.includes("الصافي")) moneyStyle = S.currencyGold;
-    else if (label.includes("إضاف") || label.includes("مكاف") || label.includes("أوفر") || label.includes("تسوية")) moneyStyle = value < 0 ? S.currencyRed : S.currencyGreen;
+    else if (label.includes("إضاف") || label.includes("مكاف") || label.includes("أوفر") || label.includes("تسوية")) moneyStyle = num(value) < 0 ? S.currencyRed : S.currencyGreen;
 
-    const body: Row = { index: cursor, height: note.length > 52 ? 38 : 30, cells: [] };
+    const body: Row = { index: cursor, height: Math.max(30, Math.ceil(note.length / 48) * 20), cells: [] };
     addMergedToRow(body, merges, 0, 3, label, index % 2 ? S.textAlt : S.text);
-    addMergedToRow(body, merges, 4, 6, value, moneyStyle);
+    addMergedToRow(body, merges, 4, 6, value, typeof value === "number" ? moneyStyle : S.text);
     addMergedToRow(body, merges, 7, 11, note, index % 2 ? S.textAlt : S.text);
     rows.push(body);
     cursor += 1;
@@ -370,7 +379,7 @@ function buildDesktopSheet(report: AnyReport) {
   cursor += 1;
   addMerged(rows, merges, cursor, 0, 11, "الملاحظات التشغيلية والمحاسبية", S.section, 28);
   cursor += 1;
-  const accountingNote = "تعويض رصيد الإجازات مستقل، والخصومات المؤجلة لا تدخل في خصومات الفترة الحالية. بعد الاعتماد يثبت مبلغ الصرف التاريخي ويظهر الحساب النظامي وفرق التسوية للفترة التالية بشكل مستقل.";
+  const accountingNote = "تعويض رصيد الإجازات مستقل، والخصومات المؤجلة لا تدخل في خصومات الفترة الحالية. الاعتماد لا يثبت تسليم المبلغ. يظهر الصرف الموثق والتسويات المعلّقة كلٌّ على حدة.";
   addMerged(rows, merges, cursor, 0, 11, accountingNote, S.note, 42);
   cursor += 1;
   (report.notes || []).forEach((note) => {
@@ -402,7 +411,7 @@ function buildMobileSheet(report: AnyReport) {
   const merges: string[] = [];
   const employee = employeeName(report);
   const base = num(summaryValue(report, "الراتب الأساسي"));
-  const additions = num(summaryValue(report, "إجمالي الإضافات"));
+  const additions = num(summaryValue(report, "الإضافات والمكافآت"));
   const leaveComp = num(summaryValue(report, "تعويض رصيد الإجازات"));
   const prior = rowValue(report, "تسويات فترات سابقة");
   const deductions = num(summaryValue(report, "إجمالي الخصومات"));
@@ -416,7 +425,8 @@ function buildMobileSheet(report: AnyReport) {
   const metaRows = [
     ["الفترة", clean(report.period)],
     ["الحالة", filterValue(report, "حالة الراتب")],
-    ["تاريخ الصرف", payrollDateValue(report)],
+    [payrollDateValue(report).label, payrollDateValue(report).value],
+    ...otherDates(report).map(item => [item.label, clean(item.value)]),
   ];
   let cursor = 5;
   metaRows.forEach(([label, value]) => {
@@ -451,20 +461,20 @@ function buildMobileSheet(report: AnyReport) {
   cursor += 1;
   report.rows.forEach((item) => {
     const label = clean(item.item);
-    const value = num(item.value);
+    const value = typeof item.value === "number" ? item.value : clean(item.value);
     let valueStyle: number = S.mobileValue;
-    if (label.includes("خصم") || label.includes("الخصومات") || value < 0) valueStyle = S.currencyRed;
+    if (label.includes("خصم") || label.includes("الخصومات") || num(value) < 0) valueStyle = S.currencyRed;
     else if (label.includes("تعويض رصيد") || label.includes("الصافي")) valueStyle = S.currencyGold;
-    else if (label.includes("إضاف") || label.includes("مكاف") || label.includes("أوفر") || label.includes("تسوية")) valueStyle = value < 0 ? S.currencyRed : S.currencyGreen;
+    else if (label.includes("إضاف") || label.includes("مكاف") || label.includes("أوفر") || label.includes("تسوية")) valueStyle = num(value) < 0 ? S.currencyRed : S.currencyGreen;
 
     const itemRow: Row = { index: cursor, height: 32, cells: [] };
     addMergedToRow(itemRow, merges, 0, 1, label, S.mobileLabel);
-    addMergedToRow(itemRow, merges, 2, 3, value, valueStyle);
+    addMergedToRow(itemRow, merges, 2, 3, value, typeof value === "number" ? valueStyle : S.mobileValue);
     rows.push(itemRow);
     cursor += 1;
     const note = clean(item.note, "");
     if (note) {
-      addMerged(rows, merges, cursor, 0, 3, note, S.mobileNote, note.length > 75 ? 42 : 30);
+      addMerged(rows, merges, cursor, 0, 3, note, S.mobileNote, Math.max(30, Math.ceil(note.length / 42) * 21));
       cursor += 1;
     }
   });
@@ -472,7 +482,7 @@ function buildMobileSheet(report: AnyReport) {
   cursor += 1;
   addMerged(rows, merges, cursor, 0, 3, "ملاحظات", S.section, 28);
   cursor += 1;
-  addMerged(rows, merges, cursor, 0, 3, "تعويض رصيد الإجازات مستقل عن الإضافات والمكافآت، وأي فرق بعد الاعتماد يرحّل كتسوية للفترة التالية.", S.mobileNote, 46);
+  addMerged(rows, merges, cursor, 0, 3, "تعويض رصيد الإجازات مستقل عن الإضافات والمكافآت، والصرف الموثق مستقل عن الاعتماد والتسويات المعلّقة.", S.mobileNote, 46);
   cursor += 1;
   (report.notes || []).forEach((note) => {
     addMerged(rows, merges, cursor, 0, 3, clean(note), S.mobileNote, clean(note).length > 75 ? 42 : 30);

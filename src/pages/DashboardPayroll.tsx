@@ -1,3 +1,5 @@
+import { deductionReview, evidenceHalalas, payrollPaymentReview } from "../helpers/hr/payrollReview";
+import HistoricalPaymentDateField from "./HistoricalPaymentDateField";
 import DashboardNumberInputV2 from "../components/dashboard-v2/DashboardNumberInputV2";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -44,6 +46,7 @@ import {
   payrollEntryCarryoverNetHalalas,
   reconcilePreviousPayrollCarryovers,
   recordLatePayrollApproval,
+  recordDirectPayrollPayment,
   reopenPayrollEntry,
   savePayrollDrafts,
   updatePayrollEntryAdjustments,
@@ -462,6 +465,7 @@ function statusClass(status: string) {
 }
 
 function itemKindLabel(kind: string) {
+  if (kind === "payroll_obligation") return "التزام مالي مجدول";
   return [...ADDITION_KINDS, ...DEDUCTION_KINDS].find((item) => item.value === kind)?.label || kind;
 }
 
@@ -585,23 +589,6 @@ function attendanceDeferralTargetMonth(entry: PayrollEntryView) {
   return String(attendanceDeferralSnapshot(entry).attendanceDeductionDeferral?.targetPayrollMonth || "").trim();
 }
 
-function payrollUnclassifiedDeductionsHalalas(entry: PayrollEntryView) {
-  const obligationHalalas = payrollObligationDeductionTotal(entry.deductions || []);
-  const manualHalalas = ordinaryManualDeductionsHalalas(entry);
-  const ordinaryDeductionsHalalas = Math.max(
-    0,
-    Number(entry.totalDeductionsHalalas || 0) - carryoverDeductionHalalas(entry)
-  );
-  const explainedHalalas =
-    Math.max(0, Number(entry.absenceDeductionHalalas || 0)) +
-    Math.max(0, Number(entry.missingHoursDeductionHalalas || 0)) +
-    Math.max(0, Number(entry.insuranceDeductionHalalas || 0)) +
-    Math.max(0, Number(entry.advancesHalalas || 0)) +
-    obligationHalalas +
-    manualHalalas;
-  return Math.max(0, ordinaryDeductionsHalalas - explainedHalalas);
-}
-
 function shiftPayrollMonth(monthKey: string, offset = 1) {
   const match = /^(\d{4})-(\d{2})$/.exec(String(monthKey || "").trim());
   if (!match) return monthKey;
@@ -654,6 +641,30 @@ function DashboardPayrollContent() {
     ["owner", "admin", "hr"].includes(
       String(role || "").trim().toLowerCase()
     );
+  const [paymentMode, setPaymentMode] = useState<"direct" | "two_step" | null>(null);
+  const [directEntry, setDirectEntry] = useState<PayrollEntryView | null>(null);
+  const [directDay, setDirectDay] = useState("");
+  const [policyFailed, setPolicyFailed] = useState(false);
+  const [policyReload, setPolicyReload] = useState(0);
+  const [nextMode, setNextMode] = useState<"two_step" | "direct" | null>(null);
+  const policyLock = useRef(false);
+  const [directReason, setDirectReason] = useState("");
+  const [directError, setDirectError] = useState("");
+  const directLock = useRef(false);
+  const canDirect = canManage && ["owner", "admin", "hr", "accountant"].includes(String(role || "").trim().toLowerCase());
+  const canSetPaymentMode = canManage && ["owner", "admin"].includes(String(role || "").trim().toLowerCase());
+  useEffect(() => {
+    let active = true;
+    setPaymentMode(null);
+    setNextMode(null);
+    setPolicyFailed(false);
+    CoreHrService.getPayrollPaymentPolicy().then((policy) => {
+      if (!active) return;
+      if (policy?.mode === "direct" || policy?.mode === "two_step") setPaymentMode(policy.mode);
+      else setPolicyFailed(true);
+    }).catch(() => { if (active) setPolicyFailed(true); });
+    return () => { active = false; };
+  }, [role, canManage, policyReload]);
   const initial = currentYearMonth();
   const [year, setYear] = useState(initial.year);
   const [month, setMonth] = useState(initial.month);
@@ -1086,7 +1097,13 @@ function DashboardPayrollContent() {
         }),
       0
     );
-  const netReconciliationDifference = summary.net - expectedNetFromVisibleLines;
+  const historicalVariance = visibleEntries.reduce((total, entry) => {
+    if (!entry.payrollSetupComplete) return total;
+    const approved = evidenceHalalas(payrollPaymentReview(entry).late?.approvedNetHalalas);
+    if (approved === null) return total;
+    return total + approved - Math.max(0, entry.grossSalaryHalalas - entry.totalDeductionsHalalas);
+  }, 0);
+  const netReconciliationDifference = summary.net - historicalVariance - expectedNetFromVisibleLines;
 
   const selectedEmployeeName =
     employeeFilter === "all"
@@ -1816,7 +1833,7 @@ function DashboardPayrollContent() {
   };
 
   const handleApprove = async (entry: PayrollEntryView) => {
-    if (!canManage || entry.status === "paid") return;
+    if (!canManage || paymentMode !== "two_step" || entry.status === "paid") return;
     const approvalReadiness = payrollApprovalReadiness(
       entry as unknown as Record<string, unknown>
     );
@@ -1882,7 +1899,7 @@ function DashboardPayrollContent() {
   };
 
   const submitApprovalConfirmation = async () => {
-    if (!approvalConfirmation || !canManage) return;
+    if (!approvalConfirmation || !canManage || paymentMode !== "two_step") return;
     const entry = approvalConfirmation.entry;
     setBusy(`approve:${entry.employeeId}`);
     setApprovalConfirmationError("");
@@ -2167,6 +2184,50 @@ function DashboardPayrollContent() {
           </label>
         </div>
 
+        <section className="payroll-payment-policy" aria-label="سياسة تسجيل الرواتب">
+          <div>
+            <strong>سياسة تسجيل الرواتب</strong>
+            <span aria-live="polite">{paymentMode === "direct" ? "اعتماد وصرف مباشر" : paymentMode === "two_step" ? "اعتماد ثم صرف" : policyFailed ? "تعذّر تحميل سياسة الصرف" : "جارٍ تحميل السياسة…"}</span>
+          </div>
+          {policyFailed ? (
+            <button type="button" className="dsv2-btn dsv2-btn--secondary" disabled={Boolean(busy)}
+              onClick={() => setPolicyReload(n => n + 1)}>إعادة المحاولة</button>
+          ) : null}
+          {canSetPaymentMode && paymentMode && !nextMode ? (
+            <button type="button" className="dsv2-btn dsv2-btn--secondary" disabled={Boolean(busy)}
+              onClick={() => setNextMode(paymentMode === "direct" ? "two_step" : "direct")}>تغيير السياسة</button>
+          ) : null}
+          {canSetPaymentMode && paymentMode && nextMode ? (
+            <div className="payroll-policy-review" role="group" aria-label="تأكيد تغيير سياسة الرواتب">
+              <p>{nextMode === "direct"
+                ? "تفعيل الاعتماد وتسجيل الصرف بخطوة واحدة لكل مسودة محفوظة في هذه المنشأة؟"
+                : "تفعيل الاعتماد أولًا، ثم تسجيل الصرف في خطوة مستقلة لهذه المنشأة؟"}
+                {" "}يبقى الاعتماد المتأخر متاحًا، ولا يتغير أي راتب سابق.</p>
+              <button type="button" className="dsv2-btn dsv2-btn--secondary" disabled={Boolean(busy)}
+                onClick={() => setNextMode(null)}>إلغاء</button>
+              <button type="button" className="dsv2-btn dsv2-btn--primary" disabled={Boolean(busy)}
+                onClick={async () => {
+                  if (policyLock.current || !canSetPaymentMode || !nextMode) return;
+                  policyLock.current = true;
+                  setBusy("payment-policy");
+                  setError("");
+                  setMessage("");
+                  try {
+                    const savedPolicy = await CoreHrService.setPayrollPaymentPolicy(nextMode);
+                    setPaymentMode(savedPolicy.mode);
+                    setNextMode(null);
+                    setMessage("تم تحديث سياسة تسجيل الرواتب للمنشأة.");
+                  } catch (e) {
+                    setError(payrollActionErrorMessage(e, "تعذّر تعديل سياسة الصرف."));
+                    setPolicyReload(n => n + 1);
+                  } finally {
+                    policyLock.current = false;
+                    setBusy("");
+                  }
+                }}>تأكيد تغيير السياسة</button>
+            </div>
+          ) : null}
+        </section>
         <div className="payroll-actions-bar">
           <div className="payroll-actions-group payroll-actions-group--workflow">
             <button
@@ -2344,7 +2405,10 @@ function DashboardPayrollContent() {
           <div className="payroll-financial-item is-net"><span>الصافي المتوقع</span><strong>{formatPayrollMoney(summary.net)}</strong></div>
         </div>
         <p className="small text-muted">التسويات الموجبة تضاف للمستحقات، والتسويات السالبة مدرجة ضمن إجمالي الخصومات؛ لا تُخصم مرتين.</p>
-        {Math.abs(netReconciliationDifference) > 1 ? (
+        {historicalVariance !== 0 ? (
+          <p>الاعتماد المتأخر {historicalVariance > 0 ? "أعلى" : "أقل"} من صافي الإجماليات المسجلة بمقدار {formatPayrollMoney(Math.abs(historicalVariance))}. راجع التسويات في تفاصيل الموظفة قبل اتخاذ أي إجراء.</p>
+        ) : null}
+        {Math.abs(netReconciliationDifference) > 0 ? (
           <div className="payroll-alert is-warning" role="alert">تعذر مطابقة صافي المسيرة مع البنود الظاهرة؛ فرق المطابقة: {formatPayrollMoney(Math.abs(netReconciliationDifference))}. يلزم فحص مصدر البنود قبل الاعتماد.</div>
         ) : null}
         <div className="payroll-status-strip" aria-label="حالات المسيرات">
@@ -2451,6 +2515,7 @@ function DashboardPayrollContent() {
               <th>الراتب الأساسي</th>
               <th>الاستحقاقات الإضافية</th>
               <th>الخصومات</th>
+              <th>تسويات فترات سابقة</th>
               <th>المستحق / المتوقع</th>
               <th>الجاهزية</th>
               <th>الحالة</th>
@@ -2522,13 +2587,16 @@ function DashboardPayrollContent() {
                   </td>
                   <td className="payroll-money-cell is-positive">
                     <button type="button" className="payroll-v3-amount" onClick={() => setSelectedEntry(entry)}>
-                      {formatPayrollMoney(Number(entry.allowancesHalalas || 0) + payrollOrdinaryAdditionsHalalas(entry) + Number(entry.overtimeValueHalalas || 0) + payrollLeaveCompensationHalalas(entry) + Math.max(0, payrollEntryCarryoverNetHalalas(entry)))}
+                      {formatPayrollMoney(Number(entry.allowancesHalalas || 0) + payrollOrdinaryAdditionsHalalas(entry) + Number(entry.overtimeValueHalalas || 0) + payrollLeaveCompensationHalalas(entry) )}
                     </button>
                     <small>تفاصيل الاستحقاقات</small>
                   </td>
                   <td className="payroll-money-cell is-negative">
-                    <button type="button" className="payroll-v3-amount" onClick={() => setSelectedEntry(entry)}>{formatPayrollMoney(entry.totalDeductionsHalalas)}</button>
-                    <small>تفاصيل الخصومات</small>
+                    <button type="button" className="payroll-v3-amount" onClick={() => setSelectedEntry(entry)}>{formatPayrollMoney(Math.max(0, entry.totalDeductionsHalalas - carryoverDeductionHalalas(entry)))}</button>
+                    <small>دون تسويات الفترات السابقة</small>
+                  </td>
+                  <td className="payroll-money-cell">
+                    <strong>{formatPreviousPeriodAdjustment(entry)}</strong>
                   </td>
                   <td className="payroll-net-cell">
                     <button type="button" className="payroll-v3-amount" onClick={() => setSelectedEntry(entry)}>{formatSetupMoney(entry, payrollMoney.earnedToDateHalalas)}</button>
@@ -2751,7 +2819,16 @@ function DashboardPayrollContent() {
                         </button>
                       ) : null}
 
-                      {actions.showApprove ? (
+                      {actions.showApprove && paymentMode === "direct" && canDirect ? (
+                        <button type="button" disabled={!actions.canApprove || !approvalReadiness.ready || !entry.saved || !entry.paymentRevision || Boolean(busy)} onClick={() => {
+                          setActionMenu(null);
+                          setDirectDay(riyadhTodayDateKey());
+                          setDirectEntry(entry);
+                          setDirectReason("");
+                          setDirectError("");
+                        }}>{!entry.saved || !entry.paymentRevision ? "احفظ المسودة قبل الصرف" : "اعتماد وتسجيل الصرف"}</button>
+                      ) : null}
+                      {actions.showApprove && paymentMode === "two_step" ? (
                         <button
                           type="button"
                           disabled={
@@ -3103,6 +3180,47 @@ function DashboardPayrollContent() {
         document.body
       ) : null}
 
+      {directEntry ? createPortal(
+        <div className="dashboard-v2 payroll-modal-backdrop" dir="rtl"
+          onKeyDown={e => { if (e.key === "Escape" && !busy) setDirectEntry(null); }}>
+          <aside className="payroll-modal payroll-payment-control-modal dsv2-workflow-reference payroll-direct-modal" role="dialog" aria-modal="true" aria-label="تأكيد الاعتماد والصرف">
+            <header><div><span>اعتماد وتسجيل صرف فعلي</span><h2>{directEntry.employeeName} — <bdi dir="ltr">{directEntry.payrollMonth}</bdi></h2></div></header>
+            <div className="payroll-direct-summary">
+              <div>الإجمالي <strong>{formatPayrollMoney(directEntry.grossSalaryHalalas)}</strong></div>
+              <div>إجمالي الخصومات <strong>{formatPayrollMoney(directEntry.totalDeductionsHalalas)}</strong></div>
+              <div>السلف (ضمن الخصومات) <strong>{formatPayrollMoney(directEntry.advancesHalalas)}</strong></div>
+              <div>الالتزامات (ضمن الخصومات) <strong>{formatPayrollMoney(payrollObligationDeductionTotal(directEntry.deductions || []))}</strong></div>
+              <div className="payroll-direct-net">صافي الصرف <strong>{formatPayrollMoney(directEntry.netSalaryHalalas)}</strong></div>
+              <div>تاريخ الاعتماد والصرف <strong dir="ltr">{directDay}</strong></div>
+            </div>
+            <p>سجّل فقط إذا سلّمت المبلغ اليوم بتوقيت الرياض. هذا الإجراء يوثّق الصرف ولا ينفّذ تحويلًا بنكيًا.</p>
+            {directEntry.payrollMonth < directDay.slice(0, 7) ? (
+              <p className="payroll-direct-warning">هذه مسيرة شهر سابق. إذا تم الصرف سابقًا، استخدم الاعتماد المتأخر وتسجيل صرف سابق بالتواريخ الفعلية.</p>
+            ) : (
+              <p>يشمل الاعتماد الشهر كاملًا. أي فرق حضور بعد الصرف يُراجع كتسوية مستقلة للفترة التالية.</p>
+            )}
+            <label className="payroll-payment-control-reason"><span>مرجع الصرف أو إثباته</span><textarea autoFocus maxLength={1000} placeholder="رقم الحوالة أو مرجع سند الصرف" disabled={Boolean(busy)} value={directReason} onChange={(e) => setDirectReason(e.target.value)} /></label>
+            {directError ? <p role="alert">{directError}</p> : null}
+            <footer><button type="button" disabled={Boolean(busy)} onClick={() => setDirectEntry(null)}>إلغاء</button>
+              <button type="button" className="is-primary" disabled={Boolean(busy) || !directReason.trim() || paymentMode !== "direct"} onClick={async () => {
+                if (directLock.current || !canDirect || paymentMode !== "direct" || !directReason.trim()) return;
+                if (directDay !== riyadhTodayDateKey()) {
+                  setDirectError("تغيّر اليوم بتوقيت الرياض. أغلق النافذة وراجع تاريخ الصرف الفعلي.");
+                  return;
+                }
+                directLock.current = true; setBusy("direct-payment"); setDirectError(""); setError(""); setMessage("");
+                try {
+                  const saved = await recordDirectPayrollPayment(directEntry, directReason.trim(), directDay);
+                  setEntries((current) => replaceEntry(current, saved));
+                  setSelectedEntry((current) => current?.id === saved.id ? saved : current);
+                  setDirectEntry(null); setMessage("تم اعتماد الراتب وتسجيل صرفه.");
+                } catch (e) { setDirectError(payrollActionErrorMessage(e, "تعذر تسجيل الصرف. تحقق من حالة المسيرة قبل إعادة المحاولة.")); }
+                finally { directLock.current = false; setBusy(""); }
+              }}>تأكيد الاعتماد والصرف</button></footer>
+          </aside>
+        </div>, document.body
+      ) : null}
+
       {paymentControl ? createPortal(
         <div
           className="dashboard-v2 payroll-modal-backdrop"
@@ -3110,7 +3228,7 @@ function DashboardPayrollContent() {
           onMouseDown={() => setPaymentControl(null)}
         >
           <aside
-            className="payroll-modal payroll-payment-control-modal dsv2-workflow-reference"
+            className={"payroll-modal payroll-payment-control-modal dsv2-workflow-reference" + (paymentControl.mode === "pay-history" ? " payroll-history-v2" : "")}
             role="dialog"
             aria-modal="true"
             aria-label="إدارة تسجيل الدفع"
@@ -3177,13 +3295,16 @@ function DashboardPayrollContent() {
                 </div>
                 <label className="payroll-payment-control-reason">
                   <span>تاريخ الصرف الفعلي</span>
-                  <input type="date" min={(paymentControl.entry?.payrollMonth || "") + "-01"} max={riyadhTodayDateKey()}
+                  <HistoricalPaymentDateField
                     value={paymentControl.paymentDate || ""}
-                    onChange={(event) => setPaymentControl({ ...paymentControl, paymentDate: event.target.value })} />
+                    min={(paymentControl.entry?.payrollMonth || "") + "-01"}
+                    max={riyadhTodayDateKey()}
+                    onChange={(paymentDate) => setPaymentControl({ ...paymentControl, paymentDate })}
+                  />
                 </label>
                 <label className="payroll-payment-control-reason">
                   <span>المبلغ المحول فعليًا (ر.س)</span>
-                  <input type="text" inputMode="decimal" dir="ltr" placeholder="0.00"
+                  <input type="text" inputMode="decimal" dir="ltr" placeholder="0.00" className={paymentControl.paidAmountRiyals ? (historicalPaymentAmount === paymentControl.entry?.netSalaryHalalas ? "is-amount-matched" : "is-amount-mismatch") : ""}
                     value={paymentControl.paidAmountRiyals || ""}
                     onChange={(event) => setPaymentControl({ ...paymentControl, paidAmountRiyals: event.target.value })} />
                   {paymentControl.paidAmountRiyals && historicalPaymentAmount !== paymentControl.entry?.netSalaryHalalas
@@ -3954,9 +4075,7 @@ function PayrollDetailsModal({
   payrollBounds: { monthStart: string; monthEnd: string; payDate: string; payrollMonth: string };
 }) {
   const missingLabels = setupMissingLabels(entry);
-  const recordedPayment = entry.status === "paid"
-    ? [...(entry.auditLog || [])].reverse().find((event) => event.action === "paid")
-    : undefined;
+  const payment = payrollPaymentReview(entry);
   const payrollMoney = calculatePayrollAccrualView(entry);
   const approvalReadiness = payrollApprovalReadiness(
     entry as unknown as Record<string, unknown>
@@ -3967,7 +4086,15 @@ function PayrollDetailsModal({
     payrollAttendanceObligationDeductionTotal(entry.deductions || []);
   const otherScheduledDeductionHalalas =
     payrollOtherObligationDeductionTotal(entry.deductions || []);
-  const unclassifiedDeductionHalalas = payrollUnclassifiedDeductionsHalalas(entry);
+  const displayedDeductionsHalalas = Number(entry.absenceDeductionHalalas || 0) +
+    Number(entry.missingHoursDeductionHalalas || 0) + Number(entry.insuranceDeductionHalalas || 0) +
+    Number(entry.advancesHalalas || 0) + carriedAttendanceDeductionHalalas + otherScheduledDeductionHalalas +
+    ordinaryManualDeductionsHalalas(entry) + carryoverDeductionHalalas(entry);
+  const review = deductionReview(entry, displayedDeductionsHalalas, entry.totalDeductionsHalalas);
+  const deductionDifferenceHalalas = review.difference;
+  const calculatedNetHalalas = Math.max(0, entry.grossSalaryHalalas - entry.totalDeductionsHalalas);
+  const actualPaymentHalalas = payment.actualHalalas;
+  const hasActualPayment = typeof actualPaymentHalalas === "number" && Number.isSafeInteger(actualPaymentHalalas) && actualPaymentHalalas >= 0;
   return createPortal(
     <div className="dashboard-v2 payroll-modal-backdrop payroll-v3-drawer-layer" dir="rtl" role="presentation" onMouseDown={onClose}>
       <aside className="payroll-modal payroll-detail-modal dsv2-workflow-reference dsv2-workflow-reference--wide" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
@@ -3976,8 +4103,13 @@ function PayrollDetailsModal({
             <span>{entry.payrollMonth}</span>
             <h2>{entry.employeeName}</h2>
             <p>{entry.jobTitle || "موظفة"} · {STATUS_LABELS[entry.status] || entry.status}</p>
-            {recordedPayment?.actualPaymentDate ? (
-              <p>تاريخ الصرف الفعلي: {String(recordedPayment.actualPaymentDate)} · تاريخ التسجيل: {String(entry.paidAt || "").slice(0, 10)}</p>
+            {payment.approvalDate ? (
+              <p>تاريخ الاعتماد <bdi>{payment.approvalDate}</bdi>
+                {payment.approvalRegistered && payment.approvalRegistered !== payment.approvalDate
+                  ? <> · تسجيل الاعتماد <bdi>{payment.approvalRegistered}</bdi></> : null}</p>
+            ) : null}
+            {entry.status === "paid" ? (
+              <p>تاريخ الصرف الفعلي <bdi>{payment.actualDate || "غير موثق"}</bdi> · تسجيل الصرف <bdi>{payment.registered || "غير موثق"}</bdi></p>
             ) : null}
           </div>
           <div className="payroll-modal-actions">
@@ -4065,7 +4197,7 @@ function PayrollDetailsModal({
               <h3>ملاحظات الحضور</h3>
               <div className="payroll-attendance-note-list">
                 {entry.attendanceSummary.attendanceNotes!.map((note, index) => (
-                  <span key={`${note}:${index}`}>{note}</span>
+                  <span key={`${note}:${index}`}>{note === "Canonical Core D1 attendance summary." ? "ملخص الحضور المعتمد من النظام" : note}</span>
                 ))}
               </div>
             </section>
@@ -4082,7 +4214,9 @@ function PayrollDetailsModal({
               <div><dt>احتساب الأوفر تايم</dt><dd>{entry.overtimeEnabled ? "مفعل" : "غير مفعل"}</dd></div>
               <div><dt>قيمة الأوفر تايم</dt><dd>{formatSetupMoney(entry, entry.overtimeValueHalalas)}</dd></div>
             </dl>
-            <button type="button" onClick={() => onAdd("addition")}><FiPlus />إضافة استحقاق</button>
+            {canManage && !isPayrollSnapshotLocked(entry.status) ? (
+              <button type="button" onClick={() => onAdd("addition")}><FiPlus />إضافة استحقاق</button>
+            ) : null}
           </section>
 
           <section>
@@ -4107,25 +4241,41 @@ function PayrollDetailsModal({
               <div><dt>تسويات فترات سابقة</dt><dd>{formatPreviousPeriodAdjustment(entry)}</dd></div>
               <div><dt>السلف</dt><dd>{formatPayrollMoney(entry.advancesHalalas)}</dd></div>
               <div><dt>خصومات يدوية وجزاءات أخرى</dt><dd>{formatPayrollMoney(ordinaryManualDeductionsHalalas(entry))}</dd></div>
-              {unclassifiedDeductionHalalas > 0 ? (
-                <div><dt>خصومات أخرى غير مصنفة</dt><dd>{formatPayrollMoney(unclassifiedDeductionHalalas)}</dd></div>
+              <div><dt>مجموع بنود الخصومات المعروضة</dt><dd>{formatSetupMoney(entry, displayedDeductionsHalalas)}</dd></div>
+              {review.deferred > 0 ? (
+                <div><dt>تأجيل جزئي نشط <small>مستبعد من خصومات هذه الفترة</small></dt>
+                  <dd>{formatPayrollMoney(review.deferred)} <small>{review.targets}</small></dd></div>
               ) : null}
-              <div><dt>إجمالي الخصومات</dt><dd>{formatSetupMoney(entry, entry.totalDeductionsHalalas)}</dd></div>
+              <div><dt>إجمالي الخصومات المسجل</dt><dd>{formatSetupMoney(entry, entry.totalDeductionsHalalas)}</dd></div>
+              {entry.payrollSetupComplete && deductionDifferenceHalalas !== 0 ? (
+                <div className="payroll-alert is-warning" role="alert">
+                  <dt>{deductionDifferenceHalalas < 0 ? "خصومات أخرى غير مصنفة" : "فرق مطابقة الخصومات"}</dt>
+                  <dd>{formatPayrollMoney(Math.abs(deductionDifferenceHalalas))} — {deductionDifferenceHalalas > 0 ? "البنود أعلى من المسجل" : "المسجل أعلى من البنود"}. {review.known ? "راجع تفاصيل الفترة." : "سجل التأجيل غير متاح."}</dd>
+                </div>
+              ) : null}
               <div><dt>مساهمة المنشأة في GOSI</dt><dd>{formatPayrollMoney(entry.employerGosiContributionHalalas)} <small>تكلفة على المنشأة ولا تخصم من صافي الموظفة.</small></dd></div>
             </dl>
-            <button type="button" onClick={() => onAdd("deduction")}><FiPlus />إضافة خصم</button>
+            {canManage && !isPayrollSnapshotLocked(entry.status) ? (
+              <button type="button" onClick={() => onAdd("deduction")}><FiPlus />إضافة خصم</button>
+            ) : null}
           </section>
         </div>
 
         <section className="payroll-net-panel">
-          <div><span>إجمالي الراتب</span><strong>{formatSetupMoney(entry, entry.grossSalaryHalalas)}</strong></div>
+          <div><span>إجمالي الاستحقاقات (شامل البدلات والإضافات)</span><strong>{formatSetupMoney(entry, entry.grossSalaryHalalas)}</strong></div>
           <div><span>البدلات التعاقدية</span><strong>{formatPayrollMoney(entry.allowancesHalalas)}</strong></div>
           <div><span>الإضافات والمكافآت</span><strong>{formatPayrollMoney(payrollOrdinaryAdditionsHalalas(entry))}</strong></div>
           <div><span>الأوفر تايم</span><strong>{formatPayrollMoney(entry.overtimeValueHalalas)}</strong></div>
           <div><span>تعويض رصيد الإجازات</span><strong>{formatPayrollMoney(payrollLeaveCompensationHalalas(entry))}</strong></div>
           <div><span>إجمالي الخصومات</span><strong>{formatSetupMoney(entry, entry.totalDeductionsHalalas)}</strong></div>
+          {!payrollMoney.isPartial && ["approved", "paid"].includes(entry.status) ? (
+            <div className="payroll-calculated-net"><span>الصافي المحتسب من الإجماليات المسجلة</span><strong>{formatSetupMoney(entry, calculatedNetHalalas)}</strong></div>
+          ) : null}
+          {entry.status === "paid" ? (
+            <div className="payroll-actual-payment"><span>مبلغ الصرف الفعلي الموثق</span><strong>{hasActualPayment ? formatPayrollMoney(Number(actualPaymentHalalas)) : "غير موثق بمبلغ مستقل"}</strong></div>
+          ) : null}
           <div className="is-net">
-            <span>{payrollMoney.isPartial ? "المستحق حتى اليوم" : "صافي الراتب النهائي"}</span>
+            <span>{payrollMoney.isPartial ? "المستحق حتى اليوم" : ["approved", "paid"].includes(entry.status) ? "صافي الراتب المعتمد" : "صافي الراتب النهائي"}</span>
             <strong>{formatSetupMoney(entry, payrollMoney.earnedToDateHalalas)}</strong>
           </div>
           {payrollMoney.isPartial ? (

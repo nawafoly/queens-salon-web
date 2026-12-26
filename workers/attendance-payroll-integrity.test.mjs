@@ -3054,3 +3054,181 @@ for(const kind of ["record","void"]) test(`R1-B5-E2-C6-B4-D post commit conflict
   console.log("VERIFIED_NO_SECOND_FINANCIAL_BATCH:",kind);
   console.log("VERIFIED_COMMITTED_RECEIPT_PRESERVED:",kind);
 });
+
+
+// V7.2-C: exercise the internal direct-payment path against migrated SQLite.
+for (const scenario of ['clean', 'stale', 'wrong-amount', 'rollback', 'advance', 'advance-race', 'obligation']) {
+  test(`V7.2-C direct payment: ${scenario}`, async t => {
+    const { recordDirectPayrollPayment } = await import('./core/repositories/payroll.js');
+    const { attendance, core } = await fixture(t);
+    const options = { externalAttendanceDb: attendance };
+    assert.equal((await adjust(attendance, core, {checkInTime:'08:00',checkOutTime:'16:00',operationId:'direct-seed'})).status, 200);
+    const stamp = '2026-08-01T00:00:00.000Z';
+    const advance = scenario.startsWith('advance');
+    if (advance) {
+      await core.prepare(`INSERT INTO salary_advances
+        (id,salon_id,request_id,employee_id,employee_uid,requested_halalas,approved_halalas,repayment_method,installment_count,first_deduction_month,remaining_halalas,paid_halalas,payment_status,financial_reference,approved_by_uid,approved_at,paid_at,created_at,updated_at)
+        VALUES ('direct-adv','main','direct-req','test-employee','test-uid',1000,1000,'single',1,'2026-08',1000,0,'paid','DIRECT-TEST','test-admin',?,?,?,?)`).bind(stamp,stamp,stamp,stamp).run();
+      await core.prepare(`INSERT INTO salary_advance_installments
+        (id,salon_id,advance_id,installment_number,payroll_month,amount_halalas,status,created_at,updated_at)
+        VALUES ('direct-inst','main','direct-adv',1,'2026-08',1000,'scheduled',?,?)`).bind(stamp,stamp).run();
+    }
+    if (scenario === 'obligation') {
+      await core.prepare(`INSERT INTO employee_payroll_obligations
+        (id,salon_id,employee_id,obligation_kind,source_type,source_ref,original_payroll_month,original_amount_halalas,remaining_amount_halalas,status,reason,created_by_uid,created_by_email,created_at,updated_at,labor_deduction_class,written_consent_reference,compliance_classification_reason,compliance_classified_by_uid,compliance_classified_by_email,compliance_classified_at)
+        VALUES ('direct-obl','main','test-employee','private','manual','direct-source','2026-07',1000,1000,'scheduled','test','test-admin','admin@example.invalid',?,?,'other_with_written_consent','TEST-CONSENT-001','Isolated fixture consent','test-admin','admin@example.invalid',?)`).bind(stamp,stamp,stamp).run();
+      await core.prepare(`INSERT INTO employee_payroll_obligation_installments
+        (id,salon_id,obligation_id,sequence_no,target_payroll_month,amount_halalas,status,decision_reason,created_by_uid,created_by_email,created_at,updated_at)
+        VALUES ('direct-obl-inst','main','direct-obl',1,'2026-08',1000,'scheduled','test','test-admin','admin@example.invalid',?,?)`).bind(stamp,stamp).run();
+    }
+    const draft = await upsertPayrollEntry(core,'main',{id:'direct-payroll',employeeId:'test-employee',payrollMonth:'2026-08',skipTargetBonus:true},actor,options);
+    const read = () => core.prepare('SELECT * FROM payroll_entries WHERE id=?').bind(draft.id).first();
+    const snapshots = async () => (await core.prepare('SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=?').bind(draft.id).all()).results;
+    const data = {expectedUpdatedAt:draft.updated_at,paidNetHalalas:draft.net_salary_halalas,reason:'Isolated direct payment evidence'};
+    if (scenario === 'stale') data.expectedUpdatedAt = '2000-01-01';
+    if (scenario === 'wrong-amount') data.paidNetHalalas += 1;
+    let injected = false;
+    const wrapped = {...core,prepare:core.prepare.bind(core),async batch(statements) {
+      if (!injected && statements.some(s => String(s.__sql ?? s.sql ?? '').includes('payroll_approval_transaction_guards'))) {
+        injected = true;
+        if (scenario === 'rollback') return core.batch([...statements,core.prepare('INSERT INTO nonexistent_direct_test_table VALUES (1)')]);
+        if (scenario === 'advance-race') await core.prepare("UPDATE salary_advance_installments SET amount_halalas=2000 WHERE id='direct-inst'").run();
+      }
+      return core.batch(statements);
+    }};
+    const pay = () => recordDirectPayrollPayment(wrapped,'main',draft.id,data,actor,options);
+    if (['stale','wrong-amount','rollback','advance-race'].includes(scenario)) {
+      await assert.rejects(pay, scenario === 'stale' || scenario === 'wrong-amount' ? /direct_payment_review_stale/ : undefined);
+      assert.equal((await read()).status,'draft');
+      assert.equal((await snapshots()).length,0);
+      if (['rollback','advance-race'].includes(scenario)) assert.equal(injected,true);
+      if (advance) assert.equal((await core.prepare("SELECT remaining_halalas FROM salary_advances WHERE id='direct-adv'").first()).remaining_halalas,1000);
+    } else {
+      await pay();
+      const paid = await read();
+      assert.equal(paid.status,'paid');
+      assert.equal(paid.approved_at,paid.paid_at);
+      assert.equal((await snapshots()).length,1);
+      const evidence = JSON.parse(paid.audit_log_json).findLast(e => e.action === 'paid');
+      assert.equal(evidence.actualPaymentHalalas,data.paidNetHalalas);
+      assert.equal(evidence.paymentEvidence,data.reason);
+      if (advance) {
+        assert.equal((await core.prepare("SELECT remaining_halalas FROM salary_advances WHERE id='direct-adv'").first()).remaining_halalas,0);
+        assert.equal((await core.prepare("SELECT status FROM salary_advance_installments WHERE id='direct-inst'").first()).status,'deducted');
+      }
+      if (scenario === 'obligation') {
+        assert.equal((await core.prepare("SELECT remaining_amount_halalas FROM employee_payroll_obligations WHERE id='direct-obl'").first()).remaining_amount_halalas,0);
+        assert.equal((await core.prepare("SELECT status FROM employee_payroll_obligation_installments WHERE id='direct-obl-inst'").first()).status,'applied');
+      }
+      await assert.rejects(pay,/direct_payment_review_stale/);
+      assert.deepEqual(await read(),paid);
+      assert.equal((await snapshots()).length,1);
+    }
+    assert.equal((await core.prepare('SELECT COUNT(*) AS n FROM payroll_approval_transaction_guards').first()).n,0);
+  });
+}
+
+test("V7.6 payroll HTTP: policy, preview, payment, replay and reversal", async t => {
+  const { attendance, core } = await fixture(t);
+  const { default: worker } = await import("./core/index.js");
+  const stamp = "2026-08-01T00:00:00Z";
+  for (const role of ["owner", "employee"]) {
+    const uid = "v76-" + role;
+    await core.prepare(`INSERT INTO app_users
+      (id,firebase_uid,salon_id,email,display_name,primary_role,status,email_verified,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,'active',1,?,?)`)
+      .bind(uid, uid, "main", uid + "@example.invalid", uid, role, stamp, stamp).run();
+  }
+  const seed = await adjust(attendance, core, {checkInTime:"08:00",checkOutTime:"16:00",operationId:"v76-seed"});
+  assert.equal(seed.status, 200);
+  const draft = await upsertPayrollEntry(core, "main", {
+    id:"v76-draft", employeeId:"test-employee", payrollMonth:"2026-08", skipTargetBonus:true
+  }, actor, { externalAttendanceDb:attendance });
+  const env = { FIREBASE_PROJECT_ID:"waves-hotel-dashboard", PACKAGES_AUTH_TEST_MODE:"true",
+    SALON_ID:"main", CORE_DB:core, ATTENDANCE_DB:attendance };
+  const base = "/api/core/hr/payroll-entries/" + draft.id;
+  const call = async (path, method="GET", body, role="owner", key=crypto.randomUUID()) => {
+    const request = new Request("https://worker.test" + path, {
+      method, headers:{ Authorization:"Bearer test:v76-" + role + ":" + role,
+        "Content-Type":"application/json", "Idempotency-Key":key },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const response = await worker.fetch(request,env);
+    return { status:response.status, payload:await response.json() };
+  };
+  const policy = "/api/core/hr/payroll-payment-policy";
+  const direct = base + "/direct-payment";
+  const evidence = { expectedUpdatedAt:draft.updated_at, paidNetHalalas:draft.net_salary_halalas, reason:"Isolated receipt" };
+  const snapshots = () => core.database.prepare("SELECT count(*) n FROM payroll_approval_snapshots WHERE payroll_entry_id=?").get(draft.id).n;
+  assert.equal((await call(policy)).payload.data.mode,"two_step");
+  assert.equal((await call(direct,"POST",evidence)).status,409);
+  assert.equal((await call(policy,"PATCH",{mode:"direct"},"employee")).status,403);
+  assert.equal((await call(policy,"PATCH",{mode:"direct"})).payload.data.mode,"direct");
+  assert.equal((await call(direct,"POST",evidence,"employee")).status,403);
+  assert.equal((await call(base+"/approve","POST",{})).status,409);
+  assert.equal((await call(direct,"POST",{...evidence, paidNetHalalas:evidence.paidNetHalalas+1})).status,409);
+  assert.equal((await call(direct,"POST",{...evidence, expectedUpdatedAt:"stale"})).status,409);
+  assert.equal((await call(direct,"POST",{...evidence, reason:"  "})).status,400);
+  assert.equal((await call(direct,"POST",{...evidence, expectedPaymentDate:"2000-01-01"})).status,409);
+  assert.equal((await call("/api/core/hr/payroll-entries","POST",{
+    id:draft.id,employeeId:draft.employee_id,payrollMonth:draft.payroll_month,status:"paid"
+  })).status,409);
+  assert.equal(snapshots(),0);
+  const preview = await call("/api/core/hr/payroll-preview","POST",{
+    id:draft.id,employeeId:draft.employee_id,payrollMonth:draft.payroll_month
+  });
+  assert.equal(preview.status,200);
+  const persisted = (await call(base)).payload.data;
+  assert.equal(persisted.updated_at,draft.updated_at);
+  assert.deepEqual(persisted.active_deferrals,[]);
+  assert.deepEqual(preview.payload.data.active_deferrals,[]);
+  const result = await call(direct,"POST",evidence,"owner","v76-payment-1");
+  assert.equal(result.status,200,JSON.stringify(result.payload.error));
+  const row = result.payload.data;
+  assert.equal(row.status,"paid");
+  assert.equal(row.approved_at,row.paid_at);
+  const payment = JSON.parse(row.audit_log_json).at(-1);
+  assert.equal(payment.action,"paid");
+  assert.equal(payment.actualPaymentHalalas,evidence.paidNetHalalas);
+  assert.equal(payment.actualPaymentDate,new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Riyadh"}).format(new Date(row.paid_at)));
+  const replay = await call(direct,"POST",evidence,"owner","v76-payment-1");
+  assert.ok([200,409].includes(replay.status));
+  if (replay.status === 200) assert.equal(replay.payload.data.paid_at,row.paid_at);
+  assert.equal((await call(direct,"POST",evidence)).status,409);
+  assert.equal(snapshots(),1);
+  const reversed = await call(base + "/unpay","POST",{reason:"Isolated reversal"});
+  assert.equal(reversed.status,200);
+  assert.equal(reversed.payload.data.status,"approved");
+  assert.equal((await call(direct,"POST",evidence)).status,409);
+  assert.equal((await call(base+"/paid","POST",{})).status,200);
+  assert.equal(snapshots(),1);
+});
+
+test("V7.6 payroll policy changed between review and commit rolls back the payment", async t => {
+  const { attendance, core } = await fixture(t);
+  const { recordDirectPayrollPayment } = await import("./core/repositories/payroll.js");
+  const { setPayrollPaymentPolicy } = await import("./core/repositories/settings.js");
+  const seed = await adjust(attendance, core, {checkInTime:"08:00",checkOutTime:"16:00",operationId:"policy-race"});
+  assert.equal(seed.status, 200);
+  const options = { externalAttendanceDb: attendance };
+  const draft = await upsertPayrollEntry(core, "main", {
+    id:"v76-race", employeeId:"test-employee", payrollMonth:"2026-08", skipTargetBonus:true
+  }, actor, options);
+  const paymentPolicy = await setPayrollPaymentPolicy(core,"main","direct",actor);
+  let switched = false;
+  const concurrent = { ...core, async batch(statements) {
+    if (!switched && statements.some(s => String(s.__sql ?? s.sql).includes("payroll_approval_transaction_guards"))) {
+      await setPayrollPaymentPolicy(core,"main","two_step",actor);
+      switched = true;
+    }
+    return core.batch(statements);
+  }};
+  await assert.rejects(recordDirectPayrollPayment(concurrent,"main",draft.id,{
+    expectedUpdatedAt:draft.updated_at,paidNetHalalas:draft.net_salary_halalas,reason:"Isolated race",
+  }, actor, {...options,paymentPolicy}), /transition_matches|approval_concurrent_mutation/);
+  assert.equal(switched, true);
+  const current = await core.prepare("SELECT status, paid_at FROM payroll_entries WHERE id=?").bind(draft.id).first();
+  assert.equal(current.status,"draft");
+  assert.equal(current.paid_at,null);
+  assert.equal((await core.prepare("SELECT COUNT(*) n FROM payroll_approval_snapshots WHERE payroll_entry_id=?").bind(draft.id).first()).n,0);
+});

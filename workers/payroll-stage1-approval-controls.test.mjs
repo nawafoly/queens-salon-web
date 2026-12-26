@@ -195,10 +195,21 @@ test("payroll payment and reversal are coupled to their authoritative states", (
   const paidFn = repo.slice(paidStart, reverseStart);
   const reverseFn = repo.slice(reverseStart);
 
-  assert.match(paidFn, /requirePayrollPaid: true/);
+  const paymentBuilderStart = repo.indexOf(
+    "async function buildPayrollPaymentStatements("
+  );
+
+  assert.ok(paymentBuilderStart >= 0);
+  assert.ok(paymentBuilderStart < paidStart);
+
+  const paymentBuilder = repo.slice(paymentBuilderStart, paidStart);
+
+  assert.match(paymentBuilder, /requirePayrollPaid: true/);
+  assert.match(paymentBuilder, /pe\.status = 'paid'/);
+  assert.match(paymentBuilder, /return statements;/);
   assert.match(
     paidFn,
-    /pe\.status = 'paid'/
+    /const statements = await buildPayrollPaymentStatements\(db, salonId, existing, actor, now, historical\);\s*await dbBatch\(db, statements\);/
   );
   assert.match(
     paidFn,

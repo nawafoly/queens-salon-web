@@ -253,6 +253,8 @@ import {
 } from './repositories/attendance-policy.js';
 import {
   approvePayrollEntry,
+  withPayrollDeferralEvidence,
+  recordDirectPayrollPayment,
   recordLatePayrollApproval,
   deferPayrollDeductions,
   deferAttendanceDeduction,
@@ -319,7 +321,7 @@ import {
   rebuildEmployeeTargetLedgerForPeriod,
   saveTargetPlan,
 } from './repositories/employee-targets.js';
-import { getSetting, listSettings, upsertSetting } from './repositories/settings.js';
+import { getSetting, listSettings, upsertSetting, getPayrollPaymentPolicy, setPayrollPaymentPolicy, PAYROLL_PAYMENT_MODE_KEY } from './repositories/settings.js';
 import {
   createContactMessage,
   listContactMessages,
@@ -992,6 +994,7 @@ function match(url, method) {
   if (resolveShift && method === "GET") return { name: "hr-shift:resolve", id: resolveShift[1] };
   if (path === "/api/core/hr/shift-change-preview" && method === "POST") return { name: "shift-change-preview" };
   if (path === "/api/core/hr/payroll-entries/mine" && method === "GET") return { name: "payroll-entries:mine" };
+  if (path === "/api/core/hr/payroll-payment-policy" && ["GET", "PATCH"].includes(method)) return { name: "payroll-payment-policy" };
   if (path === "/api/core/hr/payroll-preview" && method === "POST") return { name: "payroll-preview" };
   if (
     path === "/api/core/hr/payroll-deduction-deferrals/defer" &&
@@ -1127,7 +1130,7 @@ function match(url, method) {
     return {name:hrPayrollOperation[2] ? "hr-operation:retry" : "hr-operation:get",id:hrPayrollOperation[1]};
   }
   if (path === "/api/core/hr/payroll-reconciliations/batch" && method === "POST") return { name: "payroll-reconciliations:batch" };
-  const payrollEntryAction = /^\/api\/core\/hr\/payroll-entries\/([^/]+)\/(adjustments|overtime|approve|late-approve|paid|unpay|reopen)$/.exec(path);
+  const payrollEntryAction = /^\/api\/core\/hr\/payroll-entries\/([^/]+)\/(adjustments|overtime|approve|late-approve|paid|unpay|reopen|direct-payment)$/.exec(path);
   if (payrollEntryAction) return { name: `payroll-entry:${payrollEntryAction[2]}`, id: payrollEntryAction[1] };
   if (path === "/api/core/hr/employee-targets/mine" && method === "GET") return { name: "employee-targets:mine" };
   if (path === "/api/core/hr/employee-targets/rebuild" && method === "POST") return { name: "employee-targets:rebuild" };
@@ -3618,6 +3621,18 @@ async function dispatch(ctx, route, method, body, query, env) {
       if (method === "POST") return reconcilePayrollCarryoversBatch(db, ctx.salonId, body, actorInfo, { externalAttendanceDb: env.ATTENDANCE_DB || null });
       break;
 
+    case "payroll-payment-policy":
+      if (method === "GET") {
+        requireAnyPermission(ctx, ["payroll.view", "payroll.manage"]);
+        return getPayrollPaymentPolicy(db, ctx.salonId);
+      }
+      if (method === "PATCH") {
+        requireRole(ctx.role, ADMIN_ROLES);
+        requirePermission(ctx, "payroll.manage");
+        return setPayrollPaymentPolicy(db, ctx.salonId, body?.mode, actorInfo);
+      }
+      break;
+
     case "payroll-preview":
       requirePermission(ctx, "payroll.manage");
       return previewPayrollEntry(db, ctx.salonId, body, actorInfo, { externalAttendanceDb: env.ATTENDANCE_DB || null });
@@ -4030,6 +4045,12 @@ async function dispatch(ctx, route, method, body, query, env) {
       }
       if (method === "POST") {
         requirePermission(ctx, "payroll.manage");
+        // Saving a draft must never synthesize a paid or approved state or audit.
+        if (!["draft", "reviewed"].includes(cleanText(body?.status || "draft")) ||
+            body?.allowLockedUpdate || body?.auditLog != null || body?.approvedAt != null ||
+            body?.paidAt != null || body?.approvedByUid != null || body?.paidByUid != null) {
+          throw new AppError(409, "core_payroll:invalid_draft_transition");
+        }
         return upsertPayrollEntry(db, ctx.salonId, body, actorInfo, { externalAttendanceDb: env.ATTENDANCE_DB || null });
       }
       break;
@@ -4044,9 +4065,30 @@ async function dispatch(ctx, route, method, body, query, env) {
       if (method === "PATCH" || method === "POST") return togglePayrollOvertime(db, ctx.salonId, route.id, body, actorInfo, { externalAttendanceDb: env.ATTENDANCE_DB || null });
       break;
 
+    case "payroll-entry:direct-payment":
+      requirePermission(ctx, "payroll.manage");
+      requireRole(ctx.role, PAYROLL_MANAGEMENT_ROLES);
+      if (method === "POST") {
+        const policy = await getPayrollPaymentPolicy(db, ctx.salonId);
+        if (policy.mode !== "direct") {
+          throw new AppError(409, "core_payroll:direct_payment_disabled");
+        }
+        return recordDirectPayrollPayment(db, ctx.salonId, route.id, {
+          expectedUpdatedAt: body?.expectedUpdatedAt,
+          expectedPaymentDate: body?.expectedPaymentDate,
+          paidNetHalalas: body?.paidNetHalalas,
+          reason: body?.reason,
+        }, actorInfo, { externalAttendanceDb: env.ATTENDANCE_DB || null, paymentPolicy: policy });
+      }
+      break;
+
     case "payroll-entry:approve":
       requirePermission(ctx, "payroll.manage");
-      if (method === "POST") return approvePayrollEntry(db, ctx.salonId, route.id, actorInfo, { externalAttendanceDb: env.ATTENDANCE_DB || null });
+      if (method === "POST") {
+        const policy = await getPayrollPaymentPolicy(db, ctx.salonId);
+        if (policy.mode === "direct") throw new AppError(409, "core_payroll:standalone_approval_disabled");
+        return approvePayrollEntry(db, ctx.salonId, route.id, actorInfo, { externalAttendanceDb: env.ATTENDANCE_DB || null, paymentPolicy: policy });
+      }
       break;
 
     case "payroll-entry:late-approve":
@@ -4150,7 +4192,11 @@ async function dispatch(ctx, route, method, body, query, env) {
         return publicConsumer ? settings.filter((row) => row.visibility === "public") : settings;
       }
       requireRole(ctx.role, ADMIN_ROLES);
-      if (["POST", "PATCH"].includes(method)) return upsertSetting(db, ctx.salonId, route.id || body.settingKey || body.setting_key, body, actorInfo);
+      if (["POST", "PATCH"].includes(method)) {
+        const key = route.id || body.settingKey || body.setting_key;
+        if (cleanText(key) === PAYROLL_PAYMENT_MODE_KEY) requirePermission(ctx, "payroll.manage");
+        return upsertSetting(db, ctx.salonId, key, body, actorInfo);
+      }
       break;
     }
 
@@ -5365,7 +5411,7 @@ export async function handleRequest(request, env, markReplay = () => {}) {
     return handleAuthorizedAtomicPayrollSettlement(settlementFingerprintRequest, env, ctx, route, settlementBody, operationId, markReplay);
   }
 
-  const data = await dispatch(
+  const result = await dispatch(
     ctx,
     route,
     request.method,
@@ -5374,6 +5420,11 @@ export async function handleRequest(request, env, markReplay = () => {}) {
     env
   );
 
+  // Keep this read-only projection out of approval snapshots and write inputs.
+  const data = route.name === "payroll-entries" || route.name === "payroll-preview" ||
+    route.name.startsWith("payroll-entry:")
+    ? await withPayrollDeferralEvidence(ctx.coreDb, ctx.salonId, result)
+    : result;
   const {pendingReconciliations}=await import('../../src/helpers/hr/reconciliationStatus.js');
   return jsonResponse(request, env, pendingReconciliations(data).length ? 202 : 200, { ok: true, data });
 }
