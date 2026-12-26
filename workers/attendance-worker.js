@@ -2402,6 +2402,8 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
   const date = normalizeText(input.data?.date);
   const checkInTime = normalizeText(input.data?.checkInTime);
   const checkOutTime = normalizeText(input.data?.checkOutTime);
+  const checkInRecordId = normalizeText(input.data?.checkInRecordId);
+  const checkOutRecordId = normalizeText(input.data?.checkOutRecordId);
   const clearCheckIn = input.data?.clearCheckIn === true;
   const clearCheckOut = input.data?.clearCheckOut === true;
   const clearRequested =
@@ -2502,6 +2504,21 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
       .all();
     const existingRows = existingResult.results || [];
     const dayExists = existingRows.length > 0;
+    if ((checkInRecordId && !checkInTime) || (checkOutRecordId && !checkOutTime)) {
+      return json(400, { ok: false, message: "attendance_record_selection_requires_time" });
+    }
+    for (const [type, time, selectedId, clear] of [
+      ["check_in", checkInTime, checkInRecordId, clearCheckIn],
+      ["check_out", checkOutTime, checkOutRecordId, clearCheckOut],
+    ]) {
+      const candidates = existingRows.filter(row => row.type === type);
+      if (selectedId && !candidates.some(row => row.id === selectedId)) {
+        return json(400, { ok: false, message: "invalid_attendance_record_selection" });
+      }
+      if (candidates.length > 1 && (clear || (time && !selectedId))) {
+        return json(409, { ok: false, message: "attendance_record_selection_required" });
+      }
+    }
 
     if (
       (clearCheckIn || clearCheckOut) &&
@@ -2557,7 +2574,8 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
         .sort((left, right) =>
           `${left.server_time}:${left.id}`.localeCompare(`${right.server_time}:${right.id}`)
         );
-      const existing =
+      const selectedId = type === "check_in" ? checkInRecordId : checkOutRecordId;
+      const existing = selectedId ? candidates.find(row => row.id === selectedId) :
         type === "check_out"
           ? candidates[candidates.length - 1] || null
           : candidates[0] || null;

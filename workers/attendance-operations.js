@@ -9,7 +9,13 @@ export const attendanceOwnerSql = "(employee_uid IN (?, ?) AND employee_doc_id =
 const snapshotSql = `SELECT json_group_array(json_object(
   'id',id,'employee_uid',employee_uid,'employee_doc_id',employee_doc_id,
   'type',type,'server_time',server_time,'work_date',work_date,'result',result,
-  'source',source,'updated_at',updated_at)) AS records
+  'source',source,'updated_at',updated_at,'client_time',client_time,
+  'location_lat',location_lat,'location_lng',location_lng,'location_accuracy',location_accuracy,
+  'zone_id',zone_id,'zone_name',zone_name,'zone_type',zone_type,'allowed_zone_ids',allowed_zone_ids,
+  'distance_meters',distance_meters,'rejection_reason',rejection_reason,'accuracy_accepted',accuracy_accepted,
+  'device_info',device_info,'created_by_uid',created_by_uid,'created_by_email',created_by_email,
+  'created_by_role',created_by_role,'created_at',created_at,
+  'shift_end_at',shift_end_at,'checkout_deadline_at',checkout_deadline_at)) AS records
   FROM (SELECT * FROM attendance_records WHERE ${attendanceOwnerSql}
     AND COALESCE(work_date,date(server_time,'+3 hours')) = ? ORDER BY id)`;
 

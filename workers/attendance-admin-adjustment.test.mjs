@@ -676,3 +676,24 @@ test("Core-only corrections keep the actor, record and replay identity across ac
   assert.equal(rows().length, 0);
   assert.equal(sql.prepare("SELECT count(*) AS n FROM attendance_state").get().n, 0);
 });
+
+
+test("duplicate punches require explicit selection and retain original evidence", async () => {
+  const { attendanceSqlite, attendanceDb, coreDb } = createFixture();
+  for (const [id, serverTime] of [["first", "2026-08-16T12:00:00.000Z"], ["second", "2026-08-16T12:24:00.000Z"]]) {
+    insertRecord(attendanceSqlite, { id, type: "check_in", serverTime });
+  }
+  const original = rowObject(attendanceSqlite.prepare("SELECT * FROM attendance_records WHERE id='second'").get());
+  const body = { employeeUid: CANONICAL_UID, employeeDocId: CORE_ID, date: "2026-08-16", checkInTime: "15:25", note: "verified correction" };
+  const run = input => adjustAttendanceRecords(adjustmentRequest(input), attendanceDb, coreDb, "main", requester(["attendance.records.update"]));
+  assert.equal((await run(body)).status, 409);
+  assert.equal((await run({ ...body, checkInRecordId: "unknown" })).status, 400);
+  assert.equal((await run({ ...body, checkInRecordId: "second" })).status, 200);
+  assert.equal(attendanceSqlite.prepare("SELECT server_time FROM attendance_records WHERE id='first'").get().server_time, "2026-08-16T12:00:00.000Z");
+  assert.equal(attendanceSqlite.prepare("SELECT server_time FROM attendance_records WHERE id='second'").get().server_time, "2026-08-16T12:25:00.000Z");
+  const audit = attendanceSqlite.prepare("SELECT before_records FROM attendance_operations WHERE origin='admin'").get();
+  const saved = JSON.parse(audit.before_records).find(row => row.id === "second");
+  for (const key of Object.keys(saved)) assert.equal(saved[key], original[key], key);
+  assert.equal(saved.client_time, original.client_time);
+  assert.equal(saved.device_info, original.device_info);
+});
