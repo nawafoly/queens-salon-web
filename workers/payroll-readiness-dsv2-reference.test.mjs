@@ -46,3 +46,17 @@ test("payroll readiness remains responsive", () => {
     /@media \(max-width: 479\.98px\)[\s\S]*?grid-template-columns:\s*1fr/
   );
 });
+
+test("payroll detail portal is centered in RTL and stays within the viewport", () => {
+  const layer = source.match(/body > \.dashboard-v2\.payroll-modal-backdrop\.payroll-v3-drawer-layer\s*\{([^}]+)\}/)?.[1] || "";
+  assert.match(layer, /align-items:\s*center/);
+  assert.match(layer, /justify-content:\s*center/);
+  assert.match(layer, /padding:\s*var\(--payroll-detail-gutter\)/);
+  const panel = source.match(/\.payroll-v3-drawer-layer\s*>\s*\.payroll-modal\.payroll-detail-modal\s*\{([^}]+)\}/)?.[1] || "";
+  assert.match(panel, /width:\s*min\(1120px, 100%\)/);
+  assert.match(panel, /height:\s*auto/);
+  assert.match(panel, /max-height:\s*min\(920px, calc\(100dvh - var\(--payroll-detail-gutter\) \* 2\)\)/);
+  assert.match(panel, /overflow:\s*auto/);
+  assert.match(source, /@media \(max-width: 767\.98px\)\s*\{\s*body > \.dashboard-v2\.payroll-modal-backdrop\.payroll-v3-drawer-layer\s*\{\s*--payroll-detail-gutter:\s*10px/);
+  assert.doesNotMatch(source, /body > \.dashboard-v2\.payroll-v3-drawer-layer\s*\{[^}]*justify-content:\s*flex-start/);
+});

@@ -2720,8 +2720,38 @@ body > .dashboard-v2.payroll-modal-backdrop
   .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid tbody td:nth-child(7)::before { content: "الحالة"; }
   .dashboard-v2 .dsv2-payroll-page .payroll-v3-grid tbody td:nth-child(8)::before { content: none; }
 }
-body > .dashboard-v2.payroll-v3-drawer-layer { display: flex; justify-content: flex-start; align-items: stretch; padding: 0; }
-body > .dashboard-v2.payroll-v3-drawer-layer .payroll-detail-modal { width: min(820px, 100vw); max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; overflow-y: auto; }
+/* Center the payroll details portal independently of the document direction.
+ * The wider shared workflow shell still owns the detail content and controls. */
+body > .dashboard-v2.payroll-modal-backdrop.payroll-v3-drawer-layer {
+  --payroll-detail-gutter: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: var(--payroll-detail-gutter);
+  overflow: hidden;
+}
+body > .dashboard-v2.payroll-modal-backdrop.payroll-v3-drawer-layer
+  > .payroll-modal.payroll-detail-modal {
+  position: relative;
+  inset: auto;
+  flex: 0 1 auto;
+  width: min(1120px, 100%);
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+  max-height: min(920px, calc(100dvh - var(--payroll-detail-gutter) * 2));
+  margin: 0;
+  box-sizing: border-box;
+  border-radius: var(--dsv2-radius-xl, 22px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 767.98px) {
+  body > .dashboard-v2.payroll-modal-backdrop.payroll-v3-drawer-layer {
+    --payroll-detail-gutter: 10px;
+  }
+}
 
 /* MALIKAT payroll workspace V4 */
 .dashboard-v2 .payroll-workspace-v4 { --pw-ink:#171717; --pw-gold:#c5a052; gap:18px; }
