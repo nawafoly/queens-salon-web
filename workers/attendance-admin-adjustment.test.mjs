@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { listAttendance } from "./core/repositories/attendance.js";
 import { migratedD1 } from "./test-support/sqlite-d1.mjs";
 import {
   adjustAttendanceRecords,
@@ -696,4 +697,53 @@ test("duplicate punches require explicit selection and retain original evidence"
   for (const key of Object.keys(saved)) assert.equal(saved[key], original[key], key);
   assert.equal(saved.client_time, original.client_time);
   assert.equal(saved.device_info, original.device_info);
+});
+
+test("individual exclusion and restoration preserve evidence, authority and audit", async () => {
+  const { attendanceSqlite: sql, attendanceDb, coreDb } = createFixture();
+  const date = "2026-08-16";
+  const first = "2026-08-16T12:00:00.000Z";
+  const duplicate = "2026-08-16T12:01:00.000Z";
+  insertRecord(sql, { id:"first-review", type:"check_in", serverTime:first });
+  insertRecord(sql, { id:"duplicate-review", type:"check_in", serverTime:duplicate });
+  insertRecord(sql, { id:"out-review", type:"check_out", serverTime:"2026-08-16T20:00:00.000Z" });
+  insertRecord(sql, { id:"rejected-review", type:"check_in", serverTime:duplicate });
+  sql.prepare("UPDATE attendance_records SET result='rejected', rejection_reason='outside_zone' WHERE id='rejected-review'").run();
+  const read = id => rowObject(sql.prepare("SELECT * FROM attendance_records WHERE id=?").get(id));
+  const original = read("duplicate-review");
+  const base = { employeeUid:CANONICAL_UID, employeeDocId:CORE_ID,date,recordId:original.id,expectedServerTime:duplicate,note:"Verified duplicate",action:"exclude_record",operationId:"review-exclude" };
+  const run = (body,permissions=["attendance.records.delete","attendance.records.update"]) =>
+    adjustAttendanceRecords(adjustmentRequest(body),attendanceDb,coreDb,"main",requester(permissions));
+  assert.equal((await run(base,["attendance.records.update"])).status,403);
+  assert.equal((await run({...base,note:""})).status,400);
+  assert.equal((await run({...base,expectedServerTime:first})).status,409);
+  assert.equal((await run({...base,date:"2026-08-17"})).status,404);
+  assert.equal((await run(base)).status,200);
+  const excluded=read(original.id);
+  assert.equal(excluded.result,"rejected");
+  assert.equal(excluded.rejection_reason,"admin_excluded_punch");
+  for (const key of Object.keys(original)) {
+    if (!["result","rejection_reason","updated_at"].includes(key)) assert.equal(excluded[key],original[key],key);
+  }
+  assert.equal(read("first-review").result,"allowed");
+  assert.equal(read("out-review").result,"allowed");
+  const active = await listAttendance(coreDb,"main",{employeeId:CORE_ID,date},attendanceDb);
+  assert.deepEqual(active.map(row=>row.id).sort(),["malikat:first-review","malikat:out-review"]);
+  assert.equal((await run(base)).status,200);
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM attendance_operations WHERE id='review-exclude'").get().n,1);
+  const op=sql.prepare("SELECT * FROM attendance_operations WHERE id='review-exclude'").get();
+  assert.equal(JSON.parse(op.before_records).find(row=>row.id===original.id).result,"allowed");
+  assert.equal(JSON.parse(op.after_records).find(row=>row.id===original.id).rejection_reason,"admin_excluded_punch");
+  const clear=await run({employeeUid:CANONICAL_UID,employeeDocId:CORE_ID,date,action:"clear",recordIds:[original.id],serverTimes:[duplicate],note:"Legacy clear",operationId:"review-clear"});
+  assert.equal((await clear.json()).clearedRecords,0);
+  assert.equal(read(original.id).rejection_reason,"admin_excluded_punch");
+  assert.equal(read("rejected-review").rejection_reason,"outside_zone");
+  const restore={...base,action:"restore_record",operationId:"review-restore",note:"Correction verified"};
+  assert.equal((await run(restore,["attendance.records.delete"])).status,403);
+  assert.equal((await run({...restore,recordId:"rejected-review"})).status,409);
+  assert.equal((await run(restore)).status,200);
+  const restored=read(original.id);
+  const restoredActive = await listAttendance(coreDb,"main",{employeeId:CORE_ID,date},attendanceDb);
+  assert.equal(restoredActive.length,3);
+  for (const key of Object.keys(original)) if (key!=="updated_at") assert.equal(restored[key],original[key],key);
 });

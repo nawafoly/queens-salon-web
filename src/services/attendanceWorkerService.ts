@@ -64,6 +64,7 @@ export type AttendanceWorkerRecord = {
   zoneType?: string | null;
   distanceMeters?: number | null;
   rejectionReason?: string | null;
+  administrativelyExcluded?: boolean;
   accuracyAccepted?: boolean;
   deviceInfo?: Record<string, unknown>;
   createdByEmail?: string | null;
@@ -1172,7 +1173,7 @@ export type AttendanceAdminAdjustmentResponse = import("./attendanceOperationCli
   records?: Array<{
     id: string;
     type: AttendanceWorkerType;
-    action: "created" | "updated";
+    action: "created" | "updated" | "excluded" | "restored";
     serverTime: string;
   }>;
   message?: string;
@@ -1219,6 +1220,33 @@ export async function adjustAttendanceDayFromWorker(
     );
   }
 
+  return payload;
+}
+
+export async function reviewAttendancePunchFromWorker(input: {
+  employeeUid: string;
+  employeeId: string;
+  date: string;
+  recordId: string;
+  expectedServerTime: string;
+  action: "exclude_record" | "restore_record";
+  note: string;
+}) {
+  const payload = await requestAttendanceWorker<AttendanceAdminAdjustmentResponse>(
+    "/attendance/admin-adjustment", {
+      method: "POST",
+      body: JSON.stringify({
+        employeeUid: cleanText(input.employeeUid),
+        employeeDocId: cleanText(input.employeeId),
+        date: cleanText(input.date),
+        recordId: cleanText(input.recordId),
+        expectedServerTime: cleanText(input.expectedServerTime),
+        action: input.action,
+        note: cleanText(input.note),
+      }),
+    }
+  );
+  if (payload.ok !== true) throw new Error(cleanText(payload.message || payload.detail || "attendance_review_failed"));
   return payload;
 }
 

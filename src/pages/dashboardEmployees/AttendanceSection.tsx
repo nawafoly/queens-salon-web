@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import RestReschedulingDatePicker from "../../components/dashboard-v2/DashboardDatePickerV2";
 import RestReschedulingTimePicker from "../../components/dashboard-v2/DashboardTimePickerV2";
 
+import AttendancePunchReview from "./AttendancePunchReview";
 import { attendanceEvidenceReview } from "../../helpers/hr/attendanceEvidenceReview.js";
 import type { StaffAttendanceWithId } from "../../services/attendanceTypes";
 import { CoreHrService, type CoreWeeklyRestRescheduling } from "../../services/CoreHrService";
@@ -2391,6 +2392,11 @@ export default function AttendanceSection({
           attendancePolicyError
         }
         rows={liveRows}
+        renderPunchReview={(date) => isCoreEmployeeIdentifier(employeeId) ? (
+          <AttendancePunchReview key={`${employeeId}:${date}`} employeeId={cleanText(employeeId)} employeeUid={cleanText(attendanceFirebaseUid)}
+            date={date} canExclude={Boolean(canDelete && !attendanceAuthoritativeUnavailable)}
+            canRestore={Boolean(canEdit && !attendanceAuthoritativeUnavailable)} onReload={onReload} />
+        ) : null}
         monthKey={monthKey}
         selectedDate={selectedDate}
         employmentStartDate={employmentStartDate}

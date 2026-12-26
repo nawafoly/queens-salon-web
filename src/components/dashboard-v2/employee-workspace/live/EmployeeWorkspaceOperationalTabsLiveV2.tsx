@@ -1,5 +1,5 @@
 import DashboardNumberInputV2 from "../../DashboardNumberInputV2";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { AttendanceSpecialDay } from "../../../../helpers/hr/attendanceCalendarData";
 import { compactAttendanceStatus } from "../../../../helpers/hr/compactAttendanceStatus";
 
@@ -1039,6 +1039,7 @@ export type EmployeeAttendanceTabLiveV2Props = {
   loading: boolean;
   error?: string;
   rows: EmployeeAttendanceRowLiveV2[];
+  renderPunchReview?: (date: string) => ReactNode;
   monthKey: string;
   selectedDate: string;
   employmentStartDate?: string;
@@ -1067,6 +1068,7 @@ export function EmployeeAttendanceTabLiveV2({
   loading,
   error = "",
   rows,
+  renderPunchReview,
   monthKey,
   selectedDate,
   employmentStartDate = "",
@@ -1656,6 +1658,8 @@ export function EmployeeAttendanceTabLiveV2({
                   [t("خروج"), formatAttendanceTime(drawerRow?.checkOutAtClient) || "-", cleanText(drawerRow?.workZoneName) || "-", <WorkspaceStatusBadgeV2 key="out-status" tone={drawerRow?.checkOutAtClient ? "success" : "default"}>{drawerRow?.checkOutAtClient ? t("مكتمل") : t("غير مسجل")}</WorkspaceStatusBadgeV2>],
                 ]}
               />
+
+              {detailDrawerDate && renderPunchReview?.(drawerDate)}
 
               <dl className="dsv2-ew-day-fields">
                 {drawerDay?.specialDay?.kind === "partial_leave" ? (
