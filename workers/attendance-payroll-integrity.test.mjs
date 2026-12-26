@@ -635,7 +635,7 @@ for (const [name,checkInTime,checkOutTime,missing] of [
   assert.equal((await core.prepare("SELECT COUNT(*) AS n FROM payroll_entries").first()).n,0);
 });
 
-for (const scenario of ["duplicate","reversed","equal","excessive","missing"]) test(`B03-D13 invalid attendance evidence: ${scenario}`,async t=>{
+for (const scenario of ["duplicate","reversed","equal","excessive","late-checkout","missing"]) test(`B03-D13 invalid attendance evidence: ${scenario}`,async t=>{
   const {attendance,core}=await fixture(t);
   const options={externalAttendanceDb:attendance};
   const seed=await adjust(attendance,core,{checkInTime:"08:00",checkOutTime:"16:00",operationId:"seed-"+scenario});
@@ -650,7 +650,7 @@ for (const scenario of ["duplicate","reversed","equal","excessive","missing"]) t
     assert.equal((await attendance.prepare("SELECT COUNT(*) AS n FROM attendance_records WHERE type=?").bind("check_out").first()).n,0);
     assert.equal((await attendance.prepare("SELECT COUNT(*) AS n FROM attendance_records WHERE type=?").bind("check_in").first()).n,1);
   }else{
-    const time=scenario==="reversed"?`${date}T04:00:00.000Z`:scenario==="equal"?`${date}T05:00:00.000Z`:"2026-08-11T06:00:00.000Z";
+    const time=scenario==="reversed"?`${date}T04:00:00.000Z`:scenario==="equal"?`${date}T05:00:00.000Z`:scenario==="late-checkout"?`${date}T17:00:00.000Z`:"2026-08-11T06:00:00.000Z";
     await attendance.prepare("UPDATE attendance_records SET server_time=? WHERE type=?").bind(time,"check_out").run();
   }
   const entry=await upsertPayrollEntry(core,"main",{id:"invalid-payroll",employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true},actor,options);

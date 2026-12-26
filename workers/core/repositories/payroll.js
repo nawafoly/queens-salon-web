@@ -909,6 +909,12 @@ async function buildCanonicalAttendanceSummary(
         continue;
       }
       if (scheduleEnd <= scheduleStart) scheduleEnd += 24 * 60;
+      // Match the attendance worker checkout window (180 minutes after shift end).
+      // Do not silently credit an out-of-window punch as overtime.
+      if (checkOut > scheduleEnd + 180) {
+        flagAttendanceReview(dateKey, 'الانصراف بعد انتهاء مهلة الدوام — يلزم مراجعة البصمة');
+        continue;
+      }
       attendanceDays += 1;
       const workedMinutes = Math.max(0, checkOut - checkIn);
       const unpaidLeaveIntervals = payrollUnpaidLeaveIntervals(leaveRows,dateKey,scheduleStart,scheduleEnd,recalledLeaveDates);
