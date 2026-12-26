@@ -1229,7 +1229,9 @@ export async function reviewAttendancePunchFromWorker(input: {
   date: string;
   recordId: string;
   expectedServerTime: string;
-  action: "exclude_record" | "restore_record";
+  action: "exclude_record" | "restore_record" | "correct_record_time";
+  correctedDate?: string;
+  correctedTime?: string;
   note: string;
 }) {
   const payload = await requestAttendanceWorker<AttendanceAdminAdjustmentResponse>(
@@ -1242,6 +1244,7 @@ export async function reviewAttendancePunchFromWorker(input: {
         recordId: cleanText(input.recordId),
         expectedServerTime: cleanText(input.expectedServerTime),
         action: input.action,
+        ...(input.action === "correct_record_time" ? { correctedDate: cleanText(input.correctedDate), correctedTime: cleanText(input.correctedTime) } : {}),
         note: cleanText(input.note),
       }),
     }

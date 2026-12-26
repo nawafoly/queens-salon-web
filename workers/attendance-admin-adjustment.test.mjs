@@ -747,3 +747,43 @@ test("individual exclusion and restoration preserve evidence, authority and audi
   assert.equal(restoredActive.length,3);
   for (const key of Object.keys(original)) if (key!=="updated_at") assert.equal(restored[key],original[key],key);
 });
+
+test("targeted overnight correction preserves raw device evidence and original work day", async () => {
+  const { attendanceSqlite: sql, attendanceDb, coreDb } = createFixture();
+  const date = "2026-08-28";
+  const wrong = "2026-08-29T09:04:00.000Z"; // 12:04 noon Riyadh
+  const corrected = "2026-08-28T21:04:00.000Z"; // 00:04 Riyadh on Aug 29
+  insertRecord(sql,{id:"in-original",type:"check_in",serverTime:"2026-08-28T13:04:01.000Z"});
+  insertRecord(sql,{id:"out-overnight",type:"check_out",serverTime:wrong});
+  sql.prepare("UPDATE attendance_records SET work_date=? WHERE id='out-overnight'").run(date);
+  insertRecord(sql,{id:"next-in",type:"check_in",serverTime:"2026-08-29T12:00:00.000Z"});
+  const read=id=>rowObject(sql.prepare("SELECT * FROM attendance_records WHERE id=?").get(id));
+  const original=read("out-overnight");
+  const neighbor=read("next-in");
+  const base={employeeUid:CANONICAL_UID,employeeDocId:CORE_ID,date,recordId:original.id,
+    expectedServerTime:wrong,action:"correct_record_time",correctedDate:"2026-08-29",
+    correctedTime:"00:04",note:"Verified checkout after midnight",operationId:"overnight-correction"};
+  const run=(body,permissions=["attendance.records.update"])=>adjustAttendanceRecords(adjustmentRequest(body),attendanceDb,coreDb,"main",requester(permissions));
+  assert.equal((await run(base,["attendance.records.delete"])).status,403);
+  assert.equal((await run({...base,note:""})).status,400);
+  assert.equal((await run({...base,correctedDate:"2026-08-30"})).status,400);
+  assert.equal((await run({...base,correctedTime:"25:04"})).status,400);
+  assert.equal((await run({...base,expectedServerTime:corrected})).status,409);
+  assert.equal((await run({...base,recordId:"next-in",expectedServerTime:neighbor.server_time})).status,404);
+  const result=await run(base);
+  assert.equal(result.status,200);
+  const row=read(original.id);
+  assert.equal(row.server_time,corrected);
+  assert.equal(row.work_date,date);
+  for (const key of Object.keys(original)) {
+    if (!["server_time","updated_at"].includes(key)) assert.equal(row[key],original[key],key);
+  }
+  assert.deepEqual(read("next-in"),neighbor);
+  assert.equal((await run(base)).status,200);
+  const op=sql.prepare("SELECT * FROM attendance_operations WHERE id='overnight-correction'").get();
+  assert.equal(JSON.parse(op.before_records).find(row=>row.id===original.id).server_time,wrong);
+  assert.equal(JSON.parse(op.after_records).find(row=>row.id===original.id).server_time,corrected);
+  const active=await listAttendance(coreDb,"main",{employeeId:CORE_ID,date},attendanceDb);
+  assert.equal(active.length,2);
+  assert.equal(active.find(row=>row.id==="malikat:out-overnight").recorded_at,corrected);
+});

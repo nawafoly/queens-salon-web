@@ -2408,6 +2408,8 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
   const punchAction = normalizeText(input.data?.action);
   const punchRecordId = normalizeText(input.data?.recordId);
   const expectedServerTime = normalizeText(input.data?.expectedServerTime);
+  const correctedDate = normalizeText(input.data?.correctedDate);
+  const correctedTime = normalizeText(input.data?.correctedTime);
   const clearCheckIn = input.data?.clearCheckIn === true;
   const clearCheckOut = input.data?.clearCheckOut === true;
   const clearRequested =
@@ -2469,13 +2471,15 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
   // device and author. The existing rejected-result fence excludes it from all
   // authoritative attendance reads, while the dedicated reason distinguishes it
   // from a rejected device punch. The immutable operation records both states.
-  if (punchAction === "exclude_record" || punchAction === "restore_record") {
+  if (["exclude_record", "restore_record", "correct_record_time"].includes(punchAction)) {
     const excluding = punchAction === "exclude_record";
+    const correcting = punchAction === "correct_record_time";
     const permission = excluding ? "attendance.records.delete" : "attendance.records.update";
     if (!hasRuntimePermission(requester.runtime, permission)) return forbidden(permission);
     if (!punchRecordId || !expectedServerTime || !note || clearRequested || clearCheckIn || clearCheckOut ||
         checkInTime || checkOutTime || checkInRecordId || checkOutRecordId ||
-        clearRecordIds.length || clearServerTimes.length) {
+        clearRecordIds.length || clearServerTimes.length ||
+        (correcting ? !correctedDate || !correctedTime : Boolean(correctedDate || correctedTime))) {
       return json(400, {ok:false,message:"attendance_review_record_and_reason_required"});
     }
     operation.permissions = [permission];
@@ -2486,23 +2490,41 @@ export async function adjustAttendanceRecords(request, db, directoryDb, salonId,
         .bind(punchRecordId,employeeUid,employeeDocId,employeeDocId,date).first();
       if (!target) return json(404,{ok:false,message:"attendance_review_record_not_found"});
       if (target.server_time !== expectedServerTime) return json(409,{ok:false,message:"attendance_changed_reload_required"});
-      if (excluding ? target.result !== "allowed" || target.rejection_reason !== null :
+      if (excluding || correcting ? target.result !== "allowed" || target.rejection_reason !== null :
         target.result !== "rejected" || target.rejection_reason !== "admin_excluded_punch") {
         return json(409,{ok:false,message:"attendance_review_record_state_conflict"});
       }
+      let reviewedServerTime = target.server_time;
+      if (correcting) {
+        // Explicit calendar date avoids AM/PM and midnight inference. Keep the
+        // original work day even if an overnight checkout crosses midnight.
+        if (correctedDate !== date &&
+            !(target.type === "check_out" && correctedDate === addAttendanceDays(date, 1))) {
+          return json(400,{ok:false,message:"attendance_review_corrected_date_invalid"});
+        }
+        reviewedServerTime = parseRiyadhDateTime(correctedDate, correctedTime);
+        if (!reviewedServerTime) return json(400,{ok:false,message:"invalid_attendance_time"});
+      }
       const now = new Date().toISOString();
+      const mutation = correcting
+        ? db.prepare(`UPDATE attendance_records SET server_time=?,work_date=?,updated_at=?
+            WHERE id=? AND ${attendanceOwnerSql}
+            AND COALESCE(work_date,date(server_time,'+3 hours'))=?
+            AND result='allowed' AND rejection_reason IS NULL AND server_time=?`)
+            .bind(reviewedServerTime,date,now,punchRecordId,employeeUid,employeeDocId,employeeDocId,date,expectedServerTime)
+        : db.prepare(`UPDATE attendance_records SET result=?,rejection_reason=?,updated_at=?
+            WHERE id=? AND ${attendanceOwnerSql}
+            AND COALESCE(work_date,date(server_time,'+3 hours'))=?
+            AND result=? AND rejection_reason IS ? AND server_time=?`)
+            .bind(excluding ? "rejected" : "allowed",excluding ? "admin_excluded_punch" : null,
+              now,punchRecordId,employeeUid,employeeDocId,employeeDocId,date,target.result,target.rejection_reason,expectedServerTime);
       const statements = [
-        db.prepare(`UPDATE attendance_records SET result=?,rejection_reason=?,updated_at=?
-          WHERE id=? AND ${attendanceOwnerSql}
-          AND COALESCE(work_date,date(server_time,'+3 hours'))=?
-          AND result=? AND rejection_reason IS ?`)
-          .bind(excluding ? "rejected" : "allowed",excluding ? "admin_excluded_punch" : null,
-            now,punchRecordId,employeeUid,employeeDocId,employeeDocId,date,target.result,target.rejection_reason),
+        mutation,
         ...attendanceDeviceAssignmentReconcileStatements(employeeUid,now).map(({sql,params})=>db.prepare(sql).bind(...params)),
       ];
       await commitAttendanceOperation(db,operation,statements,{
         ok:true,action:punchAction,date,recordId:punchRecordId,records:[{
-          id:target.id,type:target.type,serverTime:target.server_time,action:excluding?"excluded":"restored",
+          id:target.id,type:target.type,serverTime:reviewedServerTime,action:correcting?"updated":excluding?"excluded":"restored",
         }],
       },{requireSingleMutation:true});
       return finishAttendanceOperation(db,directoryDb,operation.id);
