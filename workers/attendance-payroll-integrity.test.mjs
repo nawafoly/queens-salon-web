@@ -654,6 +654,10 @@ for (const scenario of ["duplicate","reversed","equal","excessive","missing"]) t
     await attendance.prepare("UPDATE attendance_records SET server_time=? WHERE type=?").bind(time,"check_out").run();
   }
   const entry=await upsertPayrollEntry(core,"main",{id:"invalid-payroll",employeeId:"test-employee",payrollMonth:"2026-08",skipTargetBonus:true},actor,options);
+  const diagnostic = await core.prepare("SELECT attendance_summary_json FROM payroll_entries WHERE id=?").bind(entry.id).first();
+  const notes = JSON.parse(diagnostic.attendance_summary_json).attendanceNotes;
+  assert.ok(notes.some(note => note.startsWith(date + ': ')), JSON.stringify(notes));
+  if (scenario === 'duplicate') assert.ok(notes.some(note => note.includes('تعدد البصمات')));
   await assert.rejects(()=>approvePayrollEntry(core,"main",entry.id,actor,options),/payroll_attendance_incomplete/);
   const saved=await core.prepare("SELECT status FROM payroll_entries WHERE id=?").bind(entry.id).first();
   assert.equal(saved.status,"draft");

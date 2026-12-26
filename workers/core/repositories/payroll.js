@@ -824,6 +824,11 @@ async function buildCanonicalAttendanceSummary(
   let attendanceDays = 0;
   let absentDays = 0;
   let incompleteDays = 0;
+  const attendanceReviewNotes = [];
+  function flagAttendanceReview(dateKey, reason) {
+    incompleteDays += 1;
+    attendanceReviewNotes.push(`${dateKey}: ${reason}`);
+  }
   const scheduleHours = [];
 
   if (effectiveCompletedEnd >= servicePeriod.periodStart) {
@@ -885,12 +890,14 @@ async function buildCanonicalAttendanceSummary(
         continue;
       }
       if (!firstIn || !lastOut || records.length !== 2) {
-        incompleteDays += 1;
+        const reason = !firstIn ? 'بصمة الحضور مفقودة' : !lastOut ? 'بصمة الانصراف مفقودة' : `تعدد البصمات (${records.length}) — يلزم التحقق من السجل الصحيح`;
+        flagAttendanceReview(dateKey, reason);
         continue;
       }
       const duration = classifyAttendanceDuration(firstIn.recorded_at, lastOut.recorded_at);
       if (duration.status !== "valid") {
-        incompleteDays += 1;
+        const reason = duration.status === 'duration_review_required' ? 'مدة الجلسة تتطلب مراجعة' : duration.status === 'invalid_sequence' ? 'ترتيب الحضور والانصراف غير صحيح' : 'وقت البصمة غير صالح';
+        flagAttendanceReview(dateKey, reason);
         continue;
       }
       const checkIn = payrollTimestampOffsetMinutes(firstIn.recorded_at, dateKey);
@@ -898,7 +905,7 @@ async function buildCanonicalAttendanceSummary(
       const scheduleStart = payrollTimeMinutes(schedule.start);
       let scheduleEnd = payrollTimeMinutes(schedule.end);
       if (checkIn == null || checkOut == null || scheduleStart == null || scheduleEnd == null) {
-        incompleteDays += 1;
+        flagAttendanceReview(dateKey, 'تعذر مطابقة وقت البصمة مع جدول الدوام');
         continue;
       }
       if (scheduleEnd <= scheduleStart) scheduleEnd += 24 * 60;
@@ -1003,7 +1010,7 @@ async function buildCanonicalAttendanceSummary(
       requiredAttendanceRecordCount: requiredPunchRecordCount,
       attendanceDeductionEligible: deductionEligible,
       attendanceDeductionNote: deductionEligible ? null : 'لم يتم تطبيق خصم ساعات تلقائي لأن سجلات الحضور غير مرتبطة أو غير متاحة.',
-      attendanceNotes: ['Canonical Core D1 attendance summary.'],
+      attendanceNotes: ['Canonical Core D1 attendance summary.', ...attendanceReviewNotes],
     },
     dailyScheduledHours,
   };
