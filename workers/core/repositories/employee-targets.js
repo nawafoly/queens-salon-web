@@ -1029,9 +1029,37 @@ async function summarizeEmployee(db, salonId, period, employeeId, rows) {
 export async function calculateTargetSummaries(db, salonId, data = {}) {
   const period = await resolvePayrollPeriodForTargets(db, salonId, data);
   const identityIndex = await loadTargetIdentityIndex(db, salonId);
+  const allRows = await ledgerForPeriod(db, salonId, period, '');
+
+  return calculateTargetSummariesFromLedger(
+    db,
+    salonId,
+    data,
+    period,
+    identityIndex,
+    allRows
+  );
+}
+
+// Internal calculation boundary: the supplied ledger is evidence,
+// not a request to persist or rebuild financial records.
+async function calculateTargetSummariesFromLedger(
+  db,
+  salonId,
+  data,
+  period,
+  identityIndex,
+  allRows
+) {
+  if (!Array.isArray(allRows)) {
+    throw new AppError(
+      500,
+      'employee_targets:invalid_calculation_ledger'
+    );
+  }
+
   const requestedEmployeeId = optionalText(data.employeeId || data.employee_id);
   const requestedCanonicalId = requestedEmployeeId ? resolveTargetEmployeeId(identityIndex, requestedEmployeeId) || requestedEmployeeId : '';
-  const allRows = await ledgerForPeriod(db, salonId, period, '');
   const canonicalRows = canonicalizeTargetLedgerRows(allRows, identityIndex);
   const scopedRows = requestedCanonicalId
     ? canonicalRows.filter((row) => cleanText(row.employee_id) === requestedCanonicalId)
