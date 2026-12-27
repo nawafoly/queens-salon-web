@@ -5064,6 +5064,83 @@ export async function togglePayrollOvertime(db, salonId, id, data, actor = {}, o
   throw new AppError(409, 'core_payroll:overtime_policy_managed_on_employment');
 }
 
+export function createPayrollPreparationReadOnlyDb(db) {
+  const rejectWrite = () => {
+    throw new AppError(
+      409,
+      'core_payroll:approval_concurrent_mutation',
+    );
+  };
+
+  const wrapStatement = statement => Object.freeze({
+    bind(...params) {
+      return wrapStatement(statement.bind(...params));
+    },
+    first(...args) {
+      return statement.first(...args);
+    },
+    all(...args) {
+      return statement.all(...args);
+    },
+    raw(...args) {
+      return statement.raw(...args);
+    },
+    run: rejectWrite,
+  });
+
+  return Object.freeze({
+    prepare(sql) {
+      if (
+        typeof sql !== 'string' ||
+        !/^\s*SELECT\b/i.test(sql) ||
+        /;|--|\/\*/.test(sql)
+      ) {
+        rejectWrite();
+      }
+
+      return wrapStatement(db.prepare(sql));
+    },
+    batch: rejectWrite,
+    exec: rejectWrite,
+    dump: rejectWrite,
+  });
+}
+
+export function prepareAtomicPayrollApprovalDraft(originalRow, calculatedRow) {
+  if (
+    !originalRow ||
+    !calculatedRow ||
+    calculatedRow.preview !== true
+  ) {
+    throw new AppError(409, 'core_payroll:approval_concurrent_mutation');
+  }
+
+  const { preview, ...row } = calculatedRow;
+
+  for (const column of PAYROLL_ENTRY_MUTATION_COLUMNS) {
+    if (!Object.prototype.hasOwnProperty.call(row, column)) {
+      throw new AppError(409, 'core_payroll:approval_concurrent_mutation');
+    }
+  }
+
+  const original = Object.freeze({ ...originalRow });
+  const calculated = Object.freeze({ ...row });
+
+  const mutation = buildAtomicPayrollDraftUpdate(
+    original,
+    calculated,
+  );
+
+  return Object.freeze({
+    originalRow: original,
+    calculatedRow: calculated,
+    mutation: Object.freeze({
+      sql: mutation.sql,
+      params: Object.freeze([...mutation.params]),
+    }),
+  });
+}
+
 export function buildAtomicPayrollDraftUpdate(originalRow, calculatedRow) {
   if (
     !originalRow?.id ||
