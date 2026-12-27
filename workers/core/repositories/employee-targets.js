@@ -1975,6 +1975,121 @@ export async function upsertTargetSummarySnapshot(db, salonId, summary, status =
   return saved;
 }
 
+
+// Shared calculation authority for persisted and prepared target bonuses.
+function buildTargetBonusPayrollData(
+  data,
+  period,
+  summary,
+  targetSummary
+) {
+  const rawAdditions = parseJson(data.additions ?? data.additions_json, []);
+  const previousTargetBonus = (Array.isArray(rawAdditions) ? rawAdditions : [])
+    .filter((item) => cleanText(item?.source || item?.sourceType || item?.source_type) === TARGET_BONUS_SOURCE)
+    .reduce((sum, item) => sum + Number(item.amountHalalas || item.amount_halalas || 0), 0);
+  const baseAdditions = stripTargetBonusItems(rawAdditions);
+  const bonus = Number(summary.earned_bonus_amount || 0);
+  const addition = bonus > 0 ? [targetBonusPayrollItem(targetSummary || { ...summary, id: summary.id }, period, summary.plan, summary.achievedTier)] : [];
+  const additions = [...baseAdditions, ...addition];
+  const bonusDelta = bonus - previousTargetBonus;
+  return {
+    additions,
+    targetBonusHalalas: bonus,
+    targetSummary,
+    targetComputation: summary,
+    manualAdditionsHalalas: Number(data.manualAdditionsHalalas ?? data.manual_additions_halalas ?? 0) + bonusDelta,
+    grossSalaryHalalas: Number(data.grossSalaryHalalas ?? data.gross_salary_halalas ?? 0) + bonusDelta,
+    finalSalaryHalalas: Number(data.finalSalaryHalalas ?? data.final_salary_halalas ?? 0) + bonusDelta,
+    netSalaryHalalas: Number(data.netSalaryHalalas ?? data.net_salary_halalas ?? data.finalSalaryHalalas ?? data.final_salary_halalas ?? 0) + bonusDelta,
+  };
+}
+
+
+// Prepare target bonus evidence without executing financial mutations.
+export async function prepareTargetBonusToPayrollData(
+  db,
+  salonId,
+  data = {},
+  actor = {},
+  payrollEntryId = null
+) {
+  const employeeId = requiredId(
+    data.employeeId || data.employee_id,
+    'employeeId'
+  );
+
+  const period = await resolvePayrollPeriodForTargets(
+    db,
+    salonId,
+    data
+  );
+
+  const requestedMonth = optionalText(
+    data.payrollMonth || data.payroll_month
+  );
+
+  if (
+    requestedMonth &&
+    cleanText(period.payroll_month) !== requestedMonth
+  ) {
+    throw new AppError(
+      409,
+      'employee_targets:payroll_period_month_mismatch'
+    );
+  }
+
+  const prepared = await calculatePreparedTargetSummaries(
+    db,
+    salonId,
+    {
+      ...data,
+      employeeId,
+      periodId: period.id,
+      payrollMonth: period.payroll_month,
+      periodStart: period.month_start,
+      periodEnd: period.month_end,
+    }
+  );
+
+  const summary =
+    prepared.calculation.summaries[0] ||
+    await summarizeEmployee(
+      db,
+      salonId,
+      period,
+      employeeId,
+      []
+    );
+
+  const targetSnapshot = await prepareTargetSummarySnapshot(
+    db,
+    salonId,
+    summary,
+    'open',
+    actor,
+    payrollEntryId
+  );
+
+  const evidenceGuard = buildTargetSummaryEvidenceGuard(
+    targetSnapshot,
+    salonId
+  );
+
+  const result = buildTargetBonusPayrollData(
+    data,
+    period,
+    summary,
+    targetSnapshot.row
+  );
+
+  return Object.freeze({
+    ...result,
+    ledgerMutation: prepared.mutation,
+    targetSnapshot,
+    evidenceGuard,
+  });
+}
+
 export async function applyTargetBonusToPayrollData(db, salonId, data = {}, actor = {}) {
   const employeeId = requiredId(data.employeeId || data.employee_id, 'employeeId');
   const period = await resolvePayrollPeriodForTargets(db, salonId, data);
@@ -1999,25 +2114,12 @@ export async function applyTargetBonusToPayrollData(db, salonId, data = {}, acto
   const result = await calculateTargetSummaries(db, salonId, { ...data, employeeId, periodId: period.id, payrollMonth: period.payroll_month });
   const summary = result.summaries[0] || await summarizeEmployee(db, salonId, period, employeeId, []);
   const targetSummary = await upsertTargetSummarySnapshot(db, salonId, summary, 'open', actor);
-  const rawAdditions = parseJson(data.additions ?? data.additions_json, []);
-  const previousTargetBonus = (Array.isArray(rawAdditions) ? rawAdditions : [])
-    .filter((item) => cleanText(item?.source || item?.sourceType || item?.source_type) === TARGET_BONUS_SOURCE)
-    .reduce((sum, item) => sum + Number(item.amountHalalas || item.amount_halalas || 0), 0);
-  const baseAdditions = stripTargetBonusItems(rawAdditions);
-  const bonus = Number(summary.earned_bonus_amount || 0);
-  const addition = bonus > 0 ? [targetBonusPayrollItem(targetSummary || { ...summary, id: summary.id }, period, summary.plan, summary.achievedTier)] : [];
-  const additions = [...baseAdditions, ...addition];
-  const bonusDelta = bonus - previousTargetBonus;
-  return {
-    additions,
-    targetBonusHalalas: bonus,
-    targetSummary,
-    targetComputation: summary,
-    manualAdditionsHalalas: Number(data.manualAdditionsHalalas ?? data.manual_additions_halalas ?? 0) + bonusDelta,
-    grossSalaryHalalas: Number(data.grossSalaryHalalas ?? data.gross_salary_halalas ?? 0) + bonusDelta,
-    finalSalaryHalalas: Number(data.finalSalaryHalalas ?? data.final_salary_halalas ?? 0) + bonusDelta,
-    netSalaryHalalas: Number(data.netSalaryHalalas ?? data.net_salary_halalas ?? data.finalSalaryHalalas ?? data.final_salary_halalas ?? 0) + bonusDelta,
-  };
+  return buildTargetBonusPayrollData(
+    data,
+    period,
+    summary,
+    targetSummary
+  );
 }
 
 export async function approveEmployeeTargetSummary(db, salonId, data = {}, actor = {}, payrollEntryId = null) {
