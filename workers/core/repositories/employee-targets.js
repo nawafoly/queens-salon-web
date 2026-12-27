@@ -1593,6 +1593,163 @@ export function buildTargetSummaryMutationStatement(sql, params) {
   });
 }
 
+const TARGET_SUMMARY_EVIDENCE_COLUMNS = Object.freeze([
+  'id',
+  'salon_id',
+  'employee_id',
+  'payroll_period_id',
+  'payroll_month',
+  'period_start',
+  'period_end',
+  'plan_id',
+  'plan_snapshot_json',
+  'total_eligible_services',
+  'total_refunds',
+  'net_target_amount',
+  'achieved_tier_id',
+  'achieved_tier_snapshot_json',
+  'earned_bonus_amount',
+  'status',
+  'approved_at',
+  'approved_by_uid',
+  'payroll_entry_id',
+  'created_at',
+  'updated_at',
+]);
+
+export function buildTargetSummaryEvidenceGuard(
+  prepared,
+  salonId
+) {
+  const reject = () => {
+    throw new AppError(
+      409,
+      'core_payroll:target_evidence_incomplete'
+    );
+  };
+
+  if (
+    !prepared ||
+    !prepared.row ||
+    !prepared.identity ||
+    typeof salonId !== 'string' ||
+    !salonId.trim()
+  ) {
+    reject();
+  }
+
+  const { row, existing, identity } = prepared;
+
+  if (
+    row.salon_id !== salonId ||
+    row.employee_id !== identity.employeeId ||
+    row.payroll_month !== identity.payrollMonth ||
+    row.period_start !== identity.periodStart ||
+    row.period_end !== identity.periodEnd ||
+    !row.id ||
+    !Object.prototype.hasOwnProperty.call(prepared, 'existing')
+  ) {
+    reject();
+  }
+
+  const scopeSql = `
+    salon_id = ?
+    AND employee_id = ?
+    AND (
+      (? IS NOT NULL AND payroll_period_id = ?)
+      OR (
+        payroll_period_id IS NULL
+        AND payroll_month IS ?
+        AND period_start = ?
+        AND period_end = ?
+      )
+    )
+  `;
+
+  const scopeParams = [
+    salonId,
+    identity.employeeId,
+    identity.periodId ?? null,
+    identity.periodId ?? null,
+    identity.payrollMonth,
+    identity.periodStart,
+    identity.periodEnd,
+  ];
+
+  let sql;
+  let params;
+
+  if (existing === null) {
+    sql = `
+      NOT EXISTS (
+        SELECT 1
+          FROM employee_target_period_summaries
+         WHERE (${scopeSql}) OR id = ?
+      )
+    `;
+
+    params = [...scopeParams, row.id];
+  } else {
+    if (
+      !existing ||
+      existing.id !== row.id ||
+      existing.salon_id !== salonId ||
+      existing.employee_id !== row.employee_id ||
+      existing.payroll_month !== row.payroll_month ||
+      existing.period_start !== row.period_start ||
+      existing.period_end !== row.period_end ||
+      !['open', 'under_review'].includes(existing.status)
+    ) {
+      reject();
+    }
+
+    const evidenceParams = TARGET_SUMMARY_EVIDENCE_COLUMNS.map(
+      column => {
+        if (
+          !Object.prototype.hasOwnProperty.call(existing, column) ||
+          existing[column] === undefined
+        ) {
+          reject();
+        }
+
+        const value = existing[column];
+
+        if (
+          value !== null &&
+          typeof value !== 'string' &&
+          !(typeof value === 'number' && Number.isFinite(value))
+        ) {
+          reject();
+        }
+
+        return value;
+      }
+    );
+
+    sql = `
+      (
+        SELECT COUNT(*)
+          FROM employee_target_period_summaries
+         WHERE ${scopeSql}
+      ) = 1
+      AND EXISTS (
+        SELECT 1
+          FROM employee_target_period_summaries
+         WHERE ${TARGET_SUMMARY_EVIDENCE_COLUMNS.map(
+           column => `${column} IS ?`
+         ).join(' AND ')}
+      )
+    `;
+
+    params = [...scopeParams, ...evidenceParams];
+  }
+
+  return Object.freeze({
+    sql,
+    params: Object.freeze(params),
+  });
+}
+
 export async function prepareTargetSummarySnapshot(db, salonId, summary, status = 'open', actor = {}, payrollEntryId = null) {
   const now = nowIso();
   const employeeId = requiredId(summary.employee_id, 'employeeId');
