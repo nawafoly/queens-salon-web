@@ -175,3 +175,116 @@ export function resolveHistoricalPayrollEmployment(
     revision: settings.revision,
   };
 }
+
+
+export async function saveHistoricalPayrollSettings(db, input) {
+  if (!input || typeof input !== "object") {
+    throw historicalError("historical_settings_invalid");
+  }
+
+  const salonId = validateIdentity(input.salonId);
+  const employeeId = validateIdentity(input.employeeId);
+  const payrollMonth = validateHistoricalPayrollMonth(
+    input.payrollMonth
+  );
+
+  const actorUid = validateIdentity(input.actorUid);
+
+  const expectedRevision =
+    validateHistoricalPayrollRevision(input.expectedRevision);
+
+  const amounts = validateHistoricalPayrollAmounts(input.amounts);
+
+  const reason = validateHistoricalPayrollReason(
+    input.correctionReason
+  );
+
+  if (expectedRevision >= Number.MAX_SAFE_INTEGER) {
+    throw historicalError("historical_revision_invalid", 409);
+  }
+
+  const now = new Date().toISOString();
+
+  const values = MONEY_FIELDS.map(
+    (field) => amounts[field]
+  );
+
+  let statement;
+
+  if (expectedRevision === 0) {
+    statement = db.prepare(`
+      INSERT INTO payroll_historical_settings (
+        salon_id,
+        employee_id,
+        payroll_month,
+        base_salary_halalas,
+        housing_allowance_halalas,
+        transportation_allowance_halalas,
+        other_allowances_halalas,
+        correction_reason,
+        revision,
+        created_by_uid,
+        updated_by_uid,
+        created_at,
+        updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+      ON CONFLICT (
+        salon_id,
+        employee_id,
+        payroll_month
+      ) DO NOTHING
+      RETURNING *
+    `).bind(
+      salonId,
+      employeeId,
+      payrollMonth,
+      ...values,
+      reason,
+      actorUid,
+      actorUid,
+      now,
+      now
+    );
+  } else {
+    statement = db.prepare(`
+      UPDATE payroll_historical_settings
+      SET
+        base_salary_halalas = ?,
+        housing_allowance_halalas = ?,
+        transportation_allowance_halalas = ?,
+        other_allowances_halalas = ?,
+        correction_reason = ?,
+        revision = revision + 1,
+        updated_by_uid = ?,
+        updated_at = ?
+      WHERE salon_id = ?
+        AND employee_id = ?
+        AND payroll_month = ?
+        AND revision = ?
+      RETURNING *
+    `).bind(
+      ...values,
+      reason,
+      actorUid,
+      now,
+      salonId,
+      employeeId,
+      payrollMonth,
+      expectedRevision
+    );
+  }
+
+  const row = await statement.first();
+
+  if (!row) {
+    throw historicalError("historical_revision_invalid", 409);
+  }
+
+  return validateStoredSettings(
+    row,
+    salonId,
+    employeeId,
+    payrollMonth
+  );
+}
