@@ -1262,6 +1262,66 @@ export function mergePreparedTargetLedger(
   return [...preserved, ...generated];
 }
 
+// Prepare the calculation and ledger mutation from the same
+// generated evidence. This function does not persist the ledger.
+export async function calculatePreparedTargetSummaries(
+  db,
+  salonId,
+  data = {}
+) {
+  const prepared = await prepareEmployeeTargetLedgerForPeriod(
+    db,
+    salonId,
+    data
+  );
+
+  const period = prepared.period;
+
+  const periodStart = validDate(
+    period.month_start,
+    'periodStart'
+  );
+
+  const periodEnd = validDate(
+    period.month_end,
+    'periodEnd'
+  );
+
+  const persistedRows = await ledgerForPeriod(
+    db,
+    salonId,
+    period,
+    ''
+  );
+
+  const mergedRows = mergePreparedTargetLedger(
+    persistedRows,
+    prepared.rows,
+    salonId,
+    periodStart,
+    periodEnd
+  );
+
+  const calculation = await calculateTargetSummariesFromLedger(
+    db,
+    salonId,
+    data,
+    period,
+    prepared.identityIndex,
+    mergedRows
+  );
+
+  const mutation = prepareEmployeeTargetLedgerMutation(
+    prepared.rows,
+    [prepared.removal]
+  );
+
+  return Object.freeze({
+    calculation,
+    mutation,
+  });
+}
+
 export async function calculateTargetSummaries(db, salonId, data = {}) {
   const period = await resolvePayrollPeriodForTargets(db, salonId, data);
   const identityIndex = await loadTargetIdentityIndex(db, salonId);
