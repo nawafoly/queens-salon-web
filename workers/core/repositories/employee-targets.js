@@ -921,6 +921,31 @@ async function prepareEmployeeTargetLedgerForPeriod(
   };
 }
 
+export async function prepareEmployeeTargetLedgerTransaction(
+  db,
+  salonId,
+  data = {}
+) {
+  const prepared = await prepareEmployeeTargetLedgerForPeriod(
+    db,
+    salonId,
+    data
+  );
+
+  const mutation = prepareEmployeeTargetLedgerMutation(
+    prepared.rows,
+    [prepared.removal]
+  );
+
+  return Object.freeze({
+    period: Object.freeze({ ...prepared.period }),
+    rows: Object.freeze(
+      prepared.rows.map(row => Object.freeze({ ...row }))
+    ),
+    mutation,
+  });
+}
+
 export async function rebuildEmployeeTargetLedgerForPeriod(
   db,
   salonId,
