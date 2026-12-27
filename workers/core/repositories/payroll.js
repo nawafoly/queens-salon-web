@@ -1,3 +1,9 @@
+import {
+  readHistoricalPayrollSettings,
+  resolveHistoricalPayrollEmployment,
+  validateHistoricalPayrollMonth,
+} from './payroll-historical-settings.js';
+
 import { PAYROLL_PAYMENT_MODE_KEY } from './settings.js';
 import { evaluateCanonicalAggregateDeductionCap } from '../../../src/helpers/hr/saPayrollDeductionPolicy.js';
 import { payrollSettlementFingerprint, buildPayrollSettlementOperationStatement, readPayrollSettlementOperation, matchesPayrollSettlementOperation, payrollSettlementCompletionStatements } from "../payroll-settlement-identity.js";
@@ -410,10 +416,44 @@ async function canonicalEmployment(db, salonId, employeeId, options = {}) {
   if (options.allowInactive !== true && employment.payroll_eligible === 0) {
     throw new AppError(409, 'core_payroll:employee_not_payroll_eligible');
   }
-  if (Number(employment.base_salary_halalas || 0) <= 0) {
+  let resolvedEmployment = employment;
+
+  if (options.historicalPayrollMonth !== undefined) {
+    const payrollMonth = validateHistoricalPayrollMonth(
+      options.historicalPayrollMonth
+    );
+
+    const historicalSettings =
+      await readHistoricalPayrollSettings(
+        db,
+        salonId,
+        employeeId,
+        payrollMonth
+      );
+
+    const authority =
+      resolveHistoricalPayrollEmployment(
+        employment,
+        historicalSettings,
+        {
+          salonId,
+          employeeId,
+          payrollMonth,
+        }
+      );
+
+    resolvedEmployment = {
+      ...authority.employment,
+      payroll_wage_source: authority.source,
+      payroll_wage_source_revision: authority.revision,
+      payroll_wage_source_month: payrollMonth,
+    };
+  }
+
+  if (Number(resolvedEmployment.base_salary_halalas || 0) <= 0) {
     throw new AppError(409, 'core_payroll:employee_not_payroll_eligible');
   }
-  return employment;
+  return resolvedEmployment;
 }
 
 function canonicalGosiFromEmployment(employment, payrollMonth) {

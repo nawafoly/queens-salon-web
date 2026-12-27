@@ -18,6 +18,12 @@ const CONFLICT_INVARIANT_CODES = [
 ];
 
 const PAYROLL_CONSTRAINT_CODES = new Set([
+  "payroll_historical_audit_immutable",
+  "payroll_historical_employee_missing",
+  "payroll_historical_identity_immutable",
+  "payroll_historical_revision_invalid",
+  "payroll_historical_settings_delete_forbidden",
+  "payroll_historical_settings_locked",
   "payroll_reconciled_overtime_snapshot_stale",
   "payroll_reconciled_overtime_hours_mismatch",
   "payroll_reconciled_overtime_value_mismatch",
