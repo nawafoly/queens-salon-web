@@ -1153,6 +1153,115 @@ async function summarizeEmployee(db, salonId, period, employeeId, rows) {
   };
 }
 
+const REBUILT_TARGET_TRANSACTION_TYPES = new Set([
+  'service_completed',
+  'service_refund',
+  'package_session',
+  'reversal',
+]);
+
+function isPreparedLedgerDate(value) {
+  if (
+    typeof value !== 'string' ||
+    !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value) ||
+    value.startsWith('0000-')
+  ) {
+    return false;
+  }
+
+  const parsed = new Date(value + 'T00:00:00.000Z');
+
+  return (
+    Number.isFinite(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value
+  );
+}
+
+export function mergePreparedTargetLedger(
+  persistedRows,
+  generatedRows,
+  salonId,
+  periodStart,
+  periodEnd
+) {
+  const reject = () => {
+    throw new AppError(
+      500,
+      'employee_targets:invalid_calculation_ledger'
+    );
+  };
+
+  if (
+    !Array.isArray(persistedRows) ||
+    !Array.isArray(generatedRows) ||
+    typeof salonId !== 'string' ||
+    !salonId.trim() ||
+    !isPreparedLedgerDate(periodStart) ||
+    !isPreparedLedgerDate(periodEnd) ||
+    periodStart > periodEnd
+  ) {
+    reject();
+  }
+
+  const validRow = row => (
+    row !== null &&
+    typeof row === 'object' &&
+    !Array.isArray(row) &&
+    typeof row.id === 'string' &&
+    Boolean(row.id.trim()) &&
+    typeof row.salon_id === 'string' &&
+    Boolean(row.salon_id.trim()) &&
+    typeof row.transaction_type === 'string' &&
+    Boolean(row.transaction_type.trim()) &&
+    typeof row.performed_at === 'string' &&
+    isPreparedLedgerDate(row.performed_at.slice(0, 10))
+  );
+
+  const belongsToReplacement = row => {
+    const date = row.performed_at.slice(0, 10);
+
+    return (
+      row.salon_id === salonId &&
+      REBUILT_TARGET_TRANSACTION_TYPES.has(
+        row.transaction_type
+      ) &&
+      date >= periodStart &&
+      date <= periodEnd
+    );
+  };
+
+  const ids = new Set();
+  const preserved = [];
+
+  for (const row of persistedRows) {
+    if (!validRow(row)) reject();
+
+    if (!belongsToReplacement(row)) {
+      if (ids.has(row.id)) reject();
+
+      ids.add(row.id);
+      preserved.push({ ...row });
+    }
+  }
+
+  const generated = [];
+
+  for (const row of generatedRows) {
+    if (
+      !validRow(row) ||
+      !belongsToReplacement(row) ||
+      ids.has(row.id)
+    ) {
+      reject();
+    }
+
+    ids.add(row.id);
+    generated.push({ ...row });
+  }
+
+  return [...preserved, ...generated];
+}
+
 export async function calculateTargetSummaries(db, salonId, data = {}) {
   const period = await resolvePayrollPeriodForTargets(db, salonId, data);
   const identityIndex = await loadTargetIdentityIndex(db, salonId);
