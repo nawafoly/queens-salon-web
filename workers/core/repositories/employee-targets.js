@@ -815,6 +815,41 @@ export function buildEmployeeTargetLedgerStatements(rows, before = []) {
   }))];
 }
 
+export function prepareEmployeeTargetLedgerMutation(rows, before = []) {
+  if (!Array.isArray(rows) || !Array.isArray(before)) {
+    throw new AppError(
+      500,
+      'employee_targets:invalid_ledger_mutation'
+    );
+  }
+
+  const statements = buildEmployeeTargetLedgerStatements(rows, before);
+
+  return Object.freeze({
+    rowCount: rows.length,
+    statementCount: statements.length,
+    statements: Object.freeze(
+      statements.map((statement) => {
+        if (
+          typeof statement.sql !== 'string' ||
+          !statement.sql.trim() ||
+          !Array.isArray(statement.params)
+        ) {
+          throw new AppError(
+            500,
+            'employee_targets:invalid_ledger_mutation'
+          );
+        }
+
+        return Object.freeze({
+          sql: statement.sql,
+          params: Object.freeze([...statement.params]),
+        });
+      })
+    ),
+  });
+}
+
 async function insertLedgerRows(db, rows, before = []) {
   const statements = buildEmployeeTargetLedgerStatements(rows, before);
 
