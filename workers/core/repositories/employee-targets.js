@@ -1593,7 +1593,7 @@ export function buildTargetSummaryMutationStatement(sql, params) {
   });
 }
 
-export async function upsertTargetSummarySnapshot(db, salonId, summary, status = 'open', actor = {}, payrollEntryId = null) {
+export async function prepareTargetSummarySnapshot(db, salonId, summary, status = 'open', actor = {}, payrollEntryId = null) {
   const now = nowIso();
   const employeeId = requiredId(summary.employee_id, 'employeeId');
   const periodId = optionalText(summary.payroll_period_id) || null;
@@ -1731,10 +1731,58 @@ export async function upsertTargetSummarySnapshot(db, salonId, summary, status =
     Object.values(row)
   );
 
+  const predictedRow = {
+    ...row,
+    payroll_period_id:
+      row.payroll_period_id ?? existing?.payroll_period_id ?? null,
+    approved_at:
+      row.approved_at ?? existing?.approved_at ?? null,
+    approved_by_uid:
+      row.approved_by_uid ?? existing?.approved_by_uid ?? null,
+    payroll_entry_id:
+      row.payroll_entry_id ?? existing?.payroll_entry_id ?? null,
+    created_at:
+      existing ? existing.created_at : row.created_at,
+  };
+
+  return Object.freeze({
+    existing: existing
+      ? Object.freeze({ ...existing })
+      : null,
+    row: Object.freeze(predictedRow),
+    mutation: summaryMutation,
+    identity: Object.freeze({
+      employeeId,
+      periodId,
+      payrollMonth,
+      periodStart,
+      periodEnd,
+    }),
+  });
+}
+
+export async function upsertTargetSummarySnapshot(db, salonId, summary, status = 'open', actor = {}, payrollEntryId = null) {
+  const prepared = await prepareTargetSummarySnapshot(
+    db,
+    salonId,
+    summary,
+    status,
+    actor,
+    payrollEntryId
+  );
+
+  const {
+    employeeId,
+    periodId,
+    payrollMonth,
+    periodStart,
+    periodEnd,
+  } = prepared.identity;
+
   await dbRun(
     db,
-    summaryMutation.sql,
-    summaryMutation.params
+    prepared.mutation.sql,
+    prepared.mutation.params
   );
   const saved = await dbFirst(
     db,

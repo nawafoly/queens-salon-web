@@ -1,4 +1,4 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
@@ -157,7 +157,7 @@ test('null text and finite numeric parameters accepted', () => {
 test('existing summary execution uses prepared statement', () => {
   assert.match(
     source,
-    /await dbRun\(\s*db,\s*summaryMutation\.sql,\s*summaryMutation\.params\s*\)/
+    /await dbRun\(\s*db,\s*prepared\.mutation\.sql,\s*prepared\.mutation\.params\s*\)/
   );
 });
 
