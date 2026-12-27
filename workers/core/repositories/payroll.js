@@ -1,4 +1,5 @@
 import {
+  buildPayrollWageSourceVersion,
   readHistoricalPayrollSettings,
   resolveHistoricalPayrollEmployment,
   validateHistoricalPayrollMonth,
@@ -1317,8 +1318,7 @@ async function buildCanonicalPayrollAuthority(db, salonId, employeeId, payrollMo
     allowancesHalalas,
     laborPolicyVersion: SA_LABOR_POLICY_VERSION,
     fixedActualWageHalalas,
-    wageSourceUpdatedAt:
-      optionalText(employment.updated_at) || null,
+    wageSourceUpdatedAt: buildPayrollWageSourceVersion(employment),
     overtimeActualHourlyHalalas:
       payrollRoundMoney(
         overtimeCalculation.actualHourlyHalalas
@@ -1610,8 +1610,7 @@ async function assertPayrollApprovalReady(
         canonicalFixedActualWageHalalas ||
       cleanText(row.labor_policy_version) !==
         SA_LABOR_POLICY_VERSION ||
-      cleanText(row.wage_source_updated_at) !==
-        cleanText(employment.updated_at)
+      cleanText(row.wage_source_updated_at) !== cleanText(buildPayrollWageSourceVersion(employment))
     ) {
       throw new AppError(
         409,
