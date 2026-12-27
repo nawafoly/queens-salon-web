@@ -1393,11 +1393,25 @@ async function activeRecurringForMonth(db, salonId, employeeId, payrollMonth) {
   return rows;
 }
 
-export async function materializeRecurringPayrollObligations(db, salonId, employeeId, payrollMonth, actor = {}) {
+export async function prepareRecurringPayrollObligations(
+  db,
+  salonId,
+  employeeId,
+  payrollMonth,
+  actor = {}
+) {
   const targetMonth = payrollMonthValue(payrollMonth);
   await assertTargetMonthMutable(db, salonId, employeeId, targetMonth);
   const recurringRows = await activeRecurringForMonth(db, salonId, employeeId, targetMonth);
-  if (!recurringRows.length) return [];
+  if (!recurringRows.length) {
+    return Object.freeze({
+      salonId,
+      employeeId,
+      payrollMonth: targetMonth,
+      recurringRows: Object.freeze([]),
+      statements: Object.freeze([]),
+    });
+  }
   const now = nowIso();
   const actorInfo = actorValues(actor);
   const statements = [];
@@ -1461,9 +1475,45 @@ export async function materializeRecurringPayrollObligations(db, salonId, employ
       }
     );
   }
-  if (statements.length) await dbBatch(db, statements);
-  return recurringRows.map(recurringDto);
+  return Object.freeze({
+    salonId,
+    employeeId,
+    payrollMonth: targetMonth,
+    recurringRows: Object.freeze(
+      recurringRows.map(row => Object.freeze({ ...row }))
+    ),
+    statements: Object.freeze(
+      statements.map(statement => Object.freeze({
+        sql: statement.sql,
+        params: Object.freeze([...statement.params]),
+      }))
+    ),
+  });
 }
+
+
+export async function materializeRecurringPayrollObligations(
+  db,
+  salonId,
+  employeeId,
+  payrollMonth,
+  actor = {}
+) {
+  const prepared = await prepareRecurringPayrollObligations(
+    db,
+    salonId,
+    employeeId,
+    payrollMonth,
+    actor
+  );
+
+  if (prepared.statements.length) {
+    await dbBatch(db, prepared.statements);
+  }
+
+  return prepared.recurringRows.map(recurringDto);
+}
+
 
 // Evaluate item-level compliance using canonical D1 evidence, not browser data.
 // Aggregate limits remain enforced by the approval transaction in D1.
