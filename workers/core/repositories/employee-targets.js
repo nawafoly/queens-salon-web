@@ -784,9 +784,8 @@ function buildRefundLedgerRows(serviceRows, refunds, period, now, identityIndex 
   return ledger;
 }
 
-async function insertLedgerRows(db, rows, before = []) {
-  if (!rows.length && !before.length) return [];
-  await dbBatch(db, [...before, ...rows.map((row) => ({
+export function buildEmployeeTargetLedgerStatements(rows, before = []) {
+  return [...before, ...rows.map((row) => ({
     sql: `INSERT OR REPLACE INTO employee_target_ledger
       (id, salon_id, employee_id, booking_id, booking_item_id, service_id, package_session_id,
        transaction_type, gross_amount, discount_amount, refund_amount, eligible_amount,
@@ -813,7 +812,16 @@ async function insertLedgerRows(db, rows, before = []) {
       row.created_at,
       row.updated_at,
     ],
-  }))]);
+  }))];
+}
+
+async function insertLedgerRows(db, rows, before = []) {
+  const statements = buildEmployeeTargetLedgerStatements(rows, before);
+
+  if (!statements.length) return [];
+
+  await dbBatch(db, statements);
+
   return rows;
 }
 
