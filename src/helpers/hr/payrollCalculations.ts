@@ -94,7 +94,9 @@ export type PayrollSetupMissingKey =
   | "baseSalary"
   | "workDays"
   | "monthlyHours"
-  | "overtimeMultiplier";
+  | "overtimeMultiplier"
+  | "gosiConfiguration"
+  | "previewUnavailable";
 
 export type PayrollMonthlyHoursSource =
   | "configured_monthly_hours"

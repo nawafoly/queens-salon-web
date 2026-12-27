@@ -1,6 +1,6 @@
 import { activeDeferrals, currentApproval, evidenceHalalas, previewPaymentRevision, type ActiveDeferral } from "../helpers/hr/payrollReview";
 import { CoreApiError as PayrollEligibilityError } from "./coreApiClient";
-import { getCoreErrorMessage, payrollActionErrorMessage } from "./coreErrorMessages";
+import { getCoreErrorMessage, payrollActionErrorMessage, knownPayrollErrorCode } from "./coreErrorMessages";
 import type {
   CoreAbsence,
   CoreAttendanceRecord,
@@ -426,7 +426,7 @@ function boolValue(value: unknown) {
 }
 
 function isPayrollSetupMissingKey(value: string): value is PayrollSetupMissingKey {
-  return ["employeeId", "baseSalary", "workDays", "monthlyHours"].includes(value);
+  return ["employeeId", "baseSalary", "workDays", "monthlyHours", "overtimeMultiplier", "gosiConfiguration", "previewUnavailable"].includes(value);
 }
 
 function asMonthlyHoursSource(value: string): PayrollMonthlyHoursSource | null {
@@ -799,6 +799,12 @@ function payrollPreviewUnavailableEntry(
     ? "exempt"
     : "required";
   const missing = payrollSetupMissingForEmployee(employee);
+  const errorCode = knownPayrollErrorCode(error);
+  if (errorCode.startsWith("core_payroll:gosi_") || errorCode === "payroll_gosi_unconfigured") {
+    missing.push("gosiConfiguration");
+  } else if (missing.length === 0) {
+    missing.push("previewUnavailable");
+  }
   const note = payrollActionErrorMessage(error, getCoreErrorMessage("core_payroll:preview_unavailable")!);
 
   return {
@@ -845,7 +851,7 @@ function payrollPreviewUnavailableEntry(
     netSalaryHalalas: baseSalaryHalalas + allowancesHalalas,
     finalSalaryHalalas: baseSalaryHalalas + allowancesHalalas,
     payrollSetupComplete: false,
-    payrollSetupMissing: missing.length ? missing : ["baseSalary"],
+    payrollSetupMissing: missing,
     monthlyHoursSource: attendanceMode === "exempt" ? "not_required_attendance_exempt" : "missing",
     status: existing?.status || "draft",
     notes: existing?.notes || note,

@@ -408,6 +408,8 @@ const SETUP_MISSING_LABELS: Record<PayrollSetupMissingKey, string> = {
   workDays: "أيام العمل غير محددة",
   monthlyHours: "ساعات الفترة غير محددة",
   overtimeMultiplier: "معامل الأوفر تايم غير محدد",
+  gosiConfiguration: "إعداد التأمينات للفترة يحتاج مراجعة",
+  previewUnavailable: "تعذر معاينة المسير — راجع سبب الخطأ",
 };
 
 const ADDITION_KINDS: Array<{ value: PayrollManualItemKind; label: string }> = [
