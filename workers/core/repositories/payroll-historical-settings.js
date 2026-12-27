@@ -288,3 +288,57 @@ export async function saveHistoricalPayrollSettings(db, input) {
     payrollMonth
   );
 }
+
+/**
+ * Canonical wage authority version.
+ *
+ * Legacy employment versions remain unchanged.
+ * Historical versions bind the payroll month, historical
+ * revision and current employment policy version together.
+ */
+export function buildPayrollWageSourceVersion(employment) {
+  if (!employment || typeof employment !== "object") {
+    throw historicalError("historical_settings_invalid");
+  }
+
+  const masterVersion =
+    typeof employment.updated_at === "string"
+      ? employment.updated_at.trim() || null
+      : null;
+
+  const source = employment.payroll_wage_source;
+
+  if (source === undefined || source === "employee_employment") {
+    if (
+      employment.payroll_wage_source_revision !== undefined &&
+      employment.payroll_wage_source_revision !== 0
+    ) {
+      throw historicalError("historical_revision_invalid", 409);
+    }
+
+    return masterVersion;
+  }
+
+  if (source !== "payroll_historical_settings") {
+    throw historicalError("historical_settings_invalid", 409);
+  }
+
+  const month = validateHistoricalPayrollMonth(
+    employment.payroll_wage_source_month
+  );
+
+  const revision = validateHistoricalPayrollRevision(
+    employment.payroll_wage_source_revision
+  );
+
+  if (revision < 1 || !masterVersion) {
+    throw historicalError("historical_revision_invalid", 409);
+  }
+
+  return JSON.stringify([
+    "historical-wage-v1",
+    month,
+    revision,
+    masterVersion
+  ]);
+}
