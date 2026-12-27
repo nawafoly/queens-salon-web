@@ -1530,6 +1530,69 @@ export async function createTargetAdjustment(db, salonId, data = {}, actor = {})
   return row;
 }
 
+// Construct the canonical summary mutation without executing it.
+export function buildTargetSummaryMutationStatement(sql, params) {
+  const reject = () => {
+    throw new AppError(
+      500,
+      'employee_targets:invalid_summary_mutation'
+    );
+  };
+
+  if (
+    typeof sql !== 'string' ||
+    !Array.isArray(params)
+  ) {
+    reject();
+  }
+
+  const normalized = sql.trim().toLowerCase();
+
+  if (
+    !normalized.startsWith(
+      'insert into employee_target_period_summaries'
+    ) ||
+    normalized.includes(';') ||
+    normalized.includes('--') ||
+    normalized.includes('/*') ||
+    normalized.includes('*/')
+  ) {
+    reject();
+  }
+
+  const tableEnd = normalized.charAt(
+    'insert into employee_target_period_summaries'.length
+  );
+
+  if (![' ', '(', String.fromCharCode(10), String.fromCharCode(13), String.fromCharCode(9)].includes(tableEnd)) {
+    reject();
+  }
+
+  const placeholderCount = sql.split('?').length - 1;
+
+  if (
+    placeholderCount !== 21 ||
+    params.length !== 21
+  ) {
+    reject();
+  }
+
+  for (const value of params) {
+    if (
+      value !== null &&
+      typeof value !== 'string' &&
+      !(typeof value === 'number' && Number.isFinite(value))
+    ) {
+      reject();
+    }
+  }
+
+  return Object.freeze({
+    sql,
+    params: Object.freeze([...params]),
+  });
+}
+
 export async function upsertTargetSummarySnapshot(db, salonId, summary, status = 'open', actor = {}, payrollEntryId = null) {
   const now = nowIso();
   const employeeId = requiredId(summary.employee_id, 'employeeId');
@@ -1623,8 +1686,7 @@ export async function upsertTargetSummarySnapshot(db, salonId, summary, status =
     created_at: now,
     updated_at: now,
   };
-  await dbRun(
-    db,
+  const summaryMutation = buildTargetSummaryMutationStatement(
     `INSERT INTO employee_target_period_summaries
       (id, salon_id, employee_id, payroll_period_id, payroll_month, period_start, period_end, plan_id,
        plan_snapshot_json, total_eligible_services, total_refunds, net_target_amount,
@@ -1667,6 +1729,12 @@ export async function upsertTargetSummarySnapshot(db, salonId, summary, status =
          )
        )`,
     Object.values(row)
+  );
+
+  await dbRun(
+    db,
+    summaryMutation.sql,
+    summaryMutation.params
   );
   const saved = await dbFirst(
     db,
