@@ -1066,7 +1066,12 @@ async function buildCanonicalAttendanceSummary(
 }
 
 async function buildCanonicalPayrollAuthority(db, salonId, employeeId, payrollMonth, data = {}, options = {}) {
-  const employment = await canonicalEmployment(db, salonId, employeeId);
+  const employment = await canonicalEmployment(
+    db,
+    salonId,
+    employeeId,
+    { historicalPayrollMonth: payrollMonth }
+  );
   const attendance = await buildCanonicalAttendanceSummary(db, salonId, employeeId, payrollMonth, employment, options);
   const summary = attendance.summary;
 
@@ -1566,29 +1571,16 @@ async function assertPayrollApprovalReady(
   let effectiveMode = snapshotMode;
 
   if (options.validateCanonicalPolicy !== false) {
-    const employment = await dbFirst(
+    const employment = await canonicalEmployment(
       db,
-      `SELECT *
-         FROM employee_employment
-        WHERE salon_id = ?
-          AND employee_id = ?
-        LIMIT 1`,
-      [salonId, row.employee_id]
+      salonId,
+      row.employee_id,
+      { historicalPayrollMonth: row.payroll_month }
     );
-
-    if (
-      !employment ||
-      cleanText(employment.employment_status).toLowerCase() !== 'active'
-    ) {
-      throw new AppError(409, 'core_payroll:employee_not_active');
-    }
 
     const canonicalBaseSalaryHalalas = intMoney(
       employment.base_salary_halalas
     );
-    if (employment.payroll_eligible === 0 || canonicalBaseSalaryHalalas <= 0) {
-      throw new AppError(409, 'core_payroll:employee_not_payroll_eligible');
-    }
 
     const canonicalAllowancesHalalas =
       intMoney(employment.housing_allowance_halalas) +
@@ -1634,12 +1626,7 @@ async function assertPayrollApprovalReady(
       snapshot.attendancePolicySnapshot;
 
     if (savedPolicy) {
-      const currentEmployment =
-        await canonicalEmployment(
-          db,
-          salonId,
-          row.employee_id
-        );
+      const currentEmployment = employment;
 
       const bounds =
         payrollMonthBoundsCanonical(
