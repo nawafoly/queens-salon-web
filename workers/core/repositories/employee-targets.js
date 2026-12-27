@@ -817,27 +817,86 @@ async function insertLedgerRows(db, rows, before = []) {
   return rows;
 }
 
-export async function rebuildEmployeeTargetLedgerForPeriod(db, salonId, data = {}) {
-  const period = await resolvePayrollPeriodForTargets(db, salonId, data);
-  const periodStart = validDate(period.month_start, 'periodStart');
-  const periodEnd = validDate(period.month_end, 'periodEnd');
+async function prepareEmployeeTargetLedgerForPeriod(
+  db,
+  salonId,
+  data = {}
+) {
+  const period = await resolvePayrollPeriodForTargets(
+    db, salonId, data
+  );
+
+  const periodStart = validDate(
+    period.month_start, 'periodStart'
+  );
+
+  const periodEnd = validDate(
+    period.month_end, 'periodEnd'
+  );
+
   const now = nowIso();
-  await dbRun(
-    db,
-    `DELETE FROM employee_target_ledger
+
+  const identityIndex = await loadTargetIdentityIndex(
+    db, salonId
+  );
+
+  const serviceRows = await bookingRowsForPeriod(
+    db, salonId, periodStart, periodEnd
+  );
+
+  const refunds = await refundRowsForPeriod(
+    db, salonId, periodStart, periodEnd
+  );
+
+  const serviceLedger = buildServiceLedgerRows(
+    serviceRows, period, now, identityIndex
+  );
+
+  const refundLedger = buildRefundLedgerRows(
+    serviceRows, refunds, period, now, identityIndex
+  );
+
+  const removal = {
+    sql: `DELETE FROM employee_target_ledger
       WHERE salon_id = ?
-        AND transaction_type IN ('service_completed', 'service_refund', 'package_session', 'reversal')
+        AND transaction_type IN (
+          'service_completed',
+          'service_refund',
+          'package_session',
+          'reversal'
+        )
         AND SUBSTR(performed_at, 1, 10) >= ?
         AND SUBSTR(performed_at, 1, 10) <= ?`,
-    [salonId, periodStart, periodEnd]
+    params: [salonId, periodStart, periodEnd],
+  };
+
+  return {
+    period,
+    identityIndex,
+    rows: [...serviceLedger, ...refundLedger],
+    removal,
+  };
+}
+
+export async function rebuildEmployeeTargetLedgerForPeriod(
+  db,
+  salonId,
+  data = {}
+) {
+  const prepared = await prepareEmployeeTargetLedgerForPeriod(
+    db, salonId, data
   );
-  const identityIndex = await loadTargetIdentityIndex(db, salonId);
-  const serviceRows = await bookingRowsForPeriod(db, salonId, periodStart, periodEnd);
-  const refunds = await refundRowsForPeriod(db, salonId, periodStart, periodEnd);
-  const serviceLedger = buildServiceLedgerRows(serviceRows, period, now, identityIndex);
-  const refundLedger = buildRefundLedgerRows(serviceRows, refunds, period, now, identityIndex);
-  const rows = await insertLedgerRows(db, [...serviceLedger, ...refundLedger]);
-  return { period, inserted: rows.length };
+
+  const rows = await insertLedgerRows(
+    db,
+    prepared.rows,
+    [prepared.removal]
+  );
+
+  return {
+    period: prepared.period,
+    inserted: rows.length,
+  };
 }
 
 export async function refreshEmployeeTargetLedgerForBooking(db, salonId, bookingId, guard) {
