@@ -5064,6 +5064,62 @@ export async function togglePayrollOvertime(db, salonId, id, data, actor = {}, o
   throw new AppError(409, 'core_payroll:overtime_policy_managed_on_employment');
 }
 
+export function buildAtomicPayrollDraftUpdate(originalRow, calculatedRow) {
+  if (
+    !originalRow?.id ||
+    !calculatedRow?.id ||
+    originalRow.id !== calculatedRow.id ||
+    originalRow.salon_id !== calculatedRow.salon_id ||
+    originalRow.employee_id !== calculatedRow.employee_id ||
+    originalRow.payroll_month !== calculatedRow.payroll_month ||
+    !['draft', 'reviewed'].includes(originalRow.status) ||
+    originalRow.status !== calculatedRow.status
+  ) {
+    throw new AppError(409, 'core_payroll:approval_concurrent_mutation');
+  }
+
+  const immutableColumns = new Set([
+    'id',
+    'salon_id',
+    'employee_id',
+    'payroll_month',
+    'created_at',
+    'created_by_uid',
+    'status',
+    'approved_at',
+    'approved_by_uid',
+    'paid_at',
+    'paid_by_uid',
+  ]);
+
+  const columns = PAYROLL_ENTRY_MUTATION_COLUMNS.filter(
+    column => !immutableColumns.has(column)
+  );
+
+  if (!columns.length) {
+    throw new AppError(409, 'core_payroll:approval_concurrent_mutation');
+  }
+
+  const guard = buildPayrollApprovalRowGuard(originalRow);
+
+  return {
+    sql: `
+      UPDATE payroll_entries
+         SET ${columns.map(column => `${column} = ?`).join(', ')}
+       WHERE salon_id = ?
+         AND id = ?
+         AND status IN ('draft', 'reviewed')
+         AND ${guard.sql}
+    `,
+    params: [
+      ...columns.map(column => calculatedRow[column] ?? null),
+      originalRow.salon_id,
+      originalRow.id,
+      ...guard.params,
+    ],
+  };
+}
+
 export function buildPayrollApprovalRowGuard(entry) {
   if (
     !entry ||
