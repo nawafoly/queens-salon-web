@@ -2475,6 +2475,32 @@ function DashboardPayrollContent() {
           </article>
         </div>
       </section>
+      <section className="dsv2-table-card payroll-table-section" aria-label="مركز معالجة جاهزية الرواتب">
+        <header className="payroll-table-section__head">
+          <div>
+            <h2 className="dsv2-section-title">مركز معالجة جاهزية الرواتب</h2>
+            <p className="dsv2-section-caption">الفترة: {payrollMonth} — تظهر أول مشكلة مانعة لكل مسودة أو معاينة. لا تتغير المسيرات المقفلة من هنا.</p>
+          </div>
+          <button type="button" disabled={loading || Boolean(busy)} onClick={() => void load()}>إعادة فحص الجاهزية</button>
+        </header>
+        {entries.filter(entry => entry.payrollMonth === payrollMonth && !isPayrollSnapshotLocked(entry.status) && !payrollApprovalReadiness(entry as unknown as Record<string, unknown>).ready).map(entry => {
+          const issue = payrollApprovalReadiness(entry as unknown as Record<string, unknown>);
+          return (
+            <article className="payroll-readiness-card is-setup" key={`${entry.employeeId}:${entry.payrollMonth}`}>
+              <strong>{entry.employeeName}</strong>
+              <small>{issue.message}</small>
+              <small>{issue.stage === "setup" || issue.stage === "gosi" ? "راجع تاريخ سريان الإعدادات للفترة المحددة، ولا تفترض أن الإعداد الحالي صالح للأشهر السابقة." : issue.stage === "attendance" ? "راجع ربط الحضور والسجلات للفترة المحددة." : "راجع مصدر الخصم ومستنداته قبل التصنيف أو التسوية."}</small>
+              <div className="payroll-row-badges">
+                <button type="button" onClick={() => setSelectedEntry(entry)}>عرض التفاصيل</button>
+                {canManage && (issue.stage === "setup" || issue.stage === "gosi") ? <a className="payroll-action-link" href={employeePayrollPath(entry)}>فتح إعدادات الراتب</a> : null}
+                {canManage && issue.stage === "attendance" ? <a className="payroll-action-link" href={`/dashboard/employees/${encodeURIComponent(entry.employeeId)}/attendance`}>فتح ملف الحضور</a> : null}
+                {canManage && issue.stage === "deduction" ? <button type="button" onClick={() => setWorkspaceTab("compliance")}>فتح الامتثال والسلف</button> : null}
+              </div>
+            </article>
+          );
+        })}
+        {!loading && !entries.some(entry => entry.payrollMonth === payrollMonth && !isPayrollSnapshotLocked(entry.status) && !payrollApprovalReadiness(entry as unknown as Record<string, unknown>).ready) ? <p className="dsv2-section-caption">لا توجد عوائق جاهزية في المسودات والمعاينات المحملة.</p> : null}
+      </section>
 
       </div>
       <div hidden={workspaceTab !== "compliance"}>
