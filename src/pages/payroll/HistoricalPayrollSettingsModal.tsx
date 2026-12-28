@@ -11,7 +11,8 @@ type Props = {
   employeeName: string;
   payrollMonth: string;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: () => Promise<unknown>;
+  onCompleted: () => void;
 };
 
 const fields = [
@@ -107,6 +108,7 @@ export default function HistoricalPayrollSettingsModal({
   payrollMonth,
   onClose,
   onSaved,
+  onCompleted,
 }: Props) {
   const [form, setForm] = useState<FormAmounts>(emptyAmounts);
   const [reason, setReason] = useState("");
@@ -114,6 +116,9 @@ export default function HistoricalPayrollSettingsModal({
   const [previousReason, setPreviousReason] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [correctionSaved, setCorrectionSaved] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const correctionSavedRef = useRef(false);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
 
@@ -201,6 +206,7 @@ export default function HistoricalPayrollSettingsModal({
     : null;
 
   const canSave =
+    !correctionSaved &&
     !loading &&
     !saving &&
     revision !== null &&
@@ -213,7 +219,8 @@ export default function HistoricalPayrollSettingsModal({
       !canSave ||
       !amounts ||
       revision === null ||
-      saveLock.current
+      saveLock.current ||
+      correctionSavedRef.current
     ) return;
 
     saveLock.current = true;
@@ -229,7 +236,24 @@ export default function HistoricalPayrollSettingsModal({
         correctionReason: reason.trim(),
       });
 
-      if (mounted.current) onSaved();
+      correctionSavedRef.current = true;
+
+      if (!mounted.current) return;
+
+      setCorrectionSaved(true);
+
+      try {
+        await onSaved();
+
+        if (mounted.current) onCompleted();
+      } catch {
+        if (!mounted.current) return;
+
+        setPreviewFailed(true);
+        setError(
+          "تم حفظ التصحيح بنجاح، لكن تعذرت إعادة المعاينة. أعد المحاولة دون حفظ التصحيح مرة أخرى."
+        );
+      }
     } catch (saveError) {
       if (!mounted.current) return;
 
@@ -242,6 +266,34 @@ export default function HistoricalPayrollSettingsModal({
 
       // Require a fresh server read before retrying an uncertain write.
       setRevision(null);
+    } finally {
+      saveLock.current = false;
+
+      if (mounted.current) setSaving(false);
+    }
+  };
+
+  const retryPreview = async () => {
+    if (
+      saveLock.current ||
+      !correctionSavedRef.current
+    ) return;
+
+    saveLock.current = true;
+    setSaving(true);
+    setError("");
+
+    try {
+      await onSaved();
+
+      if (mounted.current) onCompleted();
+    } catch {
+      if (!mounted.current) return;
+
+      setPreviewFailed(true);
+      setError(
+        "التصحيح محفوظ، لكن المعاينة غير متاحة حاليا."
+      );
     } finally {
       saveLock.current = false;
 
@@ -333,7 +385,7 @@ export default function HistoricalPayrollSettingsModal({
           </p>
         ) : null}
 
-        {!loading && revision === null ? (
+        {!loading && revision === null && !correctionSaved ? (
           <button
             type="button"
             disabled={saving}
@@ -343,7 +395,7 @@ export default function HistoricalPayrollSettingsModal({
           </button>
         ) : null}
 
-        {!loading && revision !== null ? (
+        {!loading && revision !== null && !correctionSaved ? (
           <>
             <article className="payroll-readiness-card is-setup">
               <strong>
@@ -407,6 +459,16 @@ export default function HistoricalPayrollSettingsModal({
           </>
         ) : null}
 
+        {correctionSaved ? (
+          <article className="payroll-readiness-card">
+            <strong>تم حفظ تصحيح الراتب</strong>
+            <small>
+              لا حاجة إلى حفظ التصحيح مرة أخرى.
+              إعادة المحاولة تخص المعاينة فقط.
+            </small>
+          </article>
+        ) : null}
+
         <footer>
           <button
             type="button"
@@ -416,13 +478,25 @@ export default function HistoricalPayrollSettingsModal({
             إلغاء
           </button>
 
-          <button
-            type="button"
-            disabled={!canSave}
-            onClick={() => void submit()}
-          >
-            {saving ? "جار الحفظ..." : "حفظ تصحيح هذا الشهر"}
-          </button>
+          {correctionSaved ? (
+            <button
+              type="button"
+              disabled={saving || !previewFailed}
+              onClick={() => void retryPreview()}
+            >
+              {saving
+                ? "جار إعادة المعاينة..."
+                : "إعادة محاولة المعاينة"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!canSave}
+              onClick={() => void submit()}
+            >
+              {saving ? "جار الحفظ..." : "حفظ تصحيح هذا الشهر"}
+            </button>
+          )}
         </footer>
       </aside>
     </div>,

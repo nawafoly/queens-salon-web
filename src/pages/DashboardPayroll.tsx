@@ -1535,6 +1535,26 @@ function DashboardPayrollContent() {
     }
   };
 
+  const refreshHistoricalPayrollPreview = async (
+    entry: PayrollEntryView
+  ): Promise<PayrollEntryView> => {
+    if (!canCorrectHistoricalSettings || isPayrollSnapshotLocked(entry.status)) {
+      throw new Error("لا يمكن إعادة معاينة هذه المسيرة.");
+    }
+
+    const next = await previewPayrollEntrySnapshot(entry);
+
+    if (
+      next.employeeId !== entry.employeeId ||
+      next.payrollMonth !== entry.payrollMonth ||
+      isPayrollSnapshotLocked(next.status)
+    ) {
+      throw new Error("تعذر التحقق من نطاق معاينة الراتب.");
+    }
+
+    return next;
+  };
+
   const handleRecalculateEntry = async (entry: PayrollEntryView) => {
     if (!canManage || isPayrollSnapshotLocked(entry.status)) return;
     setBusy(`recalc:${entry.employeeId}`);
@@ -2950,12 +2970,32 @@ function DashboardPayrollContent() {
           employeeName={historicalSettingsEntry.employeeName}
           payrollMonth={historicalSettingsEntry.payrollMonth}
           onClose={() => setHistoricalSettingsEntry(null)}
-          onSaved={() => {
-            setHistoricalSettingsEntry(null);
+          onSaved={async () => {
+            const correctedEntry = historicalSettingsEntry;
+
             setSelectedEntry(null);
-            setMessage("تم حفظ إعدادات الراتب للشهر المحدد.");
-            void load();
+
+            try {
+              const next = await refreshHistoricalPayrollPreview(
+                correctedEntry
+              );
+
+              await load();
+
+              setMessage(
+                "تم حفظ تصحيح الراتب وإعادة معاينته للشهر المحدد."
+              );
+
+              return next;
+            } catch (previewError) {
+              // The correction was already committed.
+              // Never repeat the financial write to retry a preview.
+              await load();
+
+              throw previewError;
+            }
           }}
+          onCompleted={() => setHistoricalSettingsEntry(null)}
         />
       ) : null}
 
