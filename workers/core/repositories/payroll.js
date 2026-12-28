@@ -5180,7 +5180,7 @@ export function prepareAtomicPayrollApprovalDraft(originalRow, calculatedRow) {
   });
 }
 
-export function buildAtomicPayrollDraftUpdate(originalRow, calculatedRow) {
+function buildPayrollDraftMutationParts(originalRow, calculatedRow) {
   if (
     !originalRow?.id ||
     !calculatedRow?.id ||
@@ -5225,13 +5225,29 @@ export function buildAtomicPayrollDraftUpdate(originalRow, calculatedRow) {
        WHERE salon_id = ?
          AND id = ?
          AND status IN ('draft', 'reviewed')
-         AND ${guard.sql}
     `,
     params: [
       ...columns.map(column => calculatedRow[column] ?? null),
       originalRow.salon_id,
       originalRow.id,
-      ...guard.params,
+    ],
+    guard,
+  };
+}
+
+// Compatibility contract for existing repository tests.
+// Production approval uses the bounded D1 transaction plan.
+export function buildAtomicPayrollDraftUpdate(originalRow, calculatedRow) {
+  const parts = buildPayrollDraftMutationParts(
+    originalRow,
+    calculatedRow
+  );
+
+  return {
+    sql: `${parts.sql.trimEnd()} AND ${parts.guard.sql}`,
+    params: [
+      ...parts.params,
+      ...parts.guard.params,
     ],
   };
 }
@@ -5241,24 +5257,14 @@ export function buildD1SafePayrollDraftPlan(
   calculatedRow,
   guardId
 ) {
-  const legacy = buildAtomicPayrollDraftUpdate(
+  const parts = buildPayrollDraftMutationParts(
     originalRow,
     calculatedRow
   );
 
-  const guard = buildPayrollApprovalRowGuard(originalRow);
+  const guard = parts.guard;
 
   if (typeof guardId !== 'string' || !guardId.trim()) {
-    throw new AppError(
-      409,
-      'core_payroll:approval_evidence_incomplete'
-    );
-  }
-
-  const suffix = `AND ${guard.sql}`;
-  const legacySql = legacy.sql.trimEnd();
-
-  if (!legacySql.endsWith(suffix)) {
     throw new AppError(
       409,
       'core_payroll:approval_evidence_incomplete'
@@ -5286,8 +5292,8 @@ export function buildD1SafePayrollDraftPlan(
   };
 
   const mutation = {
-    sql: legacySql.slice(0, -suffix.length)
-      + `AND EXISTS (
+    sql: parts.sql.trimEnd()
+      + ` AND EXISTS (
         SELECT 1 FROM payroll_approval_transaction_guards
         WHERE id = ?
           AND salon_id = ?
@@ -5295,7 +5301,7 @@ export function buildD1SafePayrollDraftPlan(
           AND transition_matches = 1
       )`,
     params: [
-      ...legacy.params.slice(0, -guard.params.length),
+      ...parts.params,
       guardId,
       originalRow.salon_id,
       originalRow.id,
