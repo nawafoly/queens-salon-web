@@ -277,6 +277,10 @@ import {
   upsertPayrollPeriod,
 } from './repositories/payroll.js';
 import {
+  readHistoricalPayrollSettings,
+  saveHistoricalPayrollSettings,
+} from './repositories/payroll-historical-settings.js';
+import {
   cancelPayrollObligation,
   createPayrollObligation,
   deferPayrollObligationInstallment,
@@ -1172,6 +1176,7 @@ function match(url, method) {
     ["permissions", "/api/core/hr/permissions"],
     ["absences", "/api/core/hr/absences"],
     ["payroll-periods", "/api/core/hr/payroll-periods"],
+    ["payroll-historical-settings", "/api/core/hr/payroll-historical-settings"],
     ["payroll-entries", "/api/core/hr/payroll-entries"],
     ["employee-targets", "/api/core/hr/employee-targets"],
     ["settings", "/api/core/settings"],
@@ -4031,6 +4036,45 @@ async function dispatch(ctx, route, method, body, query, env) {
       if (method === "POST") {
         requirePermission(ctx, "payroll.manage");
         return upsertPayrollPeriod(db, ctx.salonId, body, actorInfo);
+      }
+      break;
+
+    case "payroll-historical-settings":
+      if (method === "GET") {
+        requirePermission(ctx, "payroll.manage");
+        requireRole(ctx.role, PAYROLL_MANAGEMENT_ROLES);
+
+        const settings = await readHistoricalPayrollSettings(
+          db,
+          ctx.salonId,
+          query?.employeeId,
+          query?.payrollMonth
+        );
+
+        return {
+          settings,
+          revision: settings?.revision ?? 0,
+        };
+      }
+
+      if (method === "POST") {
+        requirePermission(ctx, "payroll.manage");
+        requireRole(ctx.role, PAYROLL_MANAGEMENT_ROLES);
+
+        const settings = await saveHistoricalPayrollSettings(db, {
+          salonId: ctx.salonId,
+          employeeId: body?.employeeId,
+          payrollMonth: body?.payrollMonth,
+          expectedRevision: body?.expectedRevision,
+          amounts: body?.amounts,
+          correctionReason: body?.correctionReason,
+          actorUid: actorInfo.uid,
+        });
+
+        return {
+          settings,
+          revision: settings.revision,
+        };
       }
       break;
 

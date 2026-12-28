@@ -5236,6 +5236,127 @@ export function buildAtomicPayrollDraftUpdate(originalRow, calculatedRow) {
   };
 }
 
+export function buildD1SafePayrollDraftPlan(
+  originalRow,
+  calculatedRow,
+  guardId
+) {
+  const legacy = buildAtomicPayrollDraftUpdate(
+    originalRow,
+    calculatedRow
+  );
+
+  const guard = buildPayrollApprovalRowGuard(originalRow);
+
+  if (typeof guardId !== 'string' || !guardId.trim()) {
+    throw new AppError(
+      409,
+      'core_payroll:approval_evidence_incomplete'
+    );
+  }
+
+  const suffix = `AND ${guard.sql}`;
+  const legacySql = legacy.sql.trimEnd();
+
+  if (!legacySql.endsWith(suffix)) {
+    throw new AppError(
+      409,
+      'core_payroll:approval_evidence_incomplete'
+    );
+  }
+
+  const evidence = {
+    sql: `INSERT INTO payroll_approval_transaction_guards
+      (id, salon_id, payroll_entry_id, transition_matches)
+      VALUES (?, ?, ?, CASE WHEN EXISTS (
+        SELECT 1 FROM payroll_entries
+        WHERE salon_id = ?
+          AND id = ?
+          AND status IN ('draft', 'reviewed')
+          AND ${guard.sql}
+      ) THEN 1 ELSE 0 END)`,
+    params: [
+      guardId,
+      originalRow.salon_id,
+      originalRow.id,
+      originalRow.salon_id,
+      originalRow.id,
+      ...guard.params,
+    ],
+  };
+
+  const mutation = {
+    sql: legacySql.slice(0, -suffix.length)
+      + `AND EXISTS (
+        SELECT 1 FROM payroll_approval_transaction_guards
+        WHERE id = ?
+          AND salon_id = ?
+          AND payroll_entry_id = ?
+          AND transition_matches = 1
+      )`,
+    params: [
+      ...legacy.params.slice(0, -guard.params.length),
+      guardId,
+      originalRow.salon_id,
+      originalRow.id,
+    ],
+  };
+
+  for (const statement of [evidence, mutation]) {
+    if (
+      statement.params.length > 100 ||
+      (statement.sql.match(/\?/g) || []).length !==
+        statement.params.length
+    ) {
+      throw new AppError(
+        409,
+        'core_payroll:approval_evidence_incomplete'
+      );
+    }
+  }
+
+  return Object.freeze({
+    evidence: Object.freeze({
+      sql: evidence.sql,
+      params: Object.freeze(evidence.params),
+    }),
+    mutation: Object.freeze({
+      sql: mutation.sql,
+      params: Object.freeze(mutation.params),
+    }),
+  });
+}
+
+// Keep SQL expression depth logarithmic while preserving
+// predicate order, bound parameter order and SQLite NULL semantics.
+function buildBalancedPayrollSqlAnd(predicates) {
+  if (
+    !Array.isArray(predicates) ||
+    predicates.length === 0 ||
+    predicates.some(
+      predicate =>
+        typeof predicate !== 'string' || !predicate.trim()
+    )
+  ) {
+    throw new AppError(
+      409,
+      'core_payroll:approval_evidence_incomplete'
+    );
+  }
+
+  function combine(start, end) {
+    if (end - start === 1) {
+      return predicates[start];
+    }
+
+    const middle = start + Math.floor((end - start) / 2);
+
+    return `(${combine(start, middle)} AND ${combine(middle, end)})`;
+  }
+
+  return combine(0, predicates.length);
+}
+
 export function buildPayrollApprovalRowGuard(entry) {
   if (
     !entry ||
@@ -5264,7 +5385,9 @@ export function buildPayrollApprovalRowGuard(entry) {
   });
 
   return {
-    sql: columns.map(column => `${column} IS ?`).join(' AND '),
+    sql: buildBalancedPayrollSqlAnd(
+      columns.map(column => `${column} IS ?`)
+    ),
     params,
   };
 }
@@ -5662,7 +5785,17 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
   const draftGuardId =
     generatedId('payroll_atomic_draft_guard');
 
+  const draftEvidenceGuardId =
+    generatedId('payroll_draft_evidence_guard');
+
+  const d1SafeDraft = buildD1SafePayrollDraftPlan(
+    originalPayrollRow,
+    preparedDraft.calculatedRow,
+    draftEvidenceGuardId
+  );
+
   const guardIds = [
+    draftEvidenceGuardId,
     draftGuardId,
     transitionGuardId,
     snapshotGuardId,
@@ -5730,7 +5863,8 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
   const statements = [
     ...preparedObligations.statements,
     ...preparedTargetStatements,
-    preparedDraft.mutation,
+    d1SafeDraft.evidence,
+    d1SafeDraft.mutation,
     buildPayrollApprovalTransactionAssertion(
       salonId,
       existing.id,

@@ -12,6 +12,9 @@ import {
   validateLocalImportReport,
 } from "../scripts/migrate-core-firestore-to-d1.mjs";
 import worker from "./core/index.js";
+import {
+  readHistoricalPayrollSettings,
+} from "./core/repositories/payroll-historical-settings.js";
 import { resolveStaffBookingDay } from "./core/repositories/booking-staff-policy.js";
 
 class FakeD1 {
@@ -61,6 +64,8 @@ class FakeD1 {
       "employee_absences",
       "payroll_periods",
       "payroll_entries",
+      "payroll_historical_settings",
+      "employee_payroll_deduction_overrides",
       "payroll_carryover_adjustments",
       "payroll_historical_settlements",
       "hr_payroll_operations",
@@ -91,6 +96,7 @@ class FakeD1 {
     if (table === "user_employee_links") return `${row.salon_id}\u0000${row.id}`;
     if (table === "employee_profiles") return `${row.salon_id}\u0000${row.id}`;
     if (table === "employee_employment") return `${row.salon_id}\u0000${row.employee_id}`;
+    if (table === "payroll_historical_settings") return `${row.salon_id}\u0000${row.employee_id}\u0000${row.payroll_month}`;
     return row.id;
   }
 
@@ -269,6 +275,51 @@ class FakeD1 {
     this.allQueryCount += 1;
     const normalized = sql.replace(/\s+/g, " ").trim();
     this.allQueries.push({ sql: normalized, params: [...params] });
+
+    if (
+      normalized ===
+      "SELECT MAX(max_total_deduction_bps) AS cap_bps FROM employee_payroll_deduction_overrides WHERE salon_id = ? AND employee_id = ? AND payroll_month = ? AND status = 'active' AND TRIM(labor_court_reference) <> ''"
+    ) {
+      const [salonId, employeeId, payrollMonth] = params;
+
+      const caps = this.rows("employee_payroll_deduction_overrides")
+        .filter((row) =>
+          row.salon_id === salonId &&
+          row.employee_id === employeeId &&
+          row.payroll_month === payrollMonth &&
+          row.status === "active" &&
+          row.labor_court_reference != null &&
+          String(row.labor_court_reference)
+            .replace(/^ +| +$/g, "") !== "" &&
+          row.max_total_deduction_bps != null
+        )
+        .map((row) => Number(row.max_total_deduction_bps));
+
+      if (caps.some((cap) => !Number.isFinite(cap))) {
+        throw new Error("Invalid deduction override fixture");
+      }
+
+      return [{
+        cap_bps: caps.length ? Math.max(...caps) : null,
+      }];
+    }
+
+
+    if (
+      normalized ===
+      "SELECT * FROM payroll_historical_settings WHERE salon_id = ? AND employee_id = ? AND payroll_month = ? LIMIT 1"
+    ) {
+      const [salonId, employeeId, payrollMonth] = params;
+
+      return this.rows("payroll_historical_settings")
+        .filter((row) =>
+          row.salon_id === salonId &&
+          row.employee_id === employeeId &&
+          row.payroll_month === payrollMonth
+        )
+        .slice(0, 1);
+    }
+
     if (normalized.startsWith("SELECT id FROM hr_payroll_operations")) {
       const [salonId,sourceType,sourceId]=params;
       return this.rows("hr_payroll_operations").filter(row=>row.salon_id===salonId &&
@@ -4046,6 +4097,255 @@ test("payroll fixture filters active weekly-rest replacements by tenant employee
       rest_exception_id: "rest-upper-bound",
     },
   ]);
+});
+
+test("historical payroll settings FakeD1 preserves tenant employee and month isolation", async () => {
+  const fake = new FakeD1();
+
+  const base = {
+    salon_id: "main",
+    employee_id: "emp-maryam",
+    payroll_month: "2026-09",
+    base_salary_halalas: 310000,
+    housing_allowance_halalas: 10000,
+    transportation_allowance_halalas: 5000,
+    other_allowances_halalas: 0,
+    correction_reason: "Historical salary correction",
+    revision: 1,
+    created_by_uid: "test-owner",
+    created_by_email: "owner@example.test",
+    updated_by_uid: "test-owner",
+    updated_by_email: "owner@example.test",
+    created_at: "2026-12-28T00:00:00.000Z",
+    updated_at: "2026-12-28T00:00:00.000Z",
+  };
+
+  const rows = [
+    base,
+    {
+      ...base,
+      salon_id: "other-salon",
+      base_salary_halalas: 420000,
+    },
+    {
+      ...base,
+      employee_id: "emp-other",
+      base_salary_halalas: 530000,
+    },
+    {
+      ...base,
+      payroll_month: "2026-10",
+      base_salary_halalas: 640000,
+    },
+  ];
+
+  for (const row of rows) {
+    fake.seed("payroll_historical_settings", row);
+  }
+
+  assert.equal(fake.rows("payroll_historical_settings").length, 4);
+
+  for (const expected of rows) {
+    const actual = await readHistoricalPayrollSettings(
+      fake,
+      expected.salon_id,
+      expected.employee_id,
+      expected.payroll_month
+    );
+
+    assert.ok(actual);
+    assert.equal(actual.salon_id, expected.salon_id);
+    assert.equal(actual.employee_id, expected.employee_id);
+    assert.equal(actual.payroll_month, expected.payroll_month);
+    assert.equal(actual.base_salary_halalas, expected.base_salary_halalas);
+    assert.equal(actual.revision, expected.revision);
+  }
+
+  for (const identity of [
+    ["main", "emp-maryam", "2026-08"],
+    ["missing-salon", "emp-maryam", "2026-09"],
+    ["main", "missing-employee", "2026-09"],
+  ]) {
+    assert.equal(
+      await readHistoricalPayrollSettings(fake, ...identity),
+      null
+    );
+  }
+});
+
+test("historical payroll settings FakeD1 updates only the exact composite identity", async () => {
+  const fake = new FakeD1();
+
+  const original = {
+    salon_id: "main",
+    employee_id: "emp-maryam",
+    payroll_month: "2026-09",
+    base_salary_halalas: 310000,
+    housing_allowance_halalas: 0,
+    transportation_allowance_halalas: 0,
+    other_allowances_halalas: 0,
+    correction_reason: "Original historical correction",
+    revision: 1,
+    created_by_uid: "test-owner",
+    created_by_email: "owner@example.test",
+    updated_by_uid: "test-owner",
+    updated_by_email: "owner@example.test",
+    created_at: "2026-12-28T00:00:00.000Z",
+    updated_at: "2026-12-28T00:00:00.000Z",
+  };
+
+  const otherMonth = {
+    ...original,
+    payroll_month: "2026-10",
+    base_salary_halalas: 400000,
+  };
+
+  fake.seed("payroll_historical_settings", original);
+  fake.seed("payroll_historical_settings", otherMonth);
+
+  const corrected = {
+    ...original,
+    base_salary_halalas: 350000,
+    correction_reason: "Revised historical correction",
+    revision: 2,
+    updated_at: "2026-12-28T01:00:00.000Z",
+  };
+
+  fake.seed("payroll_historical_settings", corrected);
+
+  assert.equal(fake.rows("payroll_historical_settings").length, 2);
+
+  const september = await readHistoricalPayrollSettings(
+    fake, "main", "emp-maryam", "2026-09"
+  );
+
+  const october = await readHistoricalPayrollSettings(
+    fake, "main", "emp-maryam", "2026-10"
+  );
+
+  assert.equal(september.base_salary_halalas, 350000);
+  assert.equal(september.revision, 2);
+  assert.equal(october.base_salary_halalas, 400000);
+  assert.equal(october.revision, 1);
+});
+
+test("judicial deduction override FakeD1 returns null without matching evidence", async () => {
+  const fake = new FakeD1();
+
+  const sql = "SELECT MAX(max_total_deduction_bps) AS cap_bps FROM employee_payroll_deduction_overrides WHERE salon_id = ? AND employee_id = ? AND payroll_month = ? AND status = 'active' AND TRIM(labor_court_reference) <> ''";
+
+  assert.deepEqual(
+    await fake.all(sql, ["main", "emp-a", "2026-09"]),
+    [{ cap_bps: null }]
+  );
+
+  fake.seed("employee_payroll_deduction_overrides", {
+    id: "override-no-reference",
+    salon_id: "main",
+    employee_id: "emp-a",
+    payroll_month: "2026-09",
+    status: "active",
+    labor_court_reference: "   ",
+    max_total_deduction_bps: 9000,
+  });
+
+  assert.deepEqual(
+    await fake.all(sql, ["main", "emp-a", "2026-09"]),
+    [{ cap_bps: null }]
+  );
+});
+
+test("judicial deduction override FakeD1 enforces scope and active court evidence", async () => {
+  const fake = new FakeD1();
+
+  const sql = "SELECT MAX(max_total_deduction_bps) AS cap_bps FROM employee_payroll_deduction_overrides WHERE salon_id = ? AND employee_id = ? AND payroll_month = ? AND status = 'active' AND TRIM(labor_court_reference) <> ''";
+
+  const base = {
+    salon_id: "main",
+    employee_id: "emp-a",
+    payroll_month: "2026-09",
+    status: "active",
+    labor_court_reference: "TEST-COURT-REFERENCE",
+    max_total_deduction_bps: 5000,
+  };
+
+  const rows = [
+    {
+      ...base,
+      id: "valid-lower",
+      max_total_deduction_bps: 4000,
+    },
+    {
+      ...base,
+      id: "valid-higher",
+      max_total_deduction_bps: 6000,
+    },
+    {
+      ...base,
+      id: "other-salon",
+      salon_id: "other",
+      max_total_deduction_bps: 9500,
+    },
+    {
+      ...base,
+      id: "other-employee",
+      employee_id: "emp-b",
+      max_total_deduction_bps: 9000,
+    },
+    {
+      ...base,
+      id: "other-month",
+      payroll_month: "2026-10",
+      max_total_deduction_bps: 8500,
+    },
+    {
+      ...base,
+      id: "inactive-override",
+      status: "revoked",
+      max_total_deduction_bps: 8000,
+    },
+    {
+      ...base,
+      id: "empty-reference",
+      labor_court_reference: "",
+      max_total_deduction_bps: 7500,
+    },
+    {
+      ...base,
+      id: "null-reference",
+      labor_court_reference: null,
+      max_total_deduction_bps: 7000,
+    },
+  ];
+
+  for (const row of rows) {
+    fake.seed("employee_payroll_deduction_overrides", row);
+  }
+
+  assert.deepEqual(
+    await fake.all(sql, ["main", "emp-a", "2026-09"]),
+    [{ cap_bps: 6000 }]
+  );
+
+  assert.deepEqual(
+    await fake.all(sql, ["other", "emp-a", "2026-09"]),
+    [{ cap_bps: 9500 }]
+  );
+
+  assert.deepEqual(
+    await fake.all(sql, ["main", "emp-b", "2026-09"]),
+    [{ cap_bps: 9000 }]
+  );
+
+  assert.deepEqual(
+    await fake.all(sql, ["main", "emp-a", "2026-10"]),
+    [{ cap_bps: 8500 }]
+  );
+
+  assert.deepEqual(
+    await fake.all(sql, ["main", "emp-a", "2026-08"]),
+    [{ cap_bps: null }]
+  );
 });
 
 test("reopened payroll can be recalculated and updates attendance summary", async () => {

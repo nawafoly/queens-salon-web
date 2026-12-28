@@ -1,3 +1,4 @@
+import { dbFirst } from "../d1.js";
 import { AppError } from "../errors.js";
 
 const MONEY_FIELDS = Object.freeze([
@@ -120,14 +121,16 @@ export async function readHistoricalPayrollSettings(
   const employee = validateIdentity(employeeId);
   const month = validateHistoricalPayrollMonth(payrollMonth);
 
-  const row = await db.prepare(`
-    SELECT *
-    FROM payroll_historical_settings
-    WHERE salon_id = ?
-      AND employee_id = ?
-      AND payroll_month = ?
-    LIMIT 1
-  `).bind(salon, employee, month).first();
+  const row = await dbFirst(
+    db,
+    `SELECT *
+     FROM payroll_historical_settings
+     WHERE salon_id = ?
+       AND employee_id = ?
+       AND payroll_month = ?
+     LIMIT 1`,
+    [salon, employee, month]
+  );
 
   if (!row) return null;
 
