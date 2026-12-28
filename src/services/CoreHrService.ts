@@ -236,7 +236,207 @@ function normalizeEmployeeAccountState(value: unknown): string {
   ].includes(status) ? status : "unknown";
 }
 
+export interface CoreHistoricalPayrollAmounts {
+  baseSalaryHalalas: number;
+  housingAllowanceHalalas: number;
+  transportationAllowanceHalalas: number;
+  otherAllowancesHalalas: number;
+}
+
+export interface CoreHistoricalPayrollSettings
+  extends CoreHistoricalPayrollAmounts {
+  salonId: string;
+  employeeId: string;
+  payrollMonth: string;
+  revision: number;
+  correctionReason: string;
+  createdByUid: string;
+  updatedByUid: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CoreHistoricalPayrollSettingsResult {
+  settings: CoreHistoricalPayrollSettings | null;
+  revision: number;
+}
+
+export interface CoreHistoricalPayrollSettingsInput {
+  employeeId: string;
+  payrollMonth: string;
+  expectedRevision: number;
+  amounts: CoreHistoricalPayrollAmounts;
+  correctionReason: string;
+}
+
+type HistoricalPayrollWireResult = {
+  settings: Record<string, unknown> | null;
+  revision: number;
+};
+
+function normalizeHistoricalPayrollSettingsResult(
+  result: HistoricalPayrollWireResult,
+  employeeId: string,
+  payrollMonth: string
+): CoreHistoricalPayrollSettingsResult {
+  if (
+    !result ||
+    !Number.isSafeInteger(result.revision) ||
+    result.revision < 0
+  ) {
+    throw new Error("core_payroll:historical_revision_invalid");
+  }
+
+  if (result.settings === null) {
+    if (result.revision !== 0) {
+      throw new Error("core_payroll:historical_revision_invalid");
+    }
+
+    return { settings: null, revision: 0 };
+  }
+
+  if (
+    !result.settings ||
+    typeof result.settings !== "object" ||
+    Array.isArray(result.settings)
+  ) {
+    throw new Error("core_payroll:historical_settings_invalid");
+  }
+
+  const row = result.settings;
+
+  const settings: CoreHistoricalPayrollSettings = {
+    salonId: row.salon_id as string,
+    employeeId: row.employee_id as string,
+    payrollMonth: row.payroll_month as string,
+    revision: row.revision as number,
+    baseSalaryHalalas: row.base_salary_halalas as number,
+    housingAllowanceHalalas: row.housing_allowance_halalas as number,
+    transportationAllowanceHalalas:
+      row.transportation_allowance_halalas as number,
+    otherAllowancesHalalas: row.other_allowances_halalas as number,
+    correctionReason: row.correction_reason as string,
+    createdByUid: row.created_by_uid as string,
+    updatedByUid: row.updated_by_uid as string,
+    createdAt: row.created_at as string,
+    updatedAt: row.updated_at as string,
+  };
+
+  if (
+    typeof settings.salonId !== "string" ||
+    !settings.salonId.trim() ||
+    settings.employeeId !== employeeId ||
+    settings.payrollMonth !== payrollMonth
+  ) {
+    throw new Error("core_payroll:historical_identity_mismatch");
+  }
+
+  if (
+    result.revision < 1 ||
+    settings.revision !== result.revision
+  ) {
+    throw new Error("core_payroll:historical_revision_invalid");
+  }
+
+  const amounts = [
+    settings.baseSalaryHalalas,
+    settings.housingAllowanceHalalas,
+    settings.transportationAllowanceHalalas,
+    settings.otherAllowancesHalalas,
+  ];
+
+  if (
+    amounts.some(
+      (value) => !Number.isSafeInteger(value) || value < 0
+    ) ||
+    settings.baseSalaryHalalas <= 0 ||
+    !Number.isSafeInteger(
+      amounts.reduce((sum, value) => sum + value, 0)
+    )
+  ) {
+    throw new Error("core_payroll:historical_salary_invalid");
+  }
+
+  if (
+    typeof settings.correctionReason !== "string" ||
+    settings.correctionReason.trim().length < 5 ||
+    settings.correctionReason.trim().length > 1000
+  ) {
+    throw new Error("core_payroll:historical_reason_required");
+  }
+
+  return {
+    settings,
+    revision: result.revision,
+  };
+}
+
 export const CoreHrService = {
+  async getHistoricalPayrollSettings(input: {
+    employeeId: string;
+    payrollMonth: string;
+  }): Promise<CoreHistoricalPayrollSettingsResult> {
+    const result = await coreApiRequest<HistoricalPayrollWireResult>(
+      "/api/core/hr/payroll-historical-settings",
+      {
+        method: "GET",
+        query: {
+          employeeId: input.employeeId,
+          payrollMonth: input.payrollMonth,
+        },
+      }
+    );
+
+    return normalizeHistoricalPayrollSettingsResult(
+      result,
+      input.employeeId,
+      input.payrollMonth
+    );
+  },
+
+  async saveHistoricalPayrollSettings(
+    input: CoreHistoricalPayrollSettingsInput
+  ): Promise<CoreHistoricalPayrollSettingsResult> {
+    const result = await coreApiRequest<HistoricalPayrollWireResult>(
+      "/api/core/hr/payroll-historical-settings",
+      {
+        method: "POST",
+        body: {
+          employeeId: input.employeeId,
+          payrollMonth: input.payrollMonth,
+          expectedRevision: input.expectedRevision,
+          amounts: {
+            base_salary_halalas:
+              input.amounts.baseSalaryHalalas,
+            housing_allowance_halalas:
+              input.amounts.housingAllowanceHalalas,
+            transportation_allowance_halalas:
+              input.amounts.transportationAllowanceHalalas,
+            other_allowances_halalas:
+              input.amounts.otherAllowancesHalalas,
+          },
+          correctionReason: input.correctionReason,
+        },
+      }
+    );
+
+    const normalized = normalizeHistoricalPayrollSettingsResult(
+      result,
+      input.employeeId,
+      input.payrollMonth
+    );
+
+    if (
+      !normalized.settings ||
+      normalized.revision !== input.expectedRevision + 1
+    ) {
+      throw new Error("core_payroll:historical_revision_invalid");
+    }
+
+    return normalized;
+  },
+
+
   async listEmployees(query: { search?: string; status?: string } = {}) {
     const rows = await coreApiRequest<Record<string, unknown>[]>("/api/core/hr/employees", { query });
     return rows.map(row => ({
