@@ -1099,3 +1099,204 @@ test('R14 prepared transaction is immutable', async () => {
     }, TypeError);
   });
 });
+// A2.11-R17 existing obligation concurrency diagnostics
+
+async function diagnoseExistingObligationMutation(
+  f,
+  scenario,
+  mutate
+) {
+  f.addRecurring({ amount: 12500 });
+
+  const initial = await prepareTransaction(f);
+
+  f.execute(initial.statements);
+
+  const prepared = await prepareTransaction(f);
+
+  assert.equal(
+    prepared.obligationDeductionHalalas,
+    12500
+  );
+
+  const state = f.snapshot();
+
+  assert.equal(state.obligations.length, 1);
+  assert.equal(state.installments.length, 1);
+
+  mutate(
+    f.sqlite,
+    state.obligations[0],
+    state.installments[0]
+  );
+
+  const beforeExecution = f.snapshot();
+
+  let rejected = false;
+  let rejection = null;
+
+  try {
+    f.execute(prepared.statements);
+  } catch (error) {
+    rejected = true;
+    rejection = String(error.message || error);
+  }
+
+  const afterExecution = f.snapshot();
+
+  const current = await listPayrollObligationDeductions(
+    f.db,
+    SALON,
+    {
+      employeeId: EMPLOYEE,
+      payrollMonth: MONTH,
+    }
+  );
+
+  const currentTotal = current.reduce(
+    (sum, item) => sum + Number(item.amountHalalas || 0),
+    0
+  );
+
+  console.log(
+    'R17_DIAGNOSTIC ' +
+    JSON.stringify({
+      scenario,
+      rejected,
+      rejection,
+      preparedTotal: prepared.obligationDeductionHalalas,
+      currentTotal,
+      preparedItems: financialIdentity(
+        prepared.obligationDeductions
+      ),
+      currentItems: financialIdentity(current),
+      transactionChangedState:
+        JSON.stringify(beforeExecution) !==
+        JSON.stringify(afterExecution),
+      beforeExecution,
+      afterExecution,
+    })
+  );
+
+  if (rejected) {
+    assert.deepEqual(
+      afterExecution,
+      beforeExecution,
+      'Rejected transaction must preserve database state'
+    );
+  }
+}
+
+const r17Scenarios = [
+  [
+    'existing_installment_amount_changed',
+    (sqlite, parent, child) => {
+      sqlite.prepare(`
+        UPDATE employee_payroll_obligation_installments
+        SET amount_halalas = 25000
+        WHERE id = ?
+      `).run(child.id);
+    },
+  ],
+  [
+    'existing_installment_cancelled',
+    (sqlite, parent, child) => {
+      sqlite.prepare(`
+        UPDATE employee_payroll_obligation_installments
+        SET status = 'cancelled'
+        WHERE id = ?
+      `).run(child.id);
+    },
+  ],
+  [
+    'existing_installment_deferred',
+    (sqlite, parent, child) => {
+      sqlite.prepare(`
+        UPDATE employee_payroll_obligation_installments
+        SET status = 'deferred'
+        WHERE id = ?
+      `).run(child.id);
+    },
+  ],
+  [
+    'existing_installment_month_changed',
+    (sqlite, parent, child) => {
+      sqlite.prepare(`
+        UPDATE employee_payroll_obligation_installments
+        SET target_payroll_month = '2027-01'
+        WHERE id = ?
+      `).run(child.id);
+    },
+  ],
+  [
+    'existing_parent_cancelled',
+    (sqlite, parent) => {
+      sqlite.prepare(`
+        UPDATE employee_payroll_obligations
+        SET status = 'cancelled'
+        WHERE id = ?
+      `).run(parent.id);
+    },
+  ],
+  [
+    'existing_parent_remaining_changed',
+    (sqlite, parent) => {
+      sqlite.prepare(`
+        UPDATE employee_payroll_obligations
+        SET remaining_amount_halalas = 5000
+        WHERE id = ?
+      `).run(parent.id);
+    },
+  ],
+  [
+    'existing_parent_consent_removed',
+    (sqlite, parent) => {
+      sqlite.prepare(`
+        UPDATE employee_payroll_obligations
+        SET written_consent_reference = NULL
+        WHERE id = ?
+      `).run(parent.id);
+    },
+  ],
+  [
+    'existing_parent_evidence_changed',
+    (sqlite, parent) => {
+      sqlite.prepare(`
+        UPDATE employee_payroll_obligations
+        SET evidence_reference = 'changed-evidence'
+        WHERE id = ?
+      `).run(parent.id);
+    },
+  ],
+  [
+    'existing_parent_classification_changed',
+    (sqlite, parent) => {
+      sqlite.prepare(`
+        UPDATE employee_payroll_obligations
+        SET labor_deduction_class = 'judicial_order'
+        WHERE id = ?
+      `).run(parent.id);
+    },
+  ],
+  [
+    'existing_installment_deleted',
+    (sqlite, parent, child) => {
+      sqlite.prepare(`
+        DELETE FROM employee_payroll_obligation_installments
+        WHERE id = ?
+      `).run(child.id);
+    },
+  ],
+];
+
+for (const [scenario, mutate] of r17Scenarios) {
+  test(`R17 diagnostic: ${scenario}`, async () => {
+    await withFixture(async f => {
+      await diagnoseExistingObligationMutation(
+        f,
+        scenario,
+        mutate
+      );
+    });
+  });
+}

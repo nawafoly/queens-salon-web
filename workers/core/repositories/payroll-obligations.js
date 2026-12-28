@@ -1396,6 +1396,231 @@ async function activeRecurringForMonth(db, salonId, employeeId, payrollMonth) {
 
 // Verify recurring financial evidence inside the same transaction
 // that will materialize obligations and installments.
+const EXISTING_OBLIGATION_EVIDENCE_COLUMNS = Object.freeze([
+  'id',
+  'salon_id',
+  'employee_id',
+  'recurring_deduction_id',
+  'obligation_kind',
+  'source_type',
+  'source_ref',
+  'original_payroll_month',
+  'original_amount_halalas',
+  'remaining_amount_halalas',
+  'status',
+  'reason',
+  'note',
+  'created_by_uid',
+  'created_by_email',
+  'created_at',
+  'updated_at',
+  'labor_deduction_class',
+  'written_consent_reference',
+  'court_order_reference',
+  'judicial_monthly_cap_bps',
+  'evidence_reference',
+  'compliance_classification_reason',
+  'compliance_classified_by_uid',
+  'compliance_classified_by_email',
+  'compliance_classified_at',
+]);
+
+const EXISTING_INSTALLMENT_EVIDENCE_COLUMNS = Object.freeze([
+  'id',
+  'salon_id',
+  'obligation_id',
+  'sequence_no',
+  'target_payroll_month',
+  'amount_halalas',
+  'status',
+  'decision_reason',
+  'note',
+  'created_by_uid',
+  'created_by_email',
+  'created_at',
+  'updated_at',
+  'applied_payroll_entry_id',
+  'applied_at',
+]);
+
+function invalidExistingObligationEvidence() {
+  throw new AppError(
+    409,
+    'core_payroll:obligation_snapshot_stale'
+  );
+}
+
+function validateExistingObligationEvidenceRow(row, columns) {
+  if (!row || typeof row !== 'object') {
+    invalidExistingObligationEvidence();
+  }
+
+  for (const column of columns) {
+    if (!Object.prototype.hasOwnProperty.call(row, column)) {
+      invalidExistingObligationEvidence();
+    }
+
+    const value = row[column];
+
+    if (
+      value !== null &&
+      typeof value !== 'string' &&
+      !(typeof value === 'number' && Number.isFinite(value))
+    ) {
+      invalidExistingObligationEvidence();
+    }
+  }
+}
+
+export function buildExistingPayrollObligationEvidenceGuard(
+  snapshot
+) {
+  const {
+    salonId,
+    employeeId,
+    payrollMonth,
+    obligations,
+    installments,
+  } = snapshot || {};
+
+  if (
+    typeof salonId !== 'string' ||
+    !salonId.trim() ||
+    typeof employeeId !== 'string' ||
+    !employeeId.trim() ||
+    typeof payrollMonth !== 'string' ||
+    !/^\d{4}-(0[1-9]|1[0-2])$/.test(payrollMonth) ||
+    !Array.isArray(obligations) ||
+    !Array.isArray(installments)
+  ) {
+    invalidExistingObligationEvidence();
+  }
+
+  const parentIds = new Set();
+  const childIds = new Set();
+
+  const assertion = (predicate, params) =>
+    Object.freeze({
+      sql: `
+        SELECT CASE
+          WHEN (${predicate}) THEN 1
+          ELSE json_extract(
+            'PAYROLL_EXISTING_OBLIGATION_EVIDENCE_CONFLICT',
+            '$.value'
+          )
+        END AS asserted
+      `,
+      params: Object.freeze([...params]),
+    });
+
+  const scope = `
+    i.salon_id = ?
+    AND o.salon_id = ?
+    AND o.employee_id = ?
+    AND i.target_payroll_month = ?
+  `;
+
+  const scopeParams = [
+    salonId,
+    salonId,
+    employeeId,
+    payrollMonth,
+  ];
+
+  const statements = [
+    assertion(
+      `
+        (
+          SELECT COUNT(*)
+          FROM employee_payroll_obligation_installments i
+          JOIN employee_payroll_obligations o
+            ON o.id = i.obligation_id
+           AND o.salon_id = i.salon_id
+          WHERE ${scope}
+        ) = ?
+      `,
+      [...scopeParams, installments.length]
+    ),
+  ];
+
+  for (const row of obligations) {
+    validateExistingObligationEvidenceRow(
+      row,
+      EXISTING_OBLIGATION_EVIDENCE_COLUMNS
+    );
+
+    if (
+      typeof row.id !== 'string' ||
+      !row.id.trim() ||
+      parentIds.has(row.id) ||
+      row.salon_id !== salonId ||
+      row.employee_id !== employeeId
+    ) {
+      invalidExistingObligationEvidence();
+    }
+
+    parentIds.add(row.id);
+
+    statements.push(
+      assertion(
+        `
+          EXISTS (
+            SELECT 1
+            FROM employee_payroll_obligations
+            WHERE ${
+              EXISTING_OBLIGATION_EVIDENCE_COLUMNS
+                .map(column => `${column} IS ?`)
+                .join(' AND ')
+            }
+          )
+        `,
+        EXISTING_OBLIGATION_EVIDENCE_COLUMNS
+          .map(column => row[column])
+      )
+    );
+  }
+
+  for (const row of installments) {
+    validateExistingObligationEvidenceRow(
+      row,
+      EXISTING_INSTALLMENT_EVIDENCE_COLUMNS
+    );
+
+    if (
+      typeof row.id !== 'string' ||
+      !row.id.trim() ||
+      childIds.has(row.id) ||
+      row.salon_id !== salonId ||
+      row.target_payroll_month !== payrollMonth ||
+      !parentIds.has(row.obligation_id)
+    ) {
+      invalidExistingObligationEvidence();
+    }
+
+    childIds.add(row.id);
+
+    statements.push(
+      assertion(
+        `
+          EXISTS (
+            SELECT 1
+            FROM employee_payroll_obligation_installments
+            WHERE ${
+              EXISTING_INSTALLMENT_EVIDENCE_COLUMNS
+                .map(column => `${column} IS ?`)
+                .join(' AND ')
+            }
+          )
+        `,
+        EXISTING_INSTALLMENT_EVIDENCE_COLUMNS
+          .map(column => row[column])
+      )
+    );
+  }
+
+  return Object.freeze(statements);
+}
+
 export function buildRecurringPayrollEvidenceGuard(prepared) {
   const salonId = prepared?.salonId;
   const employeeId = prepared?.employeeId;
