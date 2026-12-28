@@ -1,3 +1,4 @@
+import HistoricalPayrollSettingsModal from "./payroll/HistoricalPayrollSettingsModal";
 import { deductionReview, evidenceHalalas, payrollPaymentReview } from "../helpers/hr/payrollReview";
 import HistoricalPaymentDateField from "./HistoricalPaymentDateField";
 import DashboardNumberInputV2 from "../components/dashboard-v2/DashboardNumberInputV2";
@@ -677,6 +678,16 @@ function DashboardPayrollContent() {
   const [employees, setEmployees] = useState<CoreHrEmployee[]>([]);
   const [entries, setEntries] = useState<PayrollEntryView[]>([]);
   const [selectedEntry, setSelectedEntry] = useState<PayrollEntryView | null>(null);
+
+  const [historicalSettingsEntry, setHistoricalSettingsEntry] =
+    useState<PayrollEntryView | null>(null);
+
+  const canCorrectHistoricalSettings =
+    canManage &&
+    ["owner", "admin", "hr", "accountant"].includes(
+      String(role || "").trim().toLowerCase()
+    );
+
   const [adjustment, setAdjustment] = useState<AdjustmentDraft | null>(null);
   const [partialDeductionDeferral, setPartialDeductionDeferral] =
     useState<PartialDeductionDeferralDraft | null>(null);
@@ -2495,6 +2506,17 @@ function DashboardPayrollContent() {
               <div className="payroll-row-badges">
                 <button type="button" onClick={() => setSelectedEntry(entry)}>عرض التفاصيل</button>
                 {canManage && (issue.stage === "setup" || issue.stage === "gosi") ? <a className="payroll-action-link" href={employeePayrollPath(entry)}>فتح إعدادات الراتب</a> : null}
+                {canCorrectHistoricalSettings &&
+                issue.stage === "setup" &&
+                !isPayrollSnapshotLocked(entry.status) ? (
+                  <button
+                    type="button"
+                    disabled={loading || Boolean(busy)}
+                    onClick={() => setHistoricalSettingsEntry(entry)}
+                  >
+                    تصحيح راتب هذا الشهر
+                  </button>
+                ) : null}
                 {canManage && issue.stage === "attendance" ? <a className="payroll-action-link" href={`/dashboard/employees/${encodeURIComponent(entry.employeeId)}/attendance`}>فتح ملف الحضور</a> : null}
                 {canManage && issue.stage === "deduction" ? <button type="button" onClick={() => setWorkspaceTab("compliance")}>فتح الامتثال والسلف</button> : null}
               </div>
@@ -2918,6 +2940,24 @@ function DashboardPayrollContent() {
             document.body
           )
         : null}
+
+      {historicalSettingsEntry &&
+      canCorrectHistoricalSettings &&
+      !isPayrollSnapshotLocked(historicalSettingsEntry.status) ? (
+        <HistoricalPayrollSettingsModal
+          key={`${historicalSettingsEntry.employeeId}:${historicalSettingsEntry.payrollMonth}`}
+          employeeId={historicalSettingsEntry.employeeId}
+          employeeName={historicalSettingsEntry.employeeName}
+          payrollMonth={historicalSettingsEntry.payrollMonth}
+          onClose={() => setHistoricalSettingsEntry(null)}
+          onSaved={() => {
+            setHistoricalSettingsEntry(null);
+            setSelectedEntry(null);
+            setMessage("تم حفظ إعدادات الراتب للشهر المحدد.");
+            void load();
+          }}
+        />
+      ) : null}
 
       {selectedEntry ? (
         <PayrollDetailsModal
