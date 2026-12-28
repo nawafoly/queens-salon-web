@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import {
   buildD1SafePayrollDraftPlan,
+  prepareAtomicPayrollApprovalDraft,
   buildPayrollApprovalRowGuard,
 } from './core/repositories/payroll.js';
 
@@ -460,6 +461,151 @@ test('D1 safe draft plan rejects mismatched payroll identity', () => {
         [field]: 'invalid-identity',
       },
       'guard-a',
+    ));
+  }
+});
+
+test('row-only preparation preserves calculated evidence without legacy SQL', () => {
+  const original = fixtureRow();
+
+  const calculated = {
+    ...calculatedRow(original),
+    preview: true,
+  };
+
+  const prepared = prepareAtomicPayrollApprovalDraft(
+    original,
+    calculated,
+    { rowOnly: true },
+  );
+
+  const compatibility = prepareAtomicPayrollApprovalDraft(
+    original,
+    calculated,
+  );
+
+  assert.equal(prepared.mutation, null);
+  assert.ok(compatibility.mutation);
+
+  assert.deepEqual(
+    prepared.calculatedRow,
+    compatibility.calculatedRow,
+  );
+
+  assert.deepEqual(
+    prepared.originalRow,
+    compatibility.originalRow,
+  );
+
+  assert.ok(Object.isFrozen(prepared));
+  assert.ok(Object.isFrozen(prepared.originalRow));
+  assert.ok(Object.isFrozen(prepared.calculatedRow));
+
+  assert.equal(
+    Object.hasOwn(prepared.calculatedRow, 'preview'),
+    false,
+  );
+
+  const plan = buildD1SafePayrollDraftPlan(
+    prepared.originalRow,
+    prepared.calculatedRow,
+    'row-only-guard',
+  );
+
+  const db = createDatabase();
+
+  try {
+    insertRow(db, original);
+    executePlan(db, plan);
+
+    assert.equal(
+      readRows(db)[0].net_salary_halalas,
+      325000,
+    );
+
+    assert.deepEqual(readGuards(db), []);
+  } finally {
+    db.close();
+  }
+});
+
+test('row-only preparation rejects non-preview input', () => {
+  const original = fixtureRow();
+
+  assert.throws(() => prepareAtomicPayrollApprovalDraft(
+    original,
+    calculatedRow(original),
+    { rowOnly: true },
+  ));
+});
+
+test('row-only preparation rejects incomplete calculated evidence', () => {
+  const original = fixtureRow();
+
+  const calculated = {
+    ...calculatedRow(original),
+    preview: true,
+  };
+
+  delete calculated.net_salary_halalas;
+
+  assert.throws(() => prepareAtomicPayrollApprovalDraft(
+    original,
+    calculated,
+    { rowOnly: true },
+  ));
+});
+
+test('row-only preparation rejects mismatched payroll identity', () => {
+  const original = fixtureRow();
+
+  for (const field of [
+    'id',
+    'salon_id',
+    'employee_id',
+    'payroll_month',
+    'status',
+  ]) {
+    assert.throws(() => prepareAtomicPayrollApprovalDraft(
+      original,
+      {
+        ...calculatedRow(original),
+        preview: true,
+        [field]: 'invalid-identity',
+      },
+      { rowOnly: true },
+    ));
+  }
+});
+
+test('row-only preparation rejects missing original evidence', () => {
+  const original = fixtureRow();
+
+  const calculated = {
+    ...calculatedRow(original),
+    preview: true,
+  };
+
+  delete original.net_salary_halalas;
+
+  assert.throws(() => prepareAtomicPayrollApprovalDraft(
+    original,
+    calculated,
+    { rowOnly: true },
+  ));
+});
+
+test('row-only preparation rejects locked original payroll', () => {
+  for (const status of ['approved', 'paid']) {
+    const original = fixtureRow({ status });
+
+    assert.throws(() => prepareAtomicPayrollApprovalDraft(
+      original,
+      {
+        ...calculatedRow(original),
+        preview: true,
+      },
+      { rowOnly: true },
     ));
   }
 });

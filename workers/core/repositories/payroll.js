@@ -5145,7 +5145,7 @@ export function createPayrollPreparationReadOnlyDb(db) {
   });
 }
 
-export function prepareAtomicPayrollApprovalDraft(originalRow, calculatedRow) {
+export function prepareAtomicPayrollApprovalDraft(originalRow, calculatedRow, options = {}) {
   if (
     !originalRow ||
     !calculatedRow ||
@@ -5164,6 +5164,18 @@ export function prepareAtomicPayrollApprovalDraft(originalRow, calculatedRow) {
 
   const original = Object.freeze({ ...originalRow });
   const calculated = Object.freeze({ ...row });
+
+  if (options.rowOnly === true) {
+    // Preserve identity and evidence validation without
+    // constructing the oversized compatibility statement.
+    buildPayrollDraftMutationParts(original, calculated);
+
+    return Object.freeze({
+      originalRow: original,
+      calculatedRow: calculated,
+      mutation: null,
+    });
+  }
 
   const mutation = buildAtomicPayrollDraftUpdate(
     original,
@@ -5744,7 +5756,8 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
 
   const preparedDraft = prepareAtomicPayrollApprovalDraft(
     originalPayrollRow,
-    calculatedPayrollRow
+    calculatedPayrollRow,
+    { rowOnly: true }
   );
 
   existing = preparedDraft.calculatedRow;
