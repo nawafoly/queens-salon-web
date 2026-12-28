@@ -266,6 +266,39 @@ class FakeD1 {
       .filter(Boolean);
   }
 
+  prepare(sql) {
+    const database = this;
+
+    const normalized = sql.replace(/\s+/g, " ").trim();
+
+    return {
+      bind(...params) {
+        return {
+          async first(columnName) {
+            const row = await database.first(normalized, params);
+
+            if (columnName === undefined || row === null) {
+              return row;
+            }
+
+            return row[columnName];
+          },
+
+          async all() {
+            return {
+              success: true,
+              results: await database.all(normalized, params),
+            };
+          },
+
+          async run() {
+            return database.run(normalized, params);
+          },
+        };
+      },
+    };
+  }
+
   async first(sql, params = []) {
     const rows = await this.all(sql, params);
     return rows[0] || null;
@@ -275,6 +308,118 @@ class FakeD1 {
     this.allQueryCount += 1;
     const normalized = sql.replace(/\s+/g, " ").trim();
     this.allQueries.push({ sql: normalized, params: [...params] });
+
+    // R65: exact historical INSERT/UPDATE RETURNING semantics.
+    if (normalized === "INSERT INTO payroll_historical_settings ( salon_id, employee_id, payroll_month, base_salary_halalas, housing_allowance_halalas, transportation_allowance_halalas, other_allowances_halalas, correction_reason, revision, created_by_uid, updated_by_uid, created_at, updated_at ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) ON CONFLICT ( salon_id, employee_id, payroll_month ) DO NOTHING RETURNING *") {
+      assert.equal(params.length, 12);
+
+      const [
+        salon_id,
+        employee_id,
+        payroll_month,
+        base_salary_halalas,
+        housing_allowance_halalas,
+        transportation_allowance_halalas,
+        other_allowances_halalas,
+        correction_reason,
+        created_by_uid,
+        updated_by_uid,
+        created_at,
+        updated_at,
+      ] = params;
+
+      const row = {
+        salon_id,
+        employee_id,
+        payroll_month,
+        base_salary_halalas,
+        housing_allowance_halalas,
+        transportation_allowance_halalas,
+        other_allowances_halalas,
+        correction_reason,
+        revision: 1,
+        created_by_uid,
+        updated_by_uid,
+        created_at,
+        updated_at,
+      };
+
+      const key = this.key(
+        "payroll_historical_settings",
+        row
+      );
+
+      if (
+        this.tables.payroll_historical_settings.has(key)
+      ) {
+        return [];
+      }
+
+      this.seed(
+        "payroll_historical_settings",
+        row
+      );
+
+      return [{ ...row }];
+    }
+
+    if (normalized === "UPDATE payroll_historical_settings SET base_salary_halalas = ?, housing_allowance_halalas = ?, transportation_allowance_halalas = ?, other_allowances_halalas = ?, correction_reason = ?, revision = revision + 1, updated_by_uid = ?, updated_at = ? WHERE salon_id = ? AND employee_id = ? AND payroll_month = ? AND revision = ? RETURNING *") {
+      assert.equal(params.length, 11);
+
+      const [
+        base_salary_halalas,
+        housing_allowance_halalas,
+        transportation_allowance_halalas,
+        other_allowances_halalas,
+        correction_reason,
+        updated_by_uid,
+        updated_at,
+        salon_id,
+        employee_id,
+        payroll_month,
+        expectedRevision,
+      ] = params;
+
+      const key = this.key(
+        "payroll_historical_settings",
+        {
+          salon_id,
+          employee_id,
+          payroll_month,
+        }
+      );
+
+      const existing =
+        this.tables.payroll_historical_settings.get(key);
+
+      if (
+        !existing ||
+        existing.revision !== expectedRevision
+      ) {
+        return [];
+      }
+
+      const row = {
+        ...existing,
+        base_salary_halalas,
+        housing_allowance_halalas,
+        transportation_allowance_halalas,
+        other_allowances_halalas,
+        correction_reason,
+        revision: existing.revision + 1,
+        updated_by_uid,
+        updated_at,
+      };
+
+      this.seed(
+        "payroll_historical_settings",
+        row
+      );
+
+      return [{ ...row }];
+    }
+
+
 
     if (
       normalized ===
@@ -4345,6 +4490,1002 @@ test("judicial deduction override FakeD1 enforces scope and active court evidenc
   assert.deepEqual(
     await fake.all(sql, ["main", "emp-a", "2026-08"]),
     [{ cap_bps: null }]
+  );
+});
+
+function r63HistoricalSettingsRequest(path, uid, options = {}) {
+  const roles = {
+    owner1: "owner",
+    admin1: "admin",
+    staff1: "staff",
+    reception1: "reception",
+  };
+
+  if (uid !== null) {
+    assert.ok(
+      Object.hasOwn(roles, uid),
+      "Unknown test identity"
+    );
+  }
+
+  return request(path, {
+    ...options,
+    token: uid === null
+      ? null
+      : `test:${uid}:${roles[uid]}`,
+  });
+}
+
+function r63HistoricalCorrectionPayload() {
+  return {
+    employeeId: "emp-maryam",
+    payrollMonth: "2026-09",
+    amounts: {
+      base_salary_halalas: 350000,
+      housing_allowance_halalas: 50000,
+      transportation_allowance_halalas: 20000,
+      other_allowances_halalas: 0,
+    },
+    expectedRevision: 0,
+    correctionReason: "Authorized historical salary correction",
+  };
+}
+
+test("R63 historical settings authorization rejects anonymous reads and writes", async () => {
+  const fake = new FakeD1();
+
+  const before = JSON.stringify(
+    fake.rows("payroll_historical_settings")
+  );
+
+  const requests = [
+    r63HistoricalSettingsRequest(
+      "/api/core/hr/payroll-historical-settings?employeeId=emp-maryam&payrollMonth=2026-09",
+      null
+    ),
+    r63HistoricalSettingsRequest(
+      "/api/core/hr/payroll-historical-settings",
+      null,
+      {
+        method: "POST",
+        body: r63HistoricalCorrectionPayload(),
+      }
+    ),
+  ];
+
+  for (const req of requests) {
+    const response = await worker.fetch(req, env(fake));
+    const body = await json(response);
+
+    assert.equal(
+      response.status,
+      401,
+      JSON.stringify(body)
+    );
+  }
+
+  assert.equal(
+    JSON.stringify(fake.rows("payroll_historical_settings")),
+    before
+  );
+});
+
+for (const uid of [
+  "staff1",
+  "reception1",
+]) {
+  test(`R63 historical settings authorization denies ${uid} read access`, async () => {
+    const fake = new FakeD1();
+
+    const response = await worker.fetch(
+      r63HistoricalSettingsRequest(
+        "/api/core/hr/payroll-historical-settings?employeeId=emp-maryam&payrollMonth=2026-09",
+        uid
+      ),
+      env(fake)
+    );
+
+    const body = await json(response);
+
+    assert.equal(
+      response.status,
+      403,
+      JSON.stringify(body)
+    );
+  });
+
+  test(`R63 historical settings authorization denies ${uid} write access`, async () => {
+    const fake = new FakeD1();
+
+    const before = JSON.stringify(
+      fake.rows("payroll_historical_settings")
+    );
+
+    const response = await worker.fetch(
+      r63HistoricalSettingsRequest(
+        "/api/core/hr/payroll-historical-settings",
+        uid,
+        {
+          method: "POST",
+          body: r63HistoricalCorrectionPayload(),
+        }
+      ),
+      env(fake)
+    );
+
+    const body = await json(response);
+
+    assert.equal(
+      response.status,
+      403,
+      JSON.stringify(body)
+    );
+
+    assert.equal(
+      JSON.stringify(fake.rows("payroll_historical_settings")),
+      before
+    );
+  });
+}
+
+test("R63 historical settings authorization permits admin read access", async () => {
+  const fake = new FakeD1();
+
+  const response = await worker.fetch(
+    r63HistoricalSettingsRequest(
+      "/api/core/hr/payroll-historical-settings?employeeId=emp-maryam&payrollMonth=2026-09",
+      "admin1"
+    ),
+    env(fake)
+  );
+
+  const body = await json(response);
+
+  assert.equal(
+    response.status,
+    200,
+    JSON.stringify(body)
+  );
+});
+
+async function r65SaveHistorical(fake, overrides = {}) {
+  const payload = {
+    ...r63HistoricalCorrectionPayload(),
+    ...overrides,
+  };
+
+  const response = await worker.fetch(
+    request("/api/core/hr/payroll-historical-settings", {
+      method: "POST",
+      body: payload,
+    }),
+    env(fake)
+  );
+
+  return {
+    status: response.status,
+    body: await json(response),
+    payload,
+  };
+}
+
+function r65HistoricalRows(fake) {
+  return fake.rows("payroll_historical_settings");
+}
+
+function r65AssertConflict(result) {
+  assert.equal(
+    result.status,
+    409,
+    JSON.stringify(result.body)
+  );
+
+  assert.equal(
+    result.body.error,
+    "core_payroll:historical_revision_invalid"
+  );
+}
+
+test("R65 historical settings HTTP creates and reads a correction", async () => {
+  const fake = new FakeD1();
+
+  const beforeEmployment = JSON.stringify(
+    fake.rows("employee_employment")
+  );
+
+  const beforeProfiles = JSON.stringify(
+    fake.rows("employee_profiles")
+  );
+
+  const result = await r65SaveHistorical(fake);
+
+  assert.ok(
+    result.status === 200 || result.status === 201,
+    JSON.stringify(result.body)
+  );
+
+  const rows = r65HistoricalRows(fake);
+
+  assert.equal(rows.length, 1);
+
+  const row = rows[0];
+
+  assert.equal(row.salon_id, "main");
+
+  assert.equal(
+    row.employee_id,
+    result.payload.employeeId
+  );
+
+  assert.equal(
+    row.payroll_month,
+    result.payload.payrollMonth
+  );
+
+  assert.equal(row.revision, 1);
+
+  for (const [field, value] of Object.entries(
+    result.payload.amounts
+  )) {
+    assert.equal(row[field], value, field);
+  }
+
+  assert.equal(
+    row.correction_reason,
+    result.payload.correctionReason
+  );
+
+  assert.equal(row.created_by_uid, "owner1");
+  assert.equal(row.updated_by_uid, "owner1");
+
+  assert.ok(
+    Number.isFinite(Date.parse(row.created_at))
+  );
+
+  assert.equal(row.created_at, row.updated_at);
+
+  const query = new URLSearchParams({
+    employeeId: result.payload.employeeId,
+    payrollMonth: result.payload.payrollMonth,
+  });
+
+  const response = await worker.fetch(
+    request(
+      "/api/core/hr/payroll-historical-settings?" + query
+    ),
+    env(fake)
+  );
+
+  const body = await json(response);
+
+  assert.equal(
+    response.status,
+    200,
+    JSON.stringify(body)
+  );
+
+  assert.deepEqual(body.data.settings, row);
+  assert.equal(body.data.revision, 1);
+
+  assert.equal(
+    JSON.stringify(fake.rows("employee_employment")),
+    beforeEmployment
+  );
+
+  assert.equal(
+    JSON.stringify(fake.rows("employee_profiles")),
+    beforeProfiles
+  );
+});
+
+test("R65 historical settings HTTP updates only the requested revision", async () => {
+  const fake = new FakeD1();
+
+  const created = await r65SaveHistorical(fake);
+
+  assert.ok(
+    created.status === 200 || created.status === 201,
+    JSON.stringify(created.body)
+  );
+
+  const original = {
+    ...r65HistoricalRows(fake)[0],
+  };
+
+  const updated = await r65SaveHistorical(fake, {
+    expectedRevision: 1,
+    amounts: {
+      ...created.payload.amounts,
+      base_salary_halalas: 425000,
+    },
+    correctionReason: "Updated historical salary correction",
+  });
+
+  assert.equal(
+    updated.status,
+    200,
+    JSON.stringify(updated.body)
+  );
+
+  const rows = r65HistoricalRows(fake);
+
+  assert.equal(rows.length, 1);
+
+  const row = rows[0];
+
+  assert.equal(row.revision, 2);
+  assert.equal(row.base_salary_halalas, 425000);
+
+  assert.equal(
+    row.correction_reason,
+    "Updated historical salary correction"
+  );
+
+  for (const field of [
+    "salon_id",
+    "employee_id",
+    "payroll_month",
+    "created_at",
+    "created_by_uid",
+  ]) {
+    assert.equal(row[field], original[field], field);
+  }
+});
+
+test("R65 historical settings HTTP rejects duplicate creation without mutation", async () => {
+  const fake = new FakeD1();
+
+  const created = await r65SaveHistorical(fake);
+
+  assert.ok(
+    created.status === 200 || created.status === 201,
+    JSON.stringify(created.body)
+  );
+
+  const before = JSON.stringify(
+    r65HistoricalRows(fake)
+  );
+
+  const duplicate = await r65SaveHistorical(fake, {
+    expectedRevision: 0,
+    amounts: {
+      ...created.payload.amounts,
+      base_salary_halalas: 900000,
+    },
+  });
+
+  r65AssertConflict(duplicate);
+
+  assert.equal(
+    JSON.stringify(r65HistoricalRows(fake)),
+    before
+  );
+});
+
+test("R65 historical settings HTTP rejects stale and future revisions", async () => {
+  const fake = new FakeD1();
+
+  const created = await r65SaveHistorical(fake);
+
+  assert.ok(
+    created.status === 200 || created.status === 201,
+    JSON.stringify(created.body)
+  );
+
+  const updated = await r65SaveHistorical(fake, {
+    expectedRevision: 1,
+  });
+
+  assert.equal(
+    updated.status,
+    200,
+    JSON.stringify(updated.body)
+  );
+
+  const before = JSON.stringify(
+    r65HistoricalRows(fake)
+  );
+
+  for (const expectedRevision of [0, 1, 3, 999]) {
+    const result = await r65SaveHistorical(fake, {
+      expectedRevision,
+      amounts: {
+        ...created.payload.amounts,
+        base_salary_halalas: 999999,
+      },
+    });
+
+    r65AssertConflict(result);
+
+    assert.equal(
+      JSON.stringify(r65HistoricalRows(fake)),
+      before
+    );
+  }
+});
+
+test("R65 historical settings HTTP isolates tenant employee and month writes", async () => {
+  const fake = new FakeD1();
+
+  const payload = r63HistoricalCorrectionPayload();
+
+  const base = {
+    salon_id: "main",
+    employee_id: payload.employeeId,
+    payroll_month: payload.payrollMonth,
+    ...payload.amounts,
+    correction_reason: "Existing isolated correction",
+    revision: 1,
+    created_by_uid: "owner1",
+    updated_by_uid: "owner1",
+    created_at: "2026-12-01T00:00:00.000Z",
+    updated_at: "2026-12-01T00:00:00.000Z",
+  };
+
+  const isolated = [
+    {
+      ...base,
+      salon_id: "other-salon",
+      base_salary_halalas: 810000,
+    },
+    {
+      ...base,
+      employee_id: "other-employee",
+      base_salary_halalas: 820000,
+    },
+    {
+      ...base,
+      payroll_month:
+        payload.payrollMonth === "2026-08"
+          ? "2026-07"
+          : "2026-08",
+      base_salary_halalas: 830000,
+    },
+  ];
+
+  for (const row of isolated) {
+    fake.seed("payroll_historical_settings", row);
+  }
+
+  const beforeRejectedWrite = JSON.stringify(
+    r65HistoricalRows(fake)
+  );
+
+  const beforeEmployment = JSON.stringify(
+    fake.rows("employee_employment")
+  );
+
+  const beforeProfiles = JSON.stringify(
+    fake.rows("employee_profiles")
+  );
+
+  const rejected = await r65SaveHistorical(fake, {
+    salonId: "other-salon",
+  });
+
+  assert.equal(
+    rejected.status,
+    403,
+    JSON.stringify(rejected.body)
+  );
+
+  assert.equal(
+    rejected.body.error,
+    "core_auth:tenant_mismatch"
+  );
+
+  assert.equal(
+    JSON.stringify(r65HistoricalRows(fake)),
+    beforeRejectedWrite,
+    "Rejected tenant write must not mutate historical settings"
+  );
+
+  assert.equal(
+    JSON.stringify(fake.rows("employee_employment")),
+    beforeEmployment
+  );
+
+  assert.equal(
+    JSON.stringify(fake.rows("employee_profiles")),
+    beforeProfiles
+  );
+
+  const result = await r65SaveHistorical(fake);
+
+  assert.ok(
+    result.status === 200 || result.status === 201,
+    JSON.stringify(result.body)
+  );
+
+  const rows = r65HistoricalRows(fake);
+
+  assert.equal(rows.length, 4);
+
+  for (const original of isolated) {
+    const stored = rows.find((row) =>
+      row.salon_id === original.salon_id &&
+      row.employee_id === original.employee_id &&
+      row.payroll_month === original.payroll_month
+    );
+
+    assert.deepEqual(stored, original);
+  }
+
+  const own = rows.find((row) =>
+    row.salon_id === "main" &&
+    row.employee_id === payload.employeeId &&
+    row.payroll_month === payload.payrollMonth
+  );
+
+  assert.ok(own);
+  assert.equal(own.revision, 1);
+
+  assert.equal(
+    own.base_salary_halalas,
+    payload.amounts.base_salary_halalas
+  );
+
+  const updated = await r65SaveHistorical(fake, {
+    expectedRevision: 1,
+    amounts: {
+      ...payload.amounts,
+      base_salary_halalas: 450000,
+    },
+    correctionReason: "Tenant isolated revision update",
+  });
+
+  assert.equal(
+    updated.status,
+    200,
+    JSON.stringify(updated.body)
+  );
+
+  const finalRows = r65HistoricalRows(fake);
+
+  assert.equal(finalRows.length, 4);
+
+  for (const original of isolated) {
+    const stored = finalRows.find((row) =>
+      row.salon_id === original.salon_id &&
+      row.employee_id === original.employee_id &&
+      row.payroll_month === original.payroll_month
+    );
+
+    assert.deepEqual(stored, original);
+  }
+
+  const ownUpdated = finalRows.find((row) =>
+    row.salon_id === "main" &&
+    row.employee_id === payload.employeeId &&
+    row.payroll_month === payload.payrollMonth
+  );
+
+  assert.ok(ownUpdated);
+  assert.equal(ownUpdated.revision, 2);
+  assert.equal(ownUpdated.base_salary_halalas, 450000);
+
+  assert.equal(
+    JSON.stringify(fake.rows("employee_employment")),
+    beforeEmployment
+  );
+
+  assert.equal(
+    JSON.stringify(fake.rows("employee_profiles")),
+    beforeProfiles
+  );
+});
+
+test("R65 historical settings HTTP rejects update of nonexistent correction", async () => {
+  const fake = new FakeD1();
+
+  const result = await r65SaveHistorical(fake, {
+    expectedRevision: 1,
+  });
+
+  r65AssertConflict(result);
+
+  assert.deepEqual(
+    r65HistoricalRows(fake),
+    []
+  );
+});
+
+test("R65 historical settings HTTP allows only one concurrent creation", async () => {
+  const fake = new FakeD1();
+
+  const results = await Promise.all([
+    r65SaveHistorical(fake),
+    r65SaveHistorical(fake),
+  ]);
+
+  const successful = results.filter(
+    (result) =>
+      result.status === 200 ||
+      result.status === 201
+  );
+
+  const conflicts = results.filter(
+    (result) => result.status === 409
+  );
+
+  assert.equal(
+    successful.length,
+    1,
+    JSON.stringify(results)
+  );
+
+  assert.equal(conflicts.length, 1);
+
+  r65AssertConflict(conflicts[0]);
+
+  const rows = r65HistoricalRows(fake);
+
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].revision, 1);
+});
+
+test("R65 historical settings HTTP allows only one concurrent revision update", async () => {
+  const fake = new FakeD1();
+
+  const created = await r65SaveHistorical(fake);
+
+  assert.ok(
+    created.status === 200 || created.status === 201,
+    JSON.stringify(created.body)
+  );
+
+  const results = await Promise.all([
+    r65SaveHistorical(fake, {
+      expectedRevision: 1,
+      amounts: {
+        ...created.payload.amounts,
+        base_salary_halalas: 410000,
+      },
+    }),
+
+    r65SaveHistorical(fake, {
+      expectedRevision: 1,
+      amounts: {
+        ...created.payload.amounts,
+        base_salary_halalas: 420000,
+      },
+    }),
+  ]);
+
+  const successful = results.filter(
+    (result) => result.status === 200
+  );
+
+  const conflicts = results.filter(
+    (result) => result.status === 409
+  );
+
+  assert.equal(
+    successful.length,
+    1,
+    JSON.stringify(results)
+  );
+
+  assert.equal(conflicts.length, 1);
+
+  r65AssertConflict(conflicts[0]);
+
+  const rows = r65HistoricalRows(fake);
+
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].revision, 2);
+
+  assert.equal(
+    rows[0].base_salary_halalas,
+    successful[0].payload.amounts.base_salary_halalas
+  );
+});
+
+test("R64 historical settings HTTP returns revision zero for missing settings", async () => {
+  const fake = new FakeD1();
+
+  const response = await worker.fetch(
+    request("/api/core/hr/payroll-historical-settings?employeeId=emp-maryam&payrollMonth=2026-09"),
+    env(fake)
+  );
+
+  const body = await json(response);
+
+  assert.equal(response.status, 200, JSON.stringify(body));
+
+  assert.deepEqual(body.data, {
+    settings: null,
+    revision: 0,
+  });
+
+  assert.deepEqual(
+    fake.rows("payroll_historical_settings"),
+    []
+  );
+});
+
+test("R64 historical settings HTTP rejects missing employee identity", async () => {
+  const fake = new FakeD1();
+
+  const response = await worker.fetch(
+    request("/api/core/hr/payroll-historical-settings?payrollMonth=2026-09"),
+    env(fake)
+  );
+
+  const body = await json(response);
+
+  assert.equal(response.status, 400, JSON.stringify(body));
+
+  assert.deepEqual(
+    fake.rows("payroll_historical_settings"),
+    []
+  );
+});
+
+test("R64 historical settings HTTP rejects invalid revision", async () => {
+  const fake = new FakeD1();
+
+  const payload = {
+    ...r63HistoricalCorrectionPayload(),
+    expectedRevision: -1,
+  };
+
+  const response = await worker.fetch(
+    request("/api/core/hr/payroll-historical-settings", {
+      method: "POST",
+      body: payload,
+    }),
+    env(fake)
+  );
+
+  const body = await json(response);
+
+  assert.equal(response.status, 409, JSON.stringify(body));
+
+  assert.equal(
+    body.error,
+    "core_payroll:historical_revision_invalid"
+  );
+
+  assert.deepEqual(
+    fake.rows("payroll_historical_settings"),
+    []
+  );
+});
+
+test("R64 historical settings HTTP rejects empty correction reason", async () => {
+  const fake = new FakeD1();
+
+  const payload = {
+    ...r63HistoricalCorrectionPayload(),
+    correctionReason: "   ",
+  };
+
+  const response = await worker.fetch(
+    request("/api/core/hr/payroll-historical-settings", {
+      method: "POST",
+      body: payload,
+    }),
+    env(fake)
+  );
+
+  const body = await json(response);
+
+  assert.equal(response.status, 400, JSON.stringify(body));
+
+  assert.equal(
+    body.error,
+    "core_payroll:historical_reason_required"
+  );
+
+  assert.deepEqual(
+    fake.rows("payroll_historical_settings"),
+    []
+  );
+});
+
+test("R64 historical settings HTTP rejects negative allowances", async () => {
+  const fake = new FakeD1();
+
+  for (const field of [
+    "housing_allowance_halalas",
+    "transportation_allowance_halalas",
+    "other_allowances_halalas",
+  ]) {
+    const payload = r63HistoricalCorrectionPayload();
+
+    payload.amounts[field] = -1;
+
+    const response = await worker.fetch(
+      request("/api/core/hr/payroll-historical-settings", {
+        method: "POST",
+        body: payload,
+      }),
+      env(fake)
+    );
+
+    const body = await json(response);
+
+    assert.equal(
+      response.status,
+      400,
+      JSON.stringify({ field, body })
+    );
+
+    assert.equal(
+      body.error,
+      "core_payroll:historical_salary_invalid"
+    );
+  }
+
+  assert.deepEqual(
+    fake.rows("payroll_historical_settings"),
+    []
+  );
+});
+
+test("R64 historical settings HTTP uses authenticated tenant instead of browser tenant", async () => {
+  const fake = new FakeD1();
+
+  fake.seed("payroll_historical_settings", {
+    salon_id: "other-salon",
+    employee_id: "emp-maryam",
+    payroll_month: "2026-09",
+    base_salary_halalas: 999999,
+    revision: 1,
+  });
+
+  const before = JSON.stringify(
+    fake.rows("payroll_historical_settings")
+  );
+
+  const response = await worker.fetch(
+    request("/api/core/hr/payroll-historical-settings?employeeId=emp-maryam&payrollMonth=2026-09&salonId=other-salon"),
+    env(fake)
+  );
+
+  const body = await json(response);
+
+  assert.equal(response.status, 200, JSON.stringify(body));
+
+  assert.deepEqual(body.data, {
+    settings: null,
+    revision: 0,
+  });
+
+  assert.equal(
+    JSON.stringify(fake.rows("payroll_historical_settings")),
+    before
+  );
+});
+
+test("R62 historical settings HTTP returns only the requested employee and month", async () => {
+  const fake = new FakeD1();
+
+  const base = {
+    salon_id: "main",
+    employee_id: "emp-maryam",
+    payroll_month: "2026-09",
+    base_salary_halalas: 350000,
+    housing_allowance_halalas: 50000,
+    transportation_allowance_halalas: 20000,
+    other_allowances_halalas: 0,
+    correction_reason: "Historical salary verification",
+    revision: 1,
+    created_by_uid: "owner1",
+    created_by_email: "owner@example.com",
+    updated_by_uid: "owner1",
+    updated_by_email: "owner@example.com",
+    created_at: "2026-12-28T00:00:00.000Z",
+    updated_at: "2026-12-28T00:00:00.000Z",
+  };
+
+  fake.seed("payroll_historical_settings", base);
+
+  fake.seed("payroll_historical_settings", {
+    ...base,
+    payroll_month: "2026-10",
+    base_salary_halalas: 450000,
+  });
+
+  fake.seed("payroll_historical_settings", {
+    ...base,
+    employee_id: "emp-other",
+    base_salary_halalas: 550000,
+  });
+
+  fake.seed("payroll_historical_settings", {
+    ...base,
+    salon_id: "other-salon",
+    base_salary_halalas: 650000,
+  });
+
+  const before = JSON.stringify(fake.rows("payroll_historical_settings"));
+
+  const response = await worker.fetch(
+    request("/api/core/hr/payroll-historical-settings?employeeId=emp-maryam&payrollMonth=2026-09"),
+    env(fake)
+  );
+
+  const body = await json(response);
+
+  assert.equal(response.status, 200, JSON.stringify(body));
+
+  assert.ok(body.data, JSON.stringify(body));
+
+  assert.deepEqual(body.data.settings, base);
+  assert.equal(body.data.revision, 1);
+
+  assert.equal(
+    JSON.stringify(fake.rows("payroll_historical_settings")),
+    before
+  );
+});
+
+test("R62 historical settings HTTP rejects invalid payroll months without writing", async () => {
+  const fake = new FakeD1();
+
+  const before = JSON.stringify(fake.rows("payroll_historical_settings"));
+
+  for (const month of ["2026-00", "2026-13", "invalid"]) {
+    const response = await worker.fetch(
+      request(
+        "/api/core/hr/payroll-historical-settings?employeeId=emp-maryam&payrollMonth=" +
+        encodeURIComponent(month)
+      ),
+      env(fake)
+    );
+
+    const body = await json(response);
+
+    assert.ok(
+      response.status >= 400 && response.status < 500,
+      JSON.stringify({ month, status: response.status, body })
+    );
+  }
+
+  assert.equal(
+    JSON.stringify(fake.rows("payroll_historical_settings")),
+    before
+  );
+});
+
+test("R62 historical settings HTTP rejects invalid financial corrections without writing", async () => {
+  const fake = new FakeD1();
+
+  const before = JSON.stringify(fake.rows("payroll_historical_settings"));
+
+  const response = await worker.fetch(
+    request("/api/core/hr/payroll-historical-settings", {
+      method: "POST",
+      body: {
+        employeeId: "emp-maryam",
+        payrollMonth: "2026-09",
+        amounts: {
+          base_salary_halalas: -100,
+          housing_allowance_halalas: 0,
+          transportation_allowance_halalas: 0,
+          other_allowances_halalas: 0,
+        },
+        expectedRevision: 0,
+        correctionReason: "Invalid salary correction test",
+      },
+    }),
+    env(fake)
+  );
+
+  const body = await json(response);
+
+  assert.equal(response.status, 400, JSON.stringify(body));
+
+  assert.equal(
+    body.error,
+    "core_payroll:historical_salary_invalid"
+  );
+
+  assert.equal(
+    JSON.stringify(fake.rows("payroll_historical_settings")),
+    before
   );
 });
 
