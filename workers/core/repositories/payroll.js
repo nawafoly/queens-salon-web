@@ -5806,7 +5806,16 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
       reason: direct.reason,
     }, existing, paymentDate);
     const paymentStatements = await buildPayrollPaymentStatements(
-      db, salonId, { ...existing, audit_log_json: approvalAuditLog }, actor, now, historical, { atomicDirect: true }
+      preparationDb,
+      salonId,
+      { ...existing, audit_log_json: approvalAuditLog },
+      actor,
+      now,
+      historical,
+      {
+        atomicDirect: true,
+        preparedSettlement: preparedObligations.preparedSettlement,
+      }
     );
     for (const paymentStatement of paymentStatements) {
       statements.push(paymentStatement);
@@ -6472,7 +6481,13 @@ async function buildPayrollPaymentStatements(db, salonId, existing, actor, now, 
     salonId,
     existing,
     now,
-    { requirePayrollPaid: true, atomicDirect: options.atomicDirect === true }
+    {
+      requirePayrollPaid: true,
+      atomicDirect: options.atomicDirect === true,
+      ...(options.preparedSettlement !== undefined
+        ? { preparedSettlement: options.preparedSettlement }
+        : {}),
+    }
   );
 
   const statements = [
