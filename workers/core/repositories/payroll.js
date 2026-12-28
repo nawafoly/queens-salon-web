@@ -3587,6 +3587,10 @@ export function buildPayrollEntryMutationStatement(row) {
 }
 
 export async function upsertPayrollEntry(db, salonId, data, actor = {}, options = {}) {
+  if (options.previewOnly === true) {
+    db = createPayrollPreparationReadOnlyDb(db);
+  }
+
   const employeeId = requiredId(data.employeeId || data.employee_id, 'employeeId');
   const payrollMonth = cleanText(data.payrollMonth || data.payroll_month);
   if (!/^\d{4}-\d{2}$/.test(payrollMonth)) {
@@ -3629,10 +3633,7 @@ export async function upsertPayrollEntry(db, salonId, data, actor = {}, options 
         payrollMonth,
       };
 
-      if (
-        options.previewOnly === true &&
-        options.prepareTargetBonus === true
-      ) {
+      if (options.previewOnly === true) {
         targetBonus = await prepareTargetBonusToPayrollData(
           db,
           salonId,
@@ -3641,14 +3642,19 @@ export async function upsertPayrollEntry(db, salonId, data, actor = {}, options 
           existing?.id || null
         );
 
-        if (typeof options.onPreparedTargetBonus !== 'function') {
+        if (
+          options.prepareTargetBonus === true &&
+          typeof options.onPreparedTargetBonus !== 'function'
+        ) {
           throw new AppError(
             409,
             'core_payroll:approval_concurrent_mutation'
           );
         }
 
-        options.onPreparedTargetBonus(targetBonus);
+        if (typeof options.onPreparedTargetBonus === 'function') {
+          options.onPreparedTargetBonus(targetBonus);
+        }
       } else {
         targetBonus = await applyTargetBonusToPayrollData(
           db,
