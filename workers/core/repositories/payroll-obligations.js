@@ -1393,6 +1393,173 @@ async function activeRecurringForMonth(db, salonId, employeeId, payrollMonth) {
   return rows;
 }
 
+
+// Verify recurring financial evidence inside the same transaction
+// that will materialize obligations and installments.
+export function buildRecurringPayrollEvidenceGuard(prepared) {
+  const salonId = prepared?.salonId;
+  const employeeId = prepared?.employeeId;
+  const payrollMonth = prepared?.payrollMonth;
+  const rows = prepared?.recurringRows;
+
+  const invalid = () => {
+    throw new AppError(
+      409,
+      'core_payroll:obligation_snapshot_stale',
+    );
+  };
+
+  if (
+    typeof salonId !== 'string' ||
+    !salonId.trim() ||
+    typeof employeeId !== 'string' ||
+    !employeeId.trim() ||
+    typeof payrollMonth !== 'string' ||
+    !/^\d{4}-(0[1-9]|1[0-2])$/.test(payrollMonth) ||
+    !Array.isArray(rows)
+  ) {
+    invalid();
+  }
+
+  const columns = [
+    'id',
+    'salon_id',
+    'employee_id',
+    'title',
+    'deduction_kind',
+    'amount_halalas',
+    'cadence',
+    'start_payroll_month',
+    'end_payroll_month',
+    'status',
+    'reason',
+    'note',
+    'source_type',
+    'source_ref',
+    'created_by_uid',
+    'created_by_email',
+    'updated_by_uid',
+    'updated_by_email',
+    'created_at',
+    'updated_at',
+    'labor_deduction_class',
+    'written_consent_reference',
+    'court_order_reference',
+    'judicial_monthly_cap_bps',
+    'evidence_reference',
+    'compliance_classification_reason',
+    'compliance_classified_by_uid',
+    'compliance_classified_by_email',
+    'compliance_classified_at',
+  ];
+
+  const seen = new Set();
+
+  const scope = `
+    salon_id = ?
+    AND employee_id = ?
+    AND status = 'active'
+    AND start_payroll_month <= ?
+    AND (
+      end_payroll_month IS NULL
+      OR end_payroll_month = ''
+      OR end_payroll_month >= ?
+    )
+  `;
+
+  const scopeParams = [
+    salonId,
+    employeeId,
+    payrollMonth,
+    payrollMonth,
+  ];
+
+  const assertion = (predicate, params) => Object.freeze({
+    sql: `
+      SELECT CASE
+        WHEN (${predicate}) THEN 1
+        ELSE json_extract(
+          'PAYROLL_RECURRING_EVIDENCE_CONFLICT',
+          '$.value'
+        )
+      END AS asserted
+    `,
+    params: Object.freeze([...params]),
+  });
+
+  const statements = [
+    assertion(
+      `NOT EXISTS (
+        SELECT 1
+        FROM payroll_entries
+        WHERE salon_id = ?
+          AND employee_id = ?
+          AND payroll_month = ?
+          AND status NOT IN ('draft', 'reviewed')
+      )`,
+      [salonId, employeeId, payrollMonth],
+    ),
+
+    assertion(
+      `(SELECT COUNT(*)
+          FROM employee_recurring_deductions
+         WHERE ${scope}) = ?`,
+      [...scopeParams, rows.length],
+    ),
+  ];
+
+  for (const row of rows) {
+    if (
+      !row ||
+      typeof row.id !== 'string' ||
+      !row.id.trim() ||
+      seen.has(row.id) ||
+      row.salon_id !== salonId ||
+      row.employee_id !== employeeId ||
+      row.status !== 'active' ||
+      !Number.isSafeInteger(row.amount_halalas) ||
+      row.amount_halalas <= 0
+    ) {
+      invalid();
+    }
+
+    seen.add(row.id);
+
+    for (const column of columns) {
+      if (!Object.prototype.hasOwnProperty.call(row, column)) {
+        invalid();
+      }
+
+      const value = row[column];
+
+      if (
+        value !== null &&
+        typeof value !== 'string' &&
+        !(typeof value === 'number' && Number.isFinite(value))
+      ) {
+        invalid();
+      }
+    }
+
+    statements.push(
+      assertion(
+        `EXISTS (
+          SELECT 1
+          FROM employee_recurring_deductions
+          WHERE ${scope}
+            AND ${columns.map(column => `${column} IS ?`).join(' AND ')}
+        )`,
+        [
+          ...scopeParams,
+          ...columns.map(column => row[column]),
+        ],
+      ),
+    );
+  }
+
+  return Object.freeze(statements);
+}
+
 export async function prepareRecurringPayrollObligations(
   db,
   salonId,
