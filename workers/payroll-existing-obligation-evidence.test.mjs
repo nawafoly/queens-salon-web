@@ -18,7 +18,7 @@ test('R18 empty evidence creates a scoped count guard', () => {
   const statements =
     buildExistingPayrollObligationEvidenceGuard(empty());
 
-  assert.equal(statements.length, 1);
+  assert.equal(statements.length, 2);
 
   assert.deepEqual(
     statements[0].params,
@@ -352,7 +352,7 @@ for (const [name, sql] of scenarios) {
     try {
       const statements = f.prepareEvidence();
 
-      assert.equal(statements.length, 3);
+      assert.equal(statements.length, 4);
 
       const original = f.snapshot();
 
@@ -465,7 +465,7 @@ test('R19 empty evidence rejects new financial obligation', () => {
 
     const statements = f.prepareEvidence();
 
-    assert.equal(statements.length, 1);
+    assert.equal(statements.length, 2);
 
     f.insert(parentTable, f.parent);
     f.insert(childTable, f.child);
@@ -561,6 +561,171 @@ test('R19 unrelated month does not block transaction', () => {
       f.snapshot().financialWrites.length,
       2
     );
+  } finally {
+    f.sqlite.close();
+  }
+});
+
+
+test('R23.1 empty evidence rejects newly inserted recurring parent without installments', () => {
+  const f = createEvidenceFixture();
+
+  try {
+    f.sqlite.exec(`DELETE FROM ${childTable}`);
+    f.sqlite.exec(`DELETE FROM ${parentTable}`);
+
+    const empty = f.prepareEvidence();
+
+    assert.equal(empty.length, 2);
+
+    f.insert(parentTable, {
+      ...f.parent,
+      recurring_deduction_id: 'r231-recurring-parent',
+    });
+
+    const before = f.snapshot();
+
+    assert.throws(
+      () => f.execute(empty),
+      /malformed JSON/i
+    );
+
+    assert.deepEqual(f.snapshot(), before);
+    assert.equal(f.snapshot().financialWrites.length, 0);
+  } finally {
+    f.sqlite.close();
+  }
+});
+
+test('R23.1 parent-only evidence permits unchanged recurring obligation', () => {
+  const f = createEvidenceFixture();
+
+  try {
+    f.sqlite.exec(`DELETE FROM ${childTable}`);
+    f.sqlite.exec(`DELETE FROM ${parentTable}`);
+
+    const parent = {
+      ...f.parent,
+      recurring_deduction_id: 'r231-recurring-parent',
+    };
+
+    f.insert(parentTable, parent);
+
+    const statements = buildExistingPayrollObligationEvidenceGuard({
+      salonId: parent.salon_id,
+      employeeId: parent.employee_id,
+      payrollMonth: parent.original_payroll_month,
+      obligations: [parent],
+      installments: [],
+    });
+
+    assert.equal(statements.length, 3);
+
+    f.execute(statements);
+
+    assert.equal(f.snapshot().financialWrites.length, 2);
+  } finally {
+    f.sqlite.close();
+  }
+});
+
+test('R23.1 parent-only evidence rejects deleted recurring obligation', () => {
+  const f = createEvidenceFixture();
+
+  try {
+    f.sqlite.exec(`DELETE FROM ${childTable}`);
+    f.sqlite.exec(`DELETE FROM ${parentTable}`);
+
+    const parent = {
+      ...f.parent,
+      recurring_deduction_id: 'r231-recurring-parent',
+    };
+
+    f.insert(parentTable, parent);
+
+    const statements = buildExistingPayrollObligationEvidenceGuard({
+      salonId: parent.salon_id,
+      employeeId: parent.employee_id,
+      payrollMonth: parent.original_payroll_month,
+      obligations: [parent],
+      installments: [],
+    });
+
+    f.sqlite.exec(`DELETE FROM ${parentTable}`);
+
+    const before = f.snapshot();
+
+    assert.throws(
+      () => f.execute(statements),
+      /malformed JSON/i
+    );
+
+    assert.deepEqual(f.snapshot(), before);
+    assert.equal(f.snapshot().financialWrites.length, 0);
+  } finally {
+    f.sqlite.close();
+  }
+});
+
+test('R23.1 parent-only evidence rejects changed remaining balance', () => {
+  const f = createEvidenceFixture();
+
+  try {
+    f.sqlite.exec(`DELETE FROM ${childTable}`);
+    f.sqlite.exec(`DELETE FROM ${parentTable}`);
+
+    const parent = {
+      ...f.parent,
+      recurring_deduction_id: 'r231-recurring-parent',
+    };
+
+    f.insert(parentTable, parent);
+
+    const statements = buildExistingPayrollObligationEvidenceGuard({
+      salonId: parent.salon_id,
+      employeeId: parent.employee_id,
+      payrollMonth: parent.original_payroll_month,
+      obligations: [parent],
+      installments: [],
+    });
+
+    f.sqlite.exec(`
+      UPDATE ${parentTable}
+         SET remaining_amount_halalas = remaining_amount_halalas - 1
+    `);
+
+    const before = f.snapshot();
+
+    assert.throws(
+      () => f.execute(statements),
+      /malformed JSON/i
+    );
+
+    assert.deepEqual(f.snapshot(), before);
+    assert.equal(f.snapshot().financialWrites.length, 0);
+  } finally {
+    f.sqlite.close();
+  }
+});
+
+test('R23.1 unrelated recurring parent does not block empty evidence', () => {
+  const f = createEvidenceFixture();
+
+  try {
+    f.sqlite.exec(`DELETE FROM ${childTable}`);
+    f.sqlite.exec(`DELETE FROM ${parentTable}`);
+
+    const statements = f.prepareEvidence();
+
+    f.insert(parentTable, {
+      ...f.parent,
+      employee_id: 'r231-unrelated-employee',
+      recurring_deduction_id: 'r231-unrelated-recurring',
+    });
+
+    f.execute(statements);
+
+    assert.equal(f.snapshot().financialWrites.length, 2);
   } finally {
     f.sqlite.close();
   }

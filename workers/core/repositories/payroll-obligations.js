@@ -1543,6 +1543,34 @@ export function buildExistingPayrollObligationEvidenceGuard(
     ),
   ];
 
+  statements.push(assertion(
+    `(SELECT COUNT(*)
+        FROM employee_payroll_obligations o
+       WHERE o.salon_id = ?
+         AND o.employee_id = ?
+         AND (
+           EXISTS (
+             SELECT 1
+               FROM employee_payroll_obligation_installments i
+              WHERE i.salon_id = o.salon_id
+                AND i.obligation_id = o.id
+                AND i.target_payroll_month = ?
+           )
+           OR (
+             o.recurring_deduction_id IS NOT NULL
+             AND o.original_payroll_month = ?
+           )
+         )
+     ) = ?`,
+    [
+      salonId,
+      employeeId,
+      payrollMonth,
+      payrollMonth,
+      obligations.length,
+    ]
+  ));
+
   for (const row of obligations) {
     validateExistingObligationEvidenceRow(
       row,
@@ -2095,15 +2123,21 @@ export async function readExistingPayrollObligationEvidence(
        FROM employee_payroll_obligations o
       WHERE o.salon_id = ?
         AND o.employee_id = ?
-        AND EXISTS (
-          SELECT 1
-            FROM employee_payroll_obligation_installments i
-           WHERE i.salon_id = o.salon_id
-             AND i.obligation_id = o.id
-             AND i.target_payroll_month = ?
+        AND (
+          EXISTS (
+            SELECT 1
+              FROM employee_payroll_obligation_installments i
+             WHERE i.salon_id = o.salon_id
+               AND i.obligation_id = o.id
+               AND i.target_payroll_month = ?
+          )
+          OR (
+            o.recurring_deduction_id IS NOT NULL
+            AND o.original_payroll_month = ?
+          )
         )
       ORDER BY o.id`,
-    [salonId, employeeId, targetMonth]
+    [salonId, employeeId, targetMonth, targetMonth]
   );
 
   const installments = await dbAll(
