@@ -2081,6 +2081,59 @@ export async function assertPayrollObligationSnapshotCurrent(db, salonId, entry)
 
 // Prepare canonical deductions and recurring mutations without persisting them.
 // The caller must execute the evidence guards and mutations in its transaction.
+export async function readExistingPayrollObligationEvidence(
+  db,
+  salonId,
+  employeeId,
+  payrollMonth
+) {
+  const targetMonth = payrollMonthValue(payrollMonth);
+
+  const obligations = await dbAll(
+    db,
+    `SELECT o.*
+       FROM employee_payroll_obligations o
+      WHERE o.salon_id = ?
+        AND o.employee_id = ?
+        AND EXISTS (
+          SELECT 1
+            FROM employee_payroll_obligation_installments i
+           WHERE i.salon_id = o.salon_id
+             AND i.obligation_id = o.id
+             AND i.target_payroll_month = ?
+        )
+      ORDER BY o.id`,
+    [salonId, employeeId, targetMonth]
+  );
+
+  const installments = await dbAll(
+    db,
+    `SELECT i.*
+       FROM employee_payroll_obligation_installments i
+       JOIN employee_payroll_obligations o
+         ON o.salon_id = i.salon_id
+        AND o.id = i.obligation_id
+      WHERE i.salon_id = ?
+        AND o.employee_id = ?
+        AND i.target_payroll_month = ?
+      ORDER BY i.id`,
+    [salonId, employeeId, targetMonth]
+  );
+
+  return Object.freeze({
+    salonId,
+    employeeId,
+    payrollMonth: targetMonth,
+    obligations: Object.freeze(
+      obligations.map(row => Object.freeze({ ...row }))
+    ),
+    installments: Object.freeze(
+      installments.map(row => Object.freeze({ ...row }))
+    ),
+  });
+}
+
+
 export async function preparePayrollObligationTransaction(
   db,
   salonId,
@@ -2095,6 +2148,16 @@ export async function preparePayrollObligationTransaction(
   const payrollMonth = payrollMonthValue(
     data.payrollMonth || data.payroll_month
   );
+
+  const existingEvidence = await readExistingPayrollObligationEvidence(
+    db,
+    salonId,
+    employeeId,
+    payrollMonth
+  );
+
+  const existingEvidenceGuard =
+    buildExistingPayrollObligationEvidenceGuard(existingEvidence);
 
   const recurring = await prepareRecurringPayrollObligations(
     db,
@@ -2138,8 +2201,11 @@ export async function preparePayrollObligationTransaction(
       payrollObligationDeductionTotal(obligationDeductions),
     recurring,
     evidenceGuard,
+    existingEvidence,
+    existingEvidenceGuard,
     statements: Object.freeze([
       ...evidenceGuard,
+      ...existingEvidenceGuard,
       ...recurring.statements,
     ]),
   });
