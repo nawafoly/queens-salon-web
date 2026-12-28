@@ -2168,6 +2168,225 @@ export async function readExistingPayrollObligationEvidence(
 }
 
 
+export function buildPreparedPayrollObligationSettlement(
+  existingEvidence,
+  recurring,
+  obligationDeductions
+) {
+  const stale = () => {
+    throw new AppError(
+      409,
+      'core_payroll:obligation_snapshot_stale'
+    );
+  };
+
+  const salonId = existingEvidence?.salonId;
+  const employeeId = existingEvidence?.employeeId;
+  const payrollMonth = existingEvidence?.payrollMonth;
+
+  if (
+    typeof salonId !== 'string' ||
+    !salonId.trim() ||
+    typeof employeeId !== 'string' ||
+    !employeeId.trim() ||
+    typeof payrollMonth !== 'string' ||
+    !/^\d{4}-(0[1-9]|1[0-2])$/.test(payrollMonth) ||
+    recurring?.salonId !== salonId ||
+    recurring?.employeeId !== employeeId ||
+    recurring?.payrollMonth !== payrollMonth ||
+    !Array.isArray(existingEvidence.obligations) ||
+    !Array.isArray(existingEvidence.installments) ||
+    !Array.isArray(recurring.recurringRows) ||
+    !Array.isArray(obligationDeductions)
+  ) {
+    stale();
+  }
+
+  const parents = new Map();
+  const installments = new Map();
+  const recurringParents = new Set();
+  const recurringIds = new Set();
+
+  for (const parent of existingEvidence.obligations) {
+    if (
+      !parent ||
+      typeof parent.id !== 'string' ||
+      !parent.id.trim() ||
+      parent.salon_id !== salonId ||
+      parent.employee_id !== employeeId ||
+      parents.has(parent.id)
+    ) {
+      stale();
+    }
+
+    parents.set(parent.id, parent);
+
+    if (
+      parent.recurring_deduction_id &&
+      parent.original_payroll_month === payrollMonth
+    ) {
+      recurringParents.add(parent.recurring_deduction_id);
+    }
+  }
+
+  for (const installment of existingEvidence.installments) {
+    if (
+      !installment ||
+      typeof installment.id !== 'string' ||
+      !installment.id.trim() ||
+      installment.salon_id !== salonId ||
+      installment.target_payroll_month !== payrollMonth ||
+      !parents.has(installment.obligation_id) ||
+      installments.has(installment.id)
+    ) {
+      stale();
+    }
+
+    installments.set(installment.id, installment);
+  }
+
+  const rows = [];
+
+  const append = (installment, parent) => {
+    if (
+      !Number.isSafeInteger(installment.amount_halalas) ||
+      installment.amount_halalas <= 0 ||
+      !Number.isSafeInteger(parent.remaining_amount_halalas) ||
+      parent.remaining_amount_halalas < installment.amount_halalas
+    ) {
+      stale();
+    }
+
+    rows.push(Object.freeze({
+      ...installment,
+      employee_id: employeeId,
+      parent_remaining: parent.remaining_amount_halalas,
+      parent_status: parent.status,
+    }));
+  };
+
+  for (const installment of installments.values()) {
+    const parent = parents.get(installment.obligation_id);
+
+    if (
+      installment.status === 'scheduled' &&
+      ['open', 'scheduled', 'partially_settled'].includes(parent.status)
+    ) {
+      append(installment, parent);
+    }
+  }
+
+  for (const source of recurring.recurringRows) {
+    if (
+      !source ||
+      typeof source.id !== 'string' ||
+      !source.id.trim() ||
+      source.salon_id !== salonId ||
+      source.employee_id !== employeeId ||
+      source.status !== 'active' ||
+      recurringIds.has(source.id) ||
+      !Number.isSafeInteger(source.amount_halalas) ||
+      source.amount_halalas <= 0
+    ) {
+      stale();
+    }
+
+    recurringIds.add(source.id);
+
+    if (recurringParents.has(source.id)) {
+      continue;
+    }
+
+    const obligationId = recurringObligationId(
+      salonId,
+      source.id,
+      payrollMonth
+    );
+
+    const installmentId = recurringInstallmentId(
+      salonId,
+      source.id,
+      payrollMonth
+    );
+
+    if (
+      parents.has(obligationId) ||
+      installments.has(installmentId)
+    ) {
+      stale();
+    }
+
+    append({
+      id: installmentId,
+      salon_id: salonId,
+      obligation_id: obligationId,
+      sequence_no: 1,
+      target_payroll_month: payrollMonth,
+      amount_halalas: source.amount_halalas,
+      status: 'scheduled',
+    }, {
+      remaining_amount_halalas: source.amount_halalas,
+      status: 'scheduled',
+    });
+  }
+
+  const rowIds = new Set();
+  const totalsByParent = new Map();
+
+  for (const row of rows) {
+    if (rowIds.has(row.id)) stale();
+    rowIds.add(row.id);
+
+    const total =
+      (totalsByParent.get(row.obligation_id) || 0) +
+      row.amount_halalas;
+
+    if (
+      !Number.isSafeInteger(total) ||
+      total > row.parent_remaining
+    ) {
+      stale();
+    }
+
+    totalsByParent.set(row.obligation_id, total);
+  }
+
+  const itemIds = new Set();
+
+  for (const item of obligationDeductions) {
+    const id = cleanText(
+      item?.installmentId ??
+      item?.installment_id ??
+      item?.sourceRef ??
+      item?.source_ref
+    );
+
+    if (!id || itemIds.has(id)) stale();
+    itemIds.add(id);
+  }
+
+  if (
+    rows.length !== obligationDeductions.length ||
+    JSON.stringify(
+      rows.map(row => itemKey({
+        installmentId: row.id,
+        amountHalalas: row.amount_halalas,
+      })).sort()
+    ) !== JSON.stringify(
+      obligationDeductions.map(itemKey).sort()
+    )
+  ) {
+    stale();
+  }
+
+  return Object.freeze({
+    salonId,
+    employeeId,
+    payrollMonth,
+    rows: Object.freeze(rows),
+  });
+}
+
 export async function preparePayrollObligationTransaction(
   db,
   salonId,
@@ -2225,10 +2444,18 @@ export async function preparePayrollObligationTransaction(
     ...obligationDeductions,
   ]);
 
+  const preparedSettlement =
+    buildPreparedPayrollObligationSettlement(
+      existingEvidence,
+      recurring,
+      obligationDeductions
+    );
+
   return Object.freeze({
     salonId,
     employeeId,
     payrollMonth,
+    preparedSettlement,
     deductions,
     obligationDeductions,
     obligationDeductionHalalas:
@@ -2277,8 +2504,38 @@ export async function payrollObligationPaidStatements(
   paidAt = nowIso(),
   options = {}
 ) {
-  await assertPayrollObligationSnapshotCurrent(db, salonId, entry);
+  const preparedSettlement = options.preparedSettlement;
+
+  if (preparedSettlement !== undefined) {
+    if (
+      options.atomicDirect !== true ||
+      options.requirePayrollPaid !== true ||
+      !preparedSettlement ||
+      preparedSettlement.salonId !== salonId ||
+      preparedSettlement.employeeId !== entry.employee_id ||
+      preparedSettlement.payrollMonth !== entry.payroll_month ||
+      !Array.isArray(preparedSettlement.rows)
+    ) {
+      throw new AppError(
+        409,
+        'core_payroll:obligation_snapshot_stale'
+      );
+    }
+  } else {
+    await assertPayrollObligationSnapshotCurrent(db, salonId, entry);
+  }
+
   const items = obligationItemsFromEntry(entry);
+
+  if (
+    preparedSettlement &&
+    preparedSettlement.rows.length !== items.length
+  ) {
+    throw new AppError(
+      409,
+      'core_payroll:obligation_snapshot_stale'
+    );
+  }
   if (!items.length) return [];
   const installmentIds = Array.from(
     new Set(
@@ -2297,7 +2554,9 @@ export async function payrollObligationPaidStatements(
   if (!installmentIds.length) return [];
 
   const placeholders = installmentIds.map(() => '?').join(',');
-  const rows = await dbAll(
+  const rows = preparedSettlement
+    ? preparedSettlement.rows
+    : await dbAll(
     db,
     `SELECT i.*, o.employee_id, o.remaining_amount_halalas AS parent_remaining, o.status AS parent_status
        FROM employee_payroll_obligation_installments i
@@ -2306,6 +2565,77 @@ export async function payrollObligationPaidStatements(
       WHERE i.salon_id = ? AND i.id IN (${placeholders})`,
     [salonId, ...installmentIds]
   );
+  if (preparedSettlement) {
+    const expectedIds = new Set(installmentIds);
+    const seenIds = new Set();
+
+    for (const row of rows) {
+      if (
+        !row ||
+        row.salon_id !== salonId ||
+        row.employee_id !== entry.employee_id ||
+        row.target_payroll_month !== entry.payroll_month ||
+        typeof row.id !== 'string' ||
+        !expectedIds.has(row.id) ||
+        seenIds.has(row.id) ||
+        typeof row.obligation_id !== 'string' ||
+        !row.obligation_id.trim() ||
+        !Number.isSafeInteger(row.amount_halalas) ||
+        row.amount_halalas <= 0 ||
+        !Number.isSafeInteger(row.parent_remaining) ||
+        row.parent_remaining < row.amount_halalas ||
+        !['open', 'scheduled', 'partially_settled'].includes(
+          row.parent_status
+        )
+      ) {
+        throw new AppError(
+          409,
+          'core_payroll:obligation_snapshot_stale'
+        );
+      }
+
+      seenIds.add(row.id);
+    }
+
+    const parentEvidence = new Map();
+
+    for (const row of rows) {
+      const previous = parentEvidence.get(row.obligation_id);
+
+      if (
+        previous &&
+        (
+          previous.remaining !== row.parent_remaining ||
+          previous.status !== row.parent_status
+        )
+      ) {
+        throw new AppError(
+          409,
+          'core_payroll:obligation_snapshot_stale'
+        );
+      }
+
+      const total =
+        (previous?.total || 0) + row.amount_halalas;
+
+      if (
+        !Number.isSafeInteger(total) ||
+        total > row.parent_remaining
+      ) {
+        throw new AppError(
+          409,
+          'core_payroll:obligation_deduction_mismatch'
+        );
+      }
+
+      parentEvidence.set(row.obligation_id, {
+        remaining: row.parent_remaining,
+        status: row.parent_status,
+        total,
+      });
+    }
+  }
+
   if (rows.length !== installmentIds.length) {
     throw new AppError(
       409,

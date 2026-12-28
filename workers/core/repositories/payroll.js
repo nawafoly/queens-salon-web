@@ -69,10 +69,12 @@ import {
   withoutPayrollObligationDeductionItems,
 } from '../../../src/helpers/hr/payrollObligationPolicy.js';
 import {
+  prepareTargetBonusToPayrollData,
   applyTargetBonusToPayrollData,
 
 } from './employee-targets.js';
 import {
+  preparePayrollObligationTransaction,
   assertPayrollObligationSnapshotCurrent,
   canonicalizePayrollObligationDeductions,
   createCanonicalAttendanceDeductionObligation,
@@ -3621,11 +3623,40 @@ export async function upsertPayrollEntry(db, salonId, data, actor = {}, options 
   let targetBonus = null;
   if (!['approved', 'paid'].includes(cleanText(existing?.status || '')) && data.skipTargetBonus !== true) {
     try {
-      targetBonus = await applyTargetBonusToPayrollData(db, salonId, {
+      const targetData = {
         ...data,
         employeeId,
         payrollMonth,
-      }, actor);
+      };
+
+      if (
+        options.previewOnly === true &&
+        options.prepareTargetBonus === true
+      ) {
+        targetBonus = await prepareTargetBonusToPayrollData(
+          db,
+          salonId,
+          targetData,
+          actor,
+          existing?.id || null
+        );
+
+        if (typeof options.onPreparedTargetBonus !== 'function') {
+          throw new AppError(
+            409,
+            'core_payroll:approval_concurrent_mutation'
+          );
+        }
+
+        options.onPreparedTargetBonus(targetBonus);
+      } else {
+        targetBonus = await applyTargetBonusToPayrollData(
+          db,
+          salonId,
+          targetData,
+          actor
+        );
+      }
       data = {
         ...data,
         additions: targetBonus.additions,
@@ -3703,11 +3734,13 @@ export async function upsertPayrollEntry(db, salonId, data, actor = {}, options 
       );
 
   const previewObligationDeductions = options.previewOnly === true
-    ? await listPayrollObligationDeductions(
-        db,
-        salonId,
-        { employeeId, payrollMonth }
-      )
+    ? options.preparedObligations
+      ? options.preparedObligations.obligationDeductions
+      : await listPayrollObligationDeductions(
+          db,
+          salonId,
+          { employeeId, payrollMonth }
+        )
     : [];
 
   const canonicalNonCarryoverDeductions =
@@ -5278,12 +5311,15 @@ async function appendAtomicPayrollTargetApproval(
   actor,
   now,
   statements,
-  guardIds
+  guardIds,
+  preparedSummary = null
 ) {
   let summaries;
 
   try {
-    summaries = await dbAll(
+    summaries = preparedSummary
+      ? [preparedSummary]
+      : await dbAll(
       db,
       `SELECT *
          FROM employee_target_period_summaries
@@ -5341,6 +5377,9 @@ async function appendAtomicPayrollTargetApproval(
     : null;
 
   if (
+    summary.salon_id !== salonId ||
+    summary.employee_id !== entry.employee_id ||
+    summary.payroll_entry_id !== entry.id ||
     bonus !== itemBonus ||
     (items.length && itemReference !== summary.id) ||
     cleanText(summary.payroll_month) !== cleanText(entry.payroll_month) ||
@@ -5523,7 +5562,24 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
   // Approval is a hard authority boundary: refresh every derived financial and
   // attendance field from canonical Core D1 immediately before locking. Browser
   // snapshots are never sufficient evidence for approval.
-  existing = await upsertPayrollEntry(db, salonId, {
+  const originalPayrollRow = existing;
+  const preparationDb = createPayrollPreparationReadOnlyDb(db);
+
+  const preparedObligations =
+    await preparePayrollObligationTransaction(
+      preparationDb,
+      salonId,
+      {
+        employeeId: existing.employee_id,
+        payrollMonth: existing.payroll_month,
+        deductions: parseJsonArray(existing.deductions_json),
+      },
+      actor
+    );
+
+  let preparedTargetBonus = null;
+
+  const calculatedPayrollRow = await upsertPayrollEntry(preparationDb, salonId, {
     ...existing,
     id: existing.id,
     employeeId: existing.employee_id,
@@ -5540,7 +5596,23 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
       byEmail: optionalText(actor.email) || null,
       at: nowIso(),
     }),
-  }, actor, { ...options, requireApprovalReadiness: true });
+  }, actor, {
+    ...options,
+    previewOnly: true,
+    preparedObligations,
+    prepareTargetBonus: true,
+    onPreparedTargetBonus(prepared) {
+      preparedTargetBonus = prepared;
+    },
+    requireApprovalReadiness: true,
+  });
+
+  const preparedDraft = prepareAtomicPayrollApprovalDraft(
+    originalPayrollRow,
+    calculatedPayrollRow
+  );
+
+  existing = preparedDraft.calculatedRow;
 
   await assertPayrollApprovalReady(
     db,
@@ -5581,9 +5653,83 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
   const snapshotGuardId =
     generatedId('payroll_approval_snapshot_guard');
 
-  const guardIds = [transitionGuardId, snapshotGuardId];
+  const draftGuardId =
+    generatedId('payroll_atomic_draft_guard');
+
+  const guardIds = [
+    draftGuardId,
+    transitionGuardId,
+    snapshotGuardId,
+  ];
+
+  const preparedTargetStatements = [];
+
+  if (preparedTargetBonus) {
+    const {
+      ledgerMutation,
+      targetSnapshot,
+      evidenceGuard,
+    } = preparedTargetBonus;
+
+    if (
+      !ledgerMutation ||
+      !Array.isArray(ledgerMutation.statements) ||
+      !targetSnapshot?.row ||
+      !targetSnapshot?.mutation ||
+      typeof targetSnapshot.mutation.sql !== 'string' ||
+      !Array.isArray(targetSnapshot.mutation.params) ||
+      typeof evidenceGuard?.sql !== 'string' ||
+      !Array.isArray(evidenceGuard.params) ||
+      targetSnapshot.row.salon_id !== salonId ||
+      targetSnapshot.row.employee_id !== existing.employee_id ||
+      targetSnapshot.row.payroll_month !== existing.payroll_month ||
+      targetSnapshot.row.payroll_entry_id !== existing.id
+    ) {
+      throw new AppError(
+        409,
+        'core_payroll:target_evidence_incomplete'
+      );
+    }
+
+    preparedTargetStatements.push({
+      sql: `SELECT CASE
+              WHEN (${evidenceGuard.sql}) THEN 1
+              ELSE json_extract(
+                'PAYROLL_TARGET_EVIDENCE_CONFLICT',
+                '$.value'
+              )
+            END AS asserted`,
+      params: [...evidenceGuard.params],
+    });
+
+    preparedTargetStatements.push(
+      ...ledgerMutation.statements,
+      targetSnapshot.mutation
+    );
+
+    const targetMutationGuardId =
+      generatedId('payroll_target_mutation_guard');
+
+    guardIds.push(targetMutationGuardId);
+
+    preparedTargetStatements.push(
+      buildPayrollApprovalTransactionAssertion(
+        salonId,
+        existing.id,
+        targetMutationGuardId
+      )
+    );
+  }
 
   const statements = [
+    ...preparedObligations.statements,
+    ...preparedTargetStatements,
+    preparedDraft.mutation,
+    buildPayrollApprovalTransactionAssertion(
+      salonId,
+      existing.id,
+      draftGuardId
+    ),
     {
       sql: `UPDATE payroll_entries
          SET status = 'approved',
@@ -5619,13 +5765,14 @@ export async function approvePayrollEntry(db, salonId, id, actor = {}, options =
   ];
 
   await appendAtomicPayrollTargetApproval(
-    db,
+    preparationDb,
     salonId,
     existing,
     actor,
     now,
     statements,
-    guardIds
+    guardIds,
+    preparedTargetBonus?.targetSnapshot?.row || null
   );
 
   appendAtomicPayrollCarryoverApproval(salonId,existing,now,statements,guardIds);
