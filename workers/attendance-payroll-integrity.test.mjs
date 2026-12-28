@@ -3415,3 +3415,169 @@ for (const failure of [
     }
   );
 }
+
+// V77-R43-PREVIEW-INTEGRATION
+
+
+async function v77R43DatabaseSnapshot(database) {
+  async function readRows(sql) {
+    const response = await database.prepare(sql).all();
+
+    const rows = Array.isArray(response)
+      ? response
+      : response?.results;
+
+    assert.ok(
+      Array.isArray(rows),
+      'Expected D1 result rows for: ' + sql
+    );
+
+    return rows;
+  }
+
+  const tables = await readRows(`
+    SELECT name
+    FROM sqlite_master
+    WHERE type = 'table'
+      AND name NOT LIKE 'sqlite_%'
+    ORDER BY name
+  `);
+
+  assert.ok(
+    tables.length > 0,
+    'Database snapshot must contain tables'
+  );
+
+  const result = {};
+
+  for (const { name } of tables) {
+    assert.equal(typeof name, 'string');
+
+    const quoted = '"' + name.replaceAll('"', '""') + '"';
+
+    const rows = await readRows(
+      `SELECT * FROM ${quoted}`
+    );
+
+    result[name] = rows
+      .map(row => JSON.stringify(row))
+      .sort();
+  }
+
+  return result;
+}
+
+
+test('V77 R43 new payroll preview leaves both databases unchanged', async t => {
+  const { attendance, core } = await fixture(t);
+  const options = { externalAttendanceDb: attendance };
+
+  const response = await adjust(attendance, core, {
+    checkInTime: '08:00',
+    checkOutTime: '16:00',
+    operationId: 'v77-r43-new-preview',
+  });
+
+  assert.equal(response.status, 200, await response.clone().text());
+
+  const beforeCore = await v77R43DatabaseSnapshot(core);
+  const beforeAttendance = await v77R43DatabaseSnapshot(attendance);
+
+  const result = await previewPayrollEntry(
+    core,
+    'main',
+    {
+      employeeId: 'test-employee',
+      payrollMonth: '2026-08',
+      skipTargetBonus: true,
+    },
+    actor,
+    options
+  );
+
+  assert.ok(result);
+
+  assert.deepEqual(
+    await v77R43DatabaseSnapshot(core),
+    beforeCore,
+    'Preview must not create or modify core records'
+  );
+
+  assert.deepEqual(
+    await v77R43DatabaseSnapshot(attendance),
+    beforeAttendance,
+    'Preview must not modify attendance records'
+  );
+});
+
+test('V77 R43 existing draft preview leaves both databases unchanged', async t => {
+  const { attendance, core, options, entry } =
+    await v77R35ApprovalFixture(t, 'r43-existing-preview');
+
+  const beforeCore = await v77R43DatabaseSnapshot(core);
+  const beforeAttendance = await v77R43DatabaseSnapshot(attendance);
+
+  const result = await previewPayrollEntry(
+    core,
+    'main',
+    {
+      id: entry.id,
+      employeeId: 'test-employee',
+      payrollMonth: '2026-08',
+      skipTargetBonus: true,
+    },
+    actor,
+    options
+  );
+
+  assert.ok(result);
+
+  assert.deepEqual(await v77R43DatabaseSnapshot(core), beforeCore);
+  assert.deepEqual(
+    await v77R43DatabaseSnapshot(attendance),
+    beforeAttendance
+  );
+
+  const persisted = await core.prepare(
+    'SELECT status FROM payroll_entries WHERE id = ?'
+  ).bind(entry.id).first();
+
+  assert.equal(persisted.status, 'draft');
+});
+
+test('V77 R43 repeated previews do not accumulate financial writes', async t => {
+  const { attendance, core, options, entry } =
+    await v77R35ApprovalFixture(t, 'r43-repeated-preview');
+
+  const beforeCore = await v77R43DatabaseSnapshot(core);
+  const beforeAttendance = await v77R43DatabaseSnapshot(attendance);
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await previewPayrollEntry(
+      core,
+      'main',
+      {
+        id: entry.id,
+        employeeId: 'test-employee',
+        payrollMonth: '2026-08',
+        skipTargetBonus: true,
+      },
+      actor,
+      options
+    );
+
+    assert.ok(result);
+
+    assert.deepEqual(
+      await v77R43DatabaseSnapshot(core),
+      beforeCore,
+      `Core changed during preview ${attempt + 1}`
+    );
+
+    assert.deepEqual(
+      await v77R43DatabaseSnapshot(attendance),
+      beforeAttendance,
+      `Attendance changed during preview ${attempt + 1}`
+    );
+  }
+});
