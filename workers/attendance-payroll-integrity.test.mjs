@@ -3232,3 +3232,186 @@ test("V7.6 payroll policy changed between review and commit rolls back the payme
   assert.equal(current.paid_at,null);
   assert.equal((await core.prepare("SELECT COUNT(*) n FROM payroll_approval_snapshots WHERE payroll_entry_id=?").bind(draft.id).first()).n,0);
 });
+
+
+// V77-R35-ATOMIC-RUNTIME
+
+function v77R35DatabaseSnapshot(database) {
+  const tables = database.prepare(`
+    SELECT name
+    FROM sqlite_master
+    WHERE type = 'table'
+      AND name NOT LIKE 'sqlite_%'
+    ORDER BY name
+  `).all();
+
+  const result = {};
+
+  for (const { name } of tables) {
+    const quoted = '"' + name.replaceAll('"', '""') + '"';
+
+    result[name] = database
+      .prepare(`SELECT * FROM ${quoted}`)
+      .all()
+      .map(row => JSON.stringify(row))
+      .sort();
+  }
+
+  return result;
+}
+
+async function v77R35ApprovalFixture(t, suffix) {
+  const { attendance, core } = await fixture(t);
+  const options = { externalAttendanceDb: attendance };
+
+  const response = await adjust(attendance, core, {
+    checkInTime: '08:00',
+    checkOutTime: '16:00',
+    operationId: 'v77-r35-' + suffix,
+  });
+
+  assert.equal(response.status, 200, await response.clone().text());
+
+  const entry = await upsertPayrollEntry(
+    core,
+    'main',
+    {
+      id: 'test-payroll',
+      employeeId: 'test-employee',
+      payrollMonth: '2026-08',
+      skipTargetBonus: true,
+    },
+    actor,
+    options
+  );
+
+  const row = await core.prepare(
+    'SELECT * FROM payroll_entries WHERE id = ?'
+  ).bind(entry.id).first();
+
+  assert.ok(row);
+  assert.equal(row.status, 'draft');
+
+  return { attendance, core, options, entry };
+}
+
+test('V77 R35 real approval creates exactly one approval snapshot', async t => {
+  const { core, options, entry } =
+    await v77R35ApprovalFixture(t, 'success');
+
+  await approvePayrollEntry(
+    core, 'main', entry.id, actor, options
+  );
+
+  const approved = await core.prepare(
+    'SELECT * FROM payroll_entries WHERE id = ?'
+  ).bind(entry.id).first();
+
+  assert.equal(approved.status, 'approved');
+
+  const snapshots = await core.prepare(`
+    SELECT COUNT(*) AS n
+    FROM payroll_approval_snapshots
+    WHERE payroll_entry_id = ?
+  `).bind(entry.id).first();
+
+  assert.equal(snapshots.n, 1);
+
+  const beforeRetry = v77R35DatabaseSnapshot(core.database);
+
+  await approvePayrollEntry(
+    core, 'main', entry.id, actor, options
+  );
+
+  assert.deepEqual(
+    v77R35DatabaseSnapshot(core.database),
+    beforeRetry,
+    'Repeated approval must not create financial mutations'
+  );
+
+  console.log('V77_R35_APPROVAL_IDEMPOTENCY_PASS');
+});
+
+for (const failure of [
+  {
+    name: 'approval-transition',
+    trigger: `
+      CREATE TRIGGER v77_r35_forced_failure
+      BEFORE UPDATE OF status ON payroll_entries
+      WHEN NEW.status = 'approved'
+      BEGIN
+        SELECT RAISE(ABORT, 'V77_R35_FORCED_FAILURE');
+      END;
+    `,
+  },
+  {
+    name: 'approval-snapshot',
+    trigger: `
+      CREATE TRIGGER v77_r35_forced_failure
+      BEFORE INSERT ON payroll_approval_snapshots
+      BEGIN
+        SELECT RAISE(ABORT, 'V77_R35_FORCED_FAILURE');
+      END;
+    `,
+  },
+]) {
+  test(
+    'V77 R35 real approval full rollback: ' + failure.name,
+    async t => {
+      const { attendance, core, options, entry } =
+        await v77R35ApprovalFixture(t, failure.name);
+
+      core.database.exec(failure.trigger);
+
+      const beforeCore =
+        v77R35DatabaseSnapshot(core.database);
+
+      const beforeAttendance =
+        v77R35DatabaseSnapshot(attendance.database);
+
+      await assert.rejects(
+        () => approvePayrollEntry(
+          core, 'main', entry.id, actor, options
+        ),
+        /V77_R35_FORCED_FAILURE/
+      );
+
+      assert.deepEqual(
+        v77R35DatabaseSnapshot(core.database),
+        beforeCore,
+        'Core database must fully roll back'
+      );
+
+      assert.deepEqual(
+        v77R35DatabaseSnapshot(attendance.database),
+        beforeAttendance,
+        'Attendance database must remain unchanged'
+      );
+
+      const current = await core.prepare(
+        'SELECT status FROM payroll_entries WHERE id = ?'
+      ).bind(entry.id).first();
+
+      assert.equal(current.status, 'draft');
+
+      core.database.exec(
+        'DROP TRIGGER v77_r35_forced_failure'
+      );
+
+      await approvePayrollEntry(
+        core, 'main', entry.id, actor, options
+      );
+
+      const recovered = await core.prepare(
+        'SELECT status FROM payroll_entries WHERE id = ?'
+      ).bind(entry.id).first();
+
+      assert.equal(recovered.status, 'approved');
+
+      console.log(
+        'V77_R35_FULL_ROLLBACK_PASS:',
+        failure.name
+      );
+    }
+  );
+}
