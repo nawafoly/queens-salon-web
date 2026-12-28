@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 
 import {
   prepareRecurringPayrollObligations,
+  preparePayrollObligationTransaction,
+  listPayrollObligationDeductions,
   materializeRecurringPayrollObligations,
 } from './core/repositories/payroll-obligations.js';
 
@@ -810,5 +812,290 @@ test('R11 materialization rejects unknown concurrent payroll status', async () =
       ),
       'unknown_payroll_status'
     );
+  });
+});
+
+
+// A2.11-R14 transaction preparation tests
+
+async function prepareTransaction(f, data = {}) {
+  const before = f.snapshot();
+  const writes = f.stats.writes;
+  const batches = f.stats.batches;
+
+  const result = await preparePayrollObligationTransaction(
+    f.db,
+    SALON,
+    {
+      employeeId: EMPLOYEE,
+      payrollMonth: MONTH,
+      deductions: [],
+      ...data,
+    }
+  );
+
+  assert.deepEqual(f.snapshot(), before);
+  assert.equal(f.stats.writes, writes);
+  assert.equal(f.stats.batches, batches);
+
+  return result;
+}
+
+function financialIdentity(items) {
+  return items.map(item => ({
+    id: item.id,
+    amountHalalas: item.amountHalalas,
+  })).sort((a, b) =>
+    String(a.id).localeCompare(String(b.id))
+  );
+}
+
+test('R14 empty preparation performs no writes', async () => {
+  await withFixture(async f => {
+    const result = await prepareTransaction(f);
+
+    assert.equal(result.obligationDeductions.length, 0);
+    assert.equal(result.obligationDeductionHalalas, 0);
+    assert.equal(result.recurring.statements.length, 0);
+    assert.ok(result.evidenceGuard.length > 0);
+    assert.ok(result.statements.length > 0);
+
+    f.execute(result.statements);
+
+    assert.equal(f.snapshot().obligations.length, 0);
+    assert.equal(f.snapshot().installments.length, 0);
+  });
+});
+
+test('R14 recurring preparation preserves exact financial amount', async () => {
+  await withFixture(async f => {
+    f.addRecurring({ amount: 12500 });
+
+    const result = await prepareTransaction(f);
+
+    assert.equal(result.obligationDeductions.length, 1);
+    assert.equal(result.obligationDeductionHalalas, 12500);
+    assert.equal(result.recurring.statements.length, 2);
+
+    f.execute(result.statements);
+
+    const state = f.snapshot();
+
+    assert.equal(state.obligations.length, 1);
+    assert.equal(state.installments.length, 1);
+    assert.equal(state.installments[0].amount_halalas, 12500);
+  });
+});
+
+test('R14 predicted deductions match persisted deductions', async () => {
+  await withFixture(async f => {
+    f.addRecurring({ amount: 12500 });
+
+    const result = await prepareTransaction(f);
+
+    f.execute(result.statements);
+
+    const persisted = await listPayrollObligationDeductions(
+      f.db,
+      SALON,
+      {
+        employeeId: EMPLOYEE,
+        payrollMonth: MONTH,
+      }
+    );
+
+    assert.deepEqual(
+      financialIdentity(result.obligationDeductions),
+      financialIdentity(persisted)
+    );
+  });
+});
+
+test('R14 multiple recurring deductions preserve exact total', async () => {
+  await withFixture(async f => {
+    f.addRecurring({ id: 'recurring-a', amount: 12500 });
+    f.addRecurring({ id: 'recurring-b', amount: 7500 });
+
+    const result = await prepareTransaction(f);
+
+    assert.equal(result.obligationDeductions.length, 2);
+    assert.equal(result.obligationDeductionHalalas, 20000);
+
+    f.execute(result.statements);
+
+    assert.equal(
+      f.snapshot().installments.reduce(
+        (sum, row) => sum + row.amount_halalas,
+        0
+      ),
+      20000
+    );
+  });
+});
+
+test('R14 preserves independent manual deductions', async () => {
+  await withFixture(async f => {
+    f.addRecurring();
+
+    const manual = {
+      id: 'manual-a',
+      source: 'manual',
+      label: 'Manual deduction',
+      amountHalalas: 3000,
+    };
+
+    const result = await prepareTransaction(f, {
+      deductions: [manual],
+    });
+
+    assert.equal(result.deductions.length, 2);
+    assert.deepEqual(result.deductions[0], manual);
+    assert.equal(result.obligationDeductionHalalas, 12500);
+  });
+});
+
+test('R14 removes previously submitted canonical obligation duplicates', async () => {
+  await withFixture(async f => {
+    f.addRecurring();
+
+    const first = await prepareTransaction(f);
+
+    const second = await prepareTransaction(f, {
+      deductions: first.deductions,
+    });
+
+    assert.equal(second.deductions.length, 1);
+    assert.equal(second.obligationDeductionHalalas, 12500);
+
+    assert.deepEqual(
+      financialIdentity(first.deductions),
+      financialIdentity(second.deductions)
+    );
+  });
+});
+
+test('R14 existing materialized obligation is not counted twice', async () => {
+  await withFixture(async f => {
+    f.addRecurring();
+
+    const first = await prepareTransaction(f);
+    f.execute(first.statements);
+
+    const before = f.snapshot();
+    const second = await prepareTransaction(f);
+
+    assert.equal(second.obligationDeductions.length, 1);
+    assert.equal(second.obligationDeductionHalalas, 12500);
+
+    f.execute(second.statements);
+
+    assert.deepEqual(f.snapshot(), before);
+  });
+});
+
+test('R14 excludes unrelated employees and salons', async () => {
+  await withFixture(async f => {
+    f.addRecurring();
+
+    f.addRecurring({
+      id: 'other-employee',
+      employeeId: 'employee-b',
+      amount: 999999,
+    });
+
+    f.addRecurring({
+      id: 'other-salon',
+      salonId: 'salon-b',
+      amount: 999999,
+    });
+
+    const result = await prepareTransaction(f);
+
+    assert.equal(result.obligationDeductions.length, 1);
+    assert.equal(result.obligationDeductionHalalas, 12500);
+  });
+});
+
+test('R14 rejects changed recurring amount before transaction', async () => {
+  await withFixture(async f => {
+    f.addRecurring();
+
+    const result = await prepareTransaction(f);
+
+    f.sqlite.prepare(`
+      UPDATE employee_recurring_deductions
+      SET amount_halalas = 30000
+      WHERE id = ?
+    `).run('recurring-a');
+
+    const before = f.snapshot();
+
+    assert.throws(
+      () => f.execute(result.statements),
+      /malformed JSON/i
+    );
+
+    assert.deepEqual(f.snapshot(), before);
+  });
+});
+
+test('R14 rejects new recurring source after empty preparation', async () => {
+  await withFixture(async f => {
+    const result = await prepareTransaction(f);
+
+    f.addRecurring();
+
+    const before = f.snapshot();
+
+    assert.throws(
+      () => f.execute(result.statements),
+      /malformed JSON/i
+    );
+
+    assert.deepEqual(f.snapshot(), before);
+  });
+});
+
+test('R14 rolls back all mutations when installment insertion fails', async () => {
+  await withFixture(async f => {
+    f.addRecurring();
+
+    const result = await prepareTransaction(f);
+    const before = f.snapshot();
+
+    f.sqlite.exec(`
+      CREATE TRIGGER r14_reject_installment
+      BEFORE INSERT ON employee_payroll_obligation_installments
+      BEGIN
+        SELECT RAISE(ABORT, 'R14_INSTALLMENT_FAILURE');
+      END;
+    `);
+
+    assert.throws(
+      () => f.execute(result.statements),
+      /R14_INSTALLMENT_FAILURE/
+    );
+
+    assert.deepEqual(f.snapshot(), before);
+  });
+});
+
+test('R14 prepared transaction is immutable', async () => {
+  await withFixture(async f => {
+    f.addRecurring();
+
+    const result = await prepareTransaction(f);
+
+    assert.ok(Object.isFrozen(result));
+    assert.ok(Object.isFrozen(result.deductions));
+    assert.ok(Object.isFrozen(result.obligationDeductions));
+    assert.ok(Object.isFrozen(result.obligationDeductions[0]));
+    assert.ok(Object.isFrozen(result.statements));
+    assert.ok(Object.isFrozen(result.evidenceGuard));
+    assert.ok(Object.isFrozen(result.recurring));
+
+    assert.throws(() => {
+      result.obligationDeductions[0].amountHalalas = 999999;
+    }, TypeError);
   });
 });

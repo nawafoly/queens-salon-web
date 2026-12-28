@@ -1853,6 +1853,73 @@ export async function assertPayrollObligationSnapshotCurrent(db, salonId, entry)
   return true;
 }
 
+
+// Prepare canonical deductions and recurring mutations without persisting them.
+// The caller must execute the evidence guards and mutations in its transaction.
+export async function preparePayrollObligationTransaction(
+  db,
+  salonId,
+  data,
+  actor = {}
+) {
+  const employeeId = requiredId(
+    data.employeeId || data.employee_id,
+    'employeeId'
+  );
+
+  const payrollMonth = payrollMonthValue(
+    data.payrollMonth || data.payroll_month
+  );
+
+  const recurring = await prepareRecurringPayrollObligations(
+    db,
+    salonId,
+    employeeId,
+    payrollMonth,
+    actor
+  );
+
+  const evidenceGuard = buildRecurringPayrollEvidenceGuard(recurring);
+
+  const canonical = await listPayrollObligationDeductions(
+    db,
+    salonId,
+    { employeeId, payrollMonth }
+  );
+
+  const submitted = Array.isArray(data.deductions)
+    ? data.deductions
+    : Array.isArray(data.salaryDeductions)
+      ? data.salaryDeductions
+      : [];
+
+  const obligationDeductions = Object.freeze(
+    canonical.map(item => Object.freeze({ ...item }))
+  );
+
+  const deductions = Object.freeze([
+    ...withoutPayrollObligationDeductionItems(submitted)
+      .map(item => Object.freeze({ ...item })),
+    ...obligationDeductions,
+  ]);
+
+  return Object.freeze({
+    salonId,
+    employeeId,
+    payrollMonth,
+    deductions,
+    obligationDeductions,
+    obligationDeductionHalalas:
+      payrollObligationDeductionTotal(obligationDeductions),
+    recurring,
+    evidenceGuard,
+    statements: Object.freeze([
+      ...evidenceGuard,
+      ...recurring.statements,
+    ]),
+  });
+}
+
 export async function canonicalizePayrollObligationDeductions(db, salonId, data, actor = {}) {
   const employeeId = requiredId(data.employeeId || data.employee_id, 'employeeId');
   const payrollMonth = payrollMonthValue(data.payrollMonth || data.payroll_month);
