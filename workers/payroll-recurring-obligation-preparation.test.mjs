@@ -149,11 +149,16 @@ test('legacy materialization delegates to preparation authority', () => {
   );
 });
 
-test('legacy materialization executes prepared statements', () => {
+test('materialization executes evidence guard and mutations atomically', () => {
   assert.ok(
     persisted.includes(
-      'await dbBatch(db, prepared.statements)'
+      'buildRecurringPayrollEvidenceGuard(prepared)'
     )
+  );
+
+  assert.match(
+    persisted,
+    /await dbBatch\(db,\s*\[\s*\.\.\.evidenceGuard,\s*\.\.\.prepared\.statements,?\s*\]\)/
   );
 });
 

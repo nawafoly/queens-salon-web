@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import {
   prepareRecurringPayrollObligations,
+  materializeRecurringPayrollObligations,
 } from './core/repositories/payroll-obligations.js';
 
 const SALON = 'salon-a';
@@ -35,6 +36,11 @@ function fixture() {
       title TEXT NOT NULL,
       deduction_kind TEXT NOT NULL,
       amount_halalas INTEGER NOT NULL,
+      cadence TEXT NOT NULL DEFAULT 'monthly',
+      source_type TEXT NOT NULL DEFAULT 'manual',
+      source_ref TEXT,
+      updated_by_uid TEXT,
+      updated_by_email TEXT,
       reason TEXT NOT NULL,
       note TEXT,
       created_by_uid TEXT,
@@ -115,8 +121,12 @@ function fixture() {
     batches: 0,
   };
 
+  let beforeBatch = null;
+
   function wrap(sql, params = []) {
     return {
+      sql,
+      params,
       bind(...values) {
         return wrap(sql, values);
       },
@@ -149,9 +159,16 @@ function fixture() {
       return wrap(sql);
     },
 
-    async batch() {
+    async batch(statements) {
       stats.batches++;
-      throw new Error('UNEXPECTED_PREPARATION_BATCH');
+
+      if (beforeBatch) {
+        const hook = beforeBatch;
+        beforeBatch = null;
+        hook(sqlite);
+      }
+
+      return execute(statements);
     },
   };
 
@@ -233,9 +250,25 @@ function fixture() {
     sqlite.exec('BEGIN');
 
     try {
-      const results = statements.map(statement =>
-        sqlite.prepare(statement.sql).run(...statement.params)
-      );
+      const results = statements.map(statement => {
+        const query = sqlite.prepare(statement.sql);
+
+        if (/^\s*SELECT\b/i.test(statement.sql)) {
+          return {
+            success: true,
+            results: query.all(...statement.params),
+            meta: { changes: 0 },
+          };
+        }
+
+        const result = query.run(...statement.params);
+
+        return {
+          success: true,
+          results: [],
+          meta: { changes: Number(result.changes) },
+        };
+      });
 
       sqlite.exec('COMMIT');
       return results;
@@ -247,7 +280,11 @@ function fixture() {
 
   return {
     sqlite,
+    db,
     stats,
+    setBeforeBatch(hook) {
+      beforeBatch = hook;
+    },
     addRecurring,
     snapshot,
     prepare,
@@ -495,58 +532,45 @@ test('failed installment creation rolls back parent obligation', async () => {
 });
 
 
-// A2.11-R8 concurrency diagnostics
+// A2.11-R11 mandatory concurrency protection
 
-async function inspectConcurrentMutation(
-  f,
-  mutate,
-  scenario
-) {
+async function inspectConcurrentMutation(f, mutate, scenario) {
   f.addRecurring({ amount: 12500 });
 
-  const prepared = await f.prepare();
+  let beforeExecution;
 
-  mutate(f.sqlite);
+  f.setBeforeBatch(sqlite => {
+    mutate(sqlite);
+    beforeExecution = f.snapshot();
+  });
 
-  const beforeExecution = f.snapshot();
+  await assert.rejects(
+    () => materializeRecurringPayrollObligations(
+      f.db,
+      SALON,
+      EMPLOYEE,
+      MONTH
+    ),
+    /malformed JSON/i,
+    scenario
+  );
 
-  let rejected = false;
-  let rejection = null;
+  assert.ok(beforeExecution, 'Concurrency hook must execute');
+  assert.equal(f.stats.batches, 1);
 
-  try {
-    f.execute(prepared.statements);
-  } catch (error) {
-    rejected = true;
-    rejection = String(error.message);
-  }
-
-  const afterExecution = f.snapshot();
-
-  if (rejected) {
-    assert.deepEqual(
-      afterExecution,
-      beforeExecution,
-      'Rejected transaction must preserve financial state'
-    );
-  }
-
-  console.log(JSON.stringify({
-    scenario,
-    rejected,
-    rejection,
-    source: afterExecution.recurring,
-    obligations: afterExecution.obligations,
-    installments: afterExecution.installments,
-  }));
-
-  return {
-    rejected,
+  assert.deepEqual(
+    f.snapshot(),
     beforeExecution,
-    afterExecution,
-  };
+    'Rejected transaction must preserve financial state'
+  );
+
+  assert.equal(f.snapshot().obligations.length, 0);
+  assert.equal(f.snapshot().installments.length, 0);
+
+  console.log(`R11 PROTECTED: ${scenario}`);
 }
 
-test('R8 diagnostic: recurring amount changes after preparation', async () => {
+test('R11 rejects: recurring amount changes after preparation', async () => {
   await withFixture(async f => {
     await inspectConcurrentMutation(
       f,
@@ -560,7 +584,7 @@ test('R8 diagnostic: recurring amount changes after preparation', async () => {
   });
 });
 
-test('R8 diagnostic: recurring deduction cancelled after preparation', async () => {
+test('R11 rejects: recurring deduction cancelled after preparation', async () => {
   await withFixture(async f => {
     await inspectConcurrentMutation(
       f,
@@ -574,7 +598,7 @@ test('R8 diagnostic: recurring deduction cancelled after preparation', async () 
   });
 });
 
-test('R8 diagnostic: recurring deduction expires after preparation', async () => {
+test('R11 rejects: recurring deduction expires after preparation', async () => {
   await withFixture(async f => {
     await inspectConcurrentMutation(
       f,
@@ -588,7 +612,7 @@ test('R8 diagnostic: recurring deduction expires after preparation', async () =>
   });
 });
 
-test('R8 diagnostic: legal evidence changes after preparation', async () => {
+test('R11 rejects: legal evidence changes after preparation', async () => {
   await withFixture(async f => {
     await inspectConcurrentMutation(
       f,
@@ -603,7 +627,7 @@ test('R8 diagnostic: legal evidence changes after preparation', async () => {
   });
 });
 
-test('R8 diagnostic: recurring source deleted after preparation', async () => {
+test('R11 rejects: recurring source deleted after preparation', async () => {
   await withFixture(async f => {
     await inspectConcurrentMutation(
       f,
@@ -616,7 +640,7 @@ test('R8 diagnostic: recurring source deleted after preparation', async () => {
   });
 });
 
-test('R8 diagnostic: payroll becomes approved after preparation', async () => {
+test('R11 rejects: payroll becomes approved after preparation', async () => {
   await withFixture(async f => {
     await inspectConcurrentMutation(
       f,
@@ -635,7 +659,7 @@ test('R8 diagnostic: payroll becomes approved after preparation', async () => {
   });
 });
 
-test('R8 diagnostic: payroll becomes paid after preparation', async () => {
+test('R11 rejects: payroll becomes paid after preparation', async () => {
   await withFixture(async f => {
     await inspectConcurrentMutation(
       f,
@@ -654,7 +678,7 @@ test('R8 diagnostic: payroll becomes paid after preparation', async () => {
   });
 });
 
-test('R8 diagnostic: new recurring deduction appears after preparation', async () => {
+test('R11 rejects: new recurring deduction appears after preparation', async () => {
   await withFixture(async f => {
     await inspectConcurrentMutation(
       f,
@@ -663,6 +687,128 @@ test('R8 diagnostic: new recurring deduction appears after preparation', async (
         amount: 25000,
       }),
       'new_recurring_source'
+    );
+  });
+});
+
+
+test('R11 materialization succeeds with unchanged evidence', async () => {
+  await withFixture(async f => {
+    f.addRecurring({ amount: 12500 });
+
+    const result = await materializeRecurringPayrollObligations(
+      f.db,
+      SALON,
+      EMPLOYEE,
+      MONTH
+    );
+
+    assert.equal(result.length, 1);
+    assert.equal(f.stats.batches, 1);
+
+    const state = f.snapshot();
+
+    assert.equal(state.obligations.length, 1);
+    assert.equal(state.installments.length, 1);
+    assert.equal(state.obligations[0].original_amount_halalas, 12500);
+    assert.equal(state.installments[0].amount_halalas, 12500);
+  });
+});
+
+test('R11 repeated materialization cannot duplicate financial balances', async () => {
+  await withFixture(async f => {
+    f.addRecurring();
+
+    const materialize = () => materializeRecurringPayrollObligations(
+      f.db,
+      SALON,
+      EMPLOYEE,
+      MONTH
+    );
+
+    await materialize();
+    const before = f.snapshot();
+
+    await materialize();
+    await materialize();
+
+    assert.deepEqual(f.snapshot(), before);
+    assert.equal(f.stats.batches, 3);
+  });
+});
+
+test('R11 materialization rolls back when installment creation fails', async () => {
+  await withFixture(async f => {
+    f.addRecurring();
+
+    const before = f.snapshot();
+
+    f.sqlite.exec(`
+      CREATE TRIGGER r11_reject_installment
+      BEFORE INSERT ON employee_payroll_obligation_installments
+      BEGIN
+        SELECT RAISE(ABORT, 'R11_INSTALLMENT_FAILURE');
+      END;
+    `);
+
+    await assert.rejects(
+      () => materializeRecurringPayrollObligations(
+        f.db,
+        SALON,
+        EMPLOYEE,
+        MONTH
+      ),
+      /R11_INSTALLMENT_FAILURE/
+    );
+
+    assert.deepEqual(f.snapshot(), before);
+  });
+});
+
+test('R11 materialization ignores concurrent unrelated employee deductions', async () => {
+  await withFixture(async f => {
+    f.addRecurring();
+
+    f.setBeforeBatch(() => {
+      f.addRecurring({
+        id: 'unrelated-employee',
+        employeeId: 'employee-b',
+        amount: 999999,
+      });
+    });
+
+    await materializeRecurringPayrollObligations(
+      f.db,
+      SALON,
+      EMPLOYEE,
+      MONTH
+    );
+
+    const state = f.snapshot();
+
+    assert.equal(state.recurring.length, 2);
+    assert.equal(state.obligations.length, 1);
+    assert.equal(state.installments.length, 1);
+    assert.equal(state.installments[0].amount_halalas, 12500);
+  });
+});
+
+test('R11 materialization rejects unknown concurrent payroll status', async () => {
+  await withFixture(async f => {
+    await inspectConcurrentMutation(
+      f,
+      sqlite => sqlite.prepare(`
+        INSERT INTO payroll_entries
+          (id, salon_id, employee_id, payroll_month, status)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(
+        'unknown-status-payroll',
+        SALON,
+        EMPLOYEE,
+        MONTH,
+        'unexpected-status'
+      ),
+      'unknown_payroll_status'
     );
   });
 });

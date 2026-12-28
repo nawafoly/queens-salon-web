@@ -1495,7 +1495,7 @@ export function buildRecurringPayrollEvidenceGuard(prepared) {
         WHERE salon_id = ?
           AND employee_id = ?
           AND payroll_month = ?
-          AND status NOT IN ('draft', 'reviewed')
+          AND (status IS NULL OR status NOT IN ('draft', 'reviewed'))
       )`,
       [salonId, employeeId, payrollMonth],
     ),
@@ -1675,7 +1675,12 @@ export async function materializeRecurringPayrollObligations(
   );
 
   if (prepared.statements.length) {
-    await dbBatch(db, prepared.statements);
+    const evidenceGuard = buildRecurringPayrollEvidenceGuard(prepared);
+
+    await dbBatch(db, [
+      ...evidenceGuard,
+      ...prepared.statements,
+    ]);
   }
 
   return prepared.recurringRows.map(recurringDto);
