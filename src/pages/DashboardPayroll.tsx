@@ -752,6 +752,9 @@ function DashboardPayrollContent() {
   }, [message, pushToast]);
 
   const loadGenerationRef = useRef(0);
+  const historicalPreviewLock = useRef(false);
+  const [historicalPreviewPending, setHistoricalPreviewPending] =
+    useState(false);
 
   const payrollBounds = payrollMonthBounds(year, month);
   const payrollMonth = payrollBounds.payrollMonth;
@@ -847,6 +850,8 @@ function DashboardPayrollContent() {
   };
 
   const load = async () => {
+    if (historicalPreviewLock.current) return;
+
     const generation = ++loadGenerationRef.current;
     const requestedYear = year;
     const requestedMonth = month;
@@ -2160,7 +2165,7 @@ function DashboardPayrollContent() {
           type="button"
           className="dsv2-btn dsv2-btn--secondary"
           onClick={() => void load()}
-          disabled={loading}
+          disabled={loading || Boolean(historicalSettingsEntry) || historicalPreviewPending}
         >
           <FiRefreshCw className={loading ? "is-spinning" : ""} />
           تحديث البيانات
@@ -2180,7 +2185,10 @@ function DashboardPayrollContent() {
             <DashboardSelectV2
               value={String(month)}
               options={PAYROLL_MONTH_OPTIONS}
-              onChange={(value) => setMonth(Number(value))}
+              onChange={(value) => {
+                if (historicalSettingsEntry || historicalPreviewLock.current) return;
+                setMonth(Number(value));
+              }}
             />
           </label>
           <label className="dsv2-field">
@@ -2190,7 +2198,10 @@ function DashboardPayrollContent() {
               min="2020"
               max="2100"
               value={year}
-              onChange={(event) => setYear(Number(event.target.value))}
+              onChange={(event) => {
+                if (historicalSettingsEntry || historicalPreviewLock.current) return;
+                setYear(Number(event.target.value));
+              }}
             />
           </label>
           <label className="dsv2-field">
@@ -2514,7 +2525,7 @@ function DashboardPayrollContent() {
             <h2 className="dsv2-section-title">مركز معالجة جاهزية الرواتب</h2>
             <p className="dsv2-section-caption">الفترة: {payrollMonth} — تظهر أول مشكلة مانعة لكل مسودة أو معاينة. لا تتغير المسيرات المقفلة من هنا.</p>
           </div>
-          <button type="button" disabled={loading || Boolean(busy)} onClick={() => void load()}>إعادة فحص الجاهزية</button>
+          <button type="button" disabled={loading || Boolean(busy) || Boolean(historicalSettingsEntry) || historicalPreviewPending} onClick={() => void load()}>إعادة فحص الجاهزية</button>
         </header>
         {entries.filter(entry => entry.payrollMonth === payrollMonth && !isPayrollSnapshotLocked(entry.status) && !payrollApprovalReadiness(entry as unknown as Record<string, unknown>).ready).map(entry => {
           const issue = payrollApprovalReadiness(entry as unknown as Record<string, unknown>);
@@ -2971,28 +2982,69 @@ function DashboardPayrollContent() {
           payrollMonth={historicalSettingsEntry.payrollMonth}
           onClose={() => setHistoricalSettingsEntry(null)}
           onSaved={async () => {
+            if (historicalPreviewLock.current) {
+              throw new Error("إعادة المعاينة قيد التنفيذ.");
+            }
+
             const correctedEntry = historicalSettingsEntry;
 
+            historicalPreviewLock.current = true;
+            setHistoricalPreviewPending(true);
+
+            // Cancel the authority of any older load request.
+            loadGenerationRef.current += 1;
+            setLoading(false);
+
+            // Discard dialogs holding obsolete financial snapshots.
             setSelectedEntry(null);
+            setActionMenu(null);
+            setApprovalConfirmation(null);
+            setDirectEntry(null);
+            setLateApproval(null);
+            setAdjustment(null);
+            setPaymentControl(null);
 
             try {
+
+              // Invalidate the previous financial preview.
+              setEntries((current) =>
+                current.map((row) =>
+                  row.employeeId === correctedEntry.employeeId &&
+                  row.payrollMonth === correctedEntry.payrollMonth &&
+                  !isPayrollSnapshotLocked(row.status)
+                    ? {
+                        ...row,
+                        payrollSetupComplete: false,
+                        paymentRevision: undefined,
+                      }
+                    : row
+                )
+              );
+
               const next = await refreshHistoricalPayrollPreview(
                 correctedEntry
               );
 
-              await load();
+              // Replace only the existing employee/month row.
+              // Preserve approved and paid financial snapshots.
+              setEntries((current) =>
+                current.map((row) =>
+                  row.employeeId === next.employeeId &&
+                  row.payrollMonth === next.payrollMonth &&
+                  !isPayrollSnapshotLocked(row.status)
+                    ? next
+                    : row
+                )
+              );
 
               setMessage(
                 "تم حفظ تصحيح الراتب وإعادة معاينته للشهر المحدد."
               );
 
               return next;
-            } catch (previewError) {
-              // The correction was already committed.
-              // Never repeat the financial write to retry a preview.
-              await load();
-
-              throw previewError;
+            } finally {
+              historicalPreviewLock.current = false;
+              setHistoricalPreviewPending(false);
             }
           }}
           onCompleted={() => setHistoricalSettingsEntry(null)}
