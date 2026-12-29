@@ -1,0 +1,391 @@
+.historical-payroll-modal {
+  width: min(680px, calc(100vw - 32px)) !important;
+  max-width: 680px !important;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: #fff;
+  color: #171717;
+  border: 1px solid #e5e5e5;
+  border-radius: 18px;
+}
+
+.historical-payroll-modal > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #ededed;
+}
+
+.historical-payroll-modal > header h2 {
+  font-size: 21px;
+  font-weight: 750;
+  margin: 5px 0 10px;
+}
+
+.historical-payroll-modal > header button {
+  min-width: 38px;
+  min-height: 38px;
+  font-size: 24px;
+  border-radius: 10px;
+}
+
+.historical-payroll-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.historical-payroll-identity > span {
+  direction: ltr;
+  background: #f4f4f5;
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.historical-payroll-modal > .dsv2-section-caption {
+  padding: 12px 14px;
+  border: 1px solid #e4e4e7;
+  border-radius: 10px;
+  background: #fafafa;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+.historical-payroll-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-block: 12px;
+}
+
+.historical-payroll-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.historical-payroll-fields label > span {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.historical-payroll-fields input {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  box-sizing: border-box;
+  border: 1px solid #d4d4d8;
+  border-radius: 9px;
+  padding: 10px 12px;
+  background: #fff;
+  text-align: right;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.historical-payroll-fields input:focus,
+.historical-payroll-modal textarea:focus {
+  outline: 2px solid #171717;
+  outline-offset: 2px;
+}
+
+.historical-payroll-total {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 16px !important;
+  background: #f5f5f5 !important;
+  border: 1px solid #e4e4e7 !important;
+  border-radius: 12px;
+}
+
+.historical-payroll-total > strong {
+  font-size: 25px;
+  font-weight: 750;
+}
+
+.historical-payroll-modal textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 100px;
+  resize: vertical;
+  border: 1px solid #d4d4d8;
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.historical-payroll-error {
+  padding: 12px 14px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 10px;
+  color: #991b1b;
+  line-height: 1.7;
+}
+
+.historical-payroll-modal > footer {
+  display: flex;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid #ededed;
+}
+
+.historical-payroll-modal > footer button {
+  min-height: 44px;
+  border-radius: 9px;
+}
+
+.historical-payroll-modal > footer button:last-child {
+  flex: 1;
+}
+
+@media (max-width: 520px) {
+  .historical-payroll-modal {
+    width: calc(100vw - 20px) !important;
+    max-height: calc(100dvh - 20px);
+    border-radius: 13px;
+  }
+
+  .historical-payroll-fields {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .historical-payroll-modal > header h2 {
+    font-size: 18px;
+  }
+
+  .historical-payroll-modal > footer {
+    flex-wrap: wrap;
+  }
+}
+
+
+/* Historical wage comparison */
+
+.historical-payroll-modal .historical-payroll-comparison-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-block: 10px;
+  border-bottom: 1px solid #e4e4e7;
+}
+
+.historical-payroll-modal .historical-payroll-comparison-row bdi {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.historical-payroll-modal .is-increase {
+  color: #15803d;
+}
+
+.historical-payroll-modal .is-decrease {
+  color: #b91c1c;
+}
+
+.historical-payroll-modal .historical-payroll-total > small {
+  font-size: 12px;
+  line-height: 1.8;
+  color: #52525b;
+}
+
+
+/* R99.1 isolated historical payroll layout */
+
+.dashboard-v2 .historical-payroll-modal {
+  display: grid !important;
+  grid-template-rows: auto minmax(0, 1fr) auto !important;
+  width: min(680px, calc(100vw - 32px)) !important;
+  max-width: 680px !important;
+  max-height: calc(100dvh - 32px) !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  overflow: hidden !important;
+  box-sizing: border-box;
+  text-align: start !important;
+}
+
+.dashboard-v2 .historical-payroll-modal > header {
+  position: relative !important;
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: flex-start !important;
+  justify-content: space-between !important;
+  text-align: start !important;
+  padding: 18px 22px !important;
+  margin: 0 !important;
+  gap: 12px !important;
+  background: #fff;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.dashboard-v2 .historical-payroll-modal > header > div {
+  flex: 1;
+  min-width: 0;
+  text-align: start !important;
+}
+
+.dashboard-v2 .historical-payroll-modal > header h2 {
+  margin: 4px 0 8px !important;
+  font-size: 21px !important;
+  line-height: 1.4;
+}
+
+.dashboard-v2 .historical-payroll-modal > header button {
+  position: static !important;
+  display: grid !important;
+  place-items: center;
+  flex: 0 0 36px !important;
+  width: 36px !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 1px solid #e4e4e7;
+  background: #fafafa;
+}
+
+.dashboard-v2 .historical-payroll-identity {
+  justify-content: flex-start !important;
+  margin: 0 !important;
+}
+
+.dashboard-v2 .historical-payroll-body {
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 22px;
+}
+
+.dashboard-v2 .historical-payroll-body > * {
+  flex-shrink: 0;
+  margin: 0 !important;
+}
+
+.dashboard-v2 .historical-payroll-body > .dsv2-section-caption {
+  display: block !important;
+  position: static !important;
+  padding: 12px 14px !important;
+  border: 1px solid #e4e4e7;
+  border-radius: 10px;
+  background: #fafafa;
+  font-size: 12px;
+  line-height: 1.9;
+}
+
+.dashboard-v2 .historical-payroll-body > .payroll-readiness-card {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 8px !important;
+  min-width: 0;
+}
+
+.dashboard-v2 .historical-payroll-body > .payroll-readiness-card > strong,
+.dashboard-v2 .historical-payroll-body > .payroll-readiness-card > small {
+  display: block !important;
+  position: static !important;
+  line-height: 1.7;
+}
+
+.dashboard-v2 .historical-payroll-fields {
+  margin: 0 !important;
+  gap: 12px;
+}
+
+.dashboard-v2 .historical-payroll-body > label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dashboard-v2 .historical-payroll-modal textarea {
+  min-height: 82px;
+  max-height: 180px;
+}
+
+.dashboard-v2 .historical-payroll-comparison-row bdi {
+  direction: ltr;
+  unicode-bidi: isolate;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-v2 .historical-payroll-modal > footer {
+  position: static !important;
+  display: grid !important;
+  grid-template-columns: minmax(90px, 1fr) minmax(0, 2fr);
+  align-items: center;
+  padding: 14px 22px !important;
+  padding-bottom: max(14px, env(safe-area-inset-bottom)) !important;
+  margin: 0 !important;
+  gap: 10px !important;
+  background: #fff;
+  border-top: 1px solid #e5e7eb;
+}
+
+.dashboard-v2 .historical-payroll-modal > footer button {
+  width: 100% !important;
+  min-height: 44px;
+  margin: 0 !important;
+}
+
+.dashboard-v2 .historical-payroll-modal > footer button:last-child:not(:disabled) {
+  background: #171717 !important;
+  color: #fff !important;
+  border-color: #171717 !important;
+}
+
+.dashboard-v2 .historical-payroll-modal button:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+@media (max-width: 520px) {
+  .dashboard-v2 .historical-payroll-modal {
+    width: calc(100vw - 16px) !important;
+    max-height: calc(100dvh - 16px) !important;
+    border-radius: 14px;
+  }
+
+  .dashboard-v2 .historical-payroll-modal > header,
+  .dashboard-v2 .historical-payroll-body,
+  .dashboard-v2 .historical-payroll-modal > footer {
+    padding: 14px !important;
+  }
+
+  .dashboard-v2 .historical-payroll-modal > header h2 {
+    font-size: 18px !important;
+  }
+
+  .dashboard-v2 .historical-payroll-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .dashboard-v2 .historical-payroll-fields label > span {
+    font-size: 11px;
+    line-height: 1.6;
+  }
+}
+
+@media (max-width: 340px) {
+  .dashboard-v2 .historical-payroll-fields {
+    grid-template-columns: 1fr;
+  }
+}

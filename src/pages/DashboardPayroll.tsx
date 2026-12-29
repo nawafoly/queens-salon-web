@@ -34,6 +34,7 @@ import { CoreHrService } from "../services/CoreHrService";
 import { knownPayrollErrorCode, payrollActionErrorMessage } from "../services/coreErrorMessages";
 import PayrollComplianceWorkspace from "./payroll/PayrollComplianceWorkspace";
 import {
+  matchesHistoricalPayrollWageVersion,
   approvePayrollEntry,
   calculatePayrollAccrualView,
   ensurePayrollPeriod,
@@ -753,6 +754,7 @@ function DashboardPayrollContent() {
 
   const loadGenerationRef = useRef(0);
   const historicalPreviewLock = useRef(false);
+  const historicalCorrectionLock = useRef(false);
   const [historicalPreviewPending, setHistoricalPreviewPending] =
     useState(false);
 
@@ -850,7 +852,10 @@ function DashboardPayrollContent() {
   };
 
   const load = async () => {
-    if (historicalPreviewLock.current) return;
+    if (
+      historicalCorrectionLock.current ||
+      historicalPreviewLock.current
+    ) return;
 
     const generation = ++loadGenerationRef.current;
     const requestedYear = year;
@@ -1203,6 +1208,11 @@ function DashboardPayrollContent() {
   };
 
   const handleGenerate = async (recalculate = false) => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current ||
+      historicalPreviewLock.current
+    ) return;
     if (!canManage) return;
     setBusy(recalculate ? "recalculate" : "generate");
     setError("");
@@ -1247,6 +1257,10 @@ function DashboardPayrollContent() {
   };
 
   const handleSaveDrafts = async () => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current || historicalPreviewLock.current
+    ) return;
     if (!canManage) return;
     setBusy("save");
     setError("");
@@ -1347,6 +1361,11 @@ function DashboardPayrollContent() {
     historicalPaymentAmount === paymentControl.entry?.netSalaryHalalas;
 
   const submitPaymentControl = async () => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current ||
+      historicalPreviewLock.current
+    ) return;
     if (!paymentControl || !canManage || !paymentControlTargets.length) {
       return;
     }
@@ -1449,6 +1468,11 @@ function DashboardPayrollContent() {
   };
 
   const submitLateApproval = async () => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current ||
+      historicalPreviewLock.current
+    ) return;
     if (!lateApproval || !selectedLateApprovalEntry || !canRecordLateApproval) {
       return;
     }
@@ -1561,6 +1585,10 @@ function DashboardPayrollContent() {
   };
 
   const handleRecalculateEntry = async (entry: PayrollEntryView) => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current || historicalPreviewLock.current
+    ) return;
     if (!canManage || isPayrollSnapshotLocked(entry.status)) return;
     setBusy(`recalc:${entry.employeeId}`);
     try {
@@ -1597,6 +1625,10 @@ function DashboardPayrollContent() {
   };
 
   const submitAdjustment = async () => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current || historicalPreviewLock.current
+    ) return;
     if (!adjustment || !canManage || isPayrollSnapshotLocked(adjustment.entry.status)) return;
     const item: PayrollManualItem = {
       id: `manual_${Date.now()}`,
@@ -1671,6 +1703,11 @@ function DashboardPayrollContent() {
   };
 
   const submitPartialDeductionDeferral = async () => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current ||
+      historicalPreviewLock.current
+    ) return;
     if (
       !partialDeductionDeferral ||
       !canManage ||
@@ -1825,6 +1862,11 @@ function DashboardPayrollContent() {
   };
 
   const submitAttendanceDeferral = async () => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current ||
+      historicalPreviewLock.current
+    ) return;
     if (!attendanceDeferral || !canManage || isPayrollSnapshotLocked(attendanceDeferral.entry.status)) return;
     const reason = attendanceDeferral.reason.trim();
     if (!reason) {
@@ -1871,6 +1913,10 @@ function DashboardPayrollContent() {
   };
 
   const handleApprove = async (entry: PayrollEntryView) => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current || historicalPreviewLock.current
+    ) return;
     if (!canManage || paymentMode !== "two_step" || entry.status === "paid") return;
     const approvalReadiness = payrollApprovalReadiness(
       entry as unknown as Record<string, unknown>
@@ -1937,6 +1983,10 @@ function DashboardPayrollContent() {
   };
 
   const submitApprovalConfirmation = async () => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current || historicalPreviewLock.current
+    ) return;
     if (!approvalConfirmation || !canManage || paymentMode !== "two_step") return;
     const entry = approvalConfirmation.entry;
     setBusy(`approve:${entry.employeeId}`);
@@ -1966,6 +2016,10 @@ function DashboardPayrollContent() {
   };
 
   const handlePaid = async (entry: PayrollEntryView) => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current || historicalPreviewLock.current
+    ) return;
     if (!canManage) return;
     if (!entry.payrollSetupComplete) {
       setError("لا يمكن تسجيل الراتب كمدفوع قبل إكمال بيانات الراتب.");
@@ -2023,6 +2077,11 @@ function DashboardPayrollContent() {
   };
 
   const submitHistoricalSettlement = async () => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current ||
+      historicalPreviewLock.current
+    ) return;
     if (!historicalSettlementDraft || !canManage) return;
     const amountRiyals = Number(
       historicalSettlementDraft.amountRiyals
@@ -2074,6 +2133,11 @@ function DashboardPayrollContent() {
   };
 
   const submitHistoricalSettlementVoid = async () => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current ||
+      historicalPreviewLock.current
+    ) return;
     if (!historicalSettlementVoidDraft || !canManage) return;
     const reason =
       historicalSettlementVoidDraft.reason.trim();
@@ -2121,6 +2185,11 @@ function DashboardPayrollContent() {
   };
 
   const submitReopen = async () => {
+    if (
+      historicalSettingsEntry ||
+      historicalCorrectionLock.current ||
+      historicalPreviewLock.current
+    ) return;
     if (!reopenDraft) return;
     const reason = reopenDraft.reason.trim();
     if (!reason) {
@@ -2186,7 +2255,7 @@ function DashboardPayrollContent() {
               value={String(month)}
               options={PAYROLL_MONTH_OPTIONS}
               onChange={(value) => {
-                if (historicalSettingsEntry || historicalPreviewLock.current) return;
+                if (historicalSettingsEntry || historicalCorrectionLock.current || historicalPreviewLock.current) return;
                 setMonth(Number(value));
               }}
             />
@@ -2199,7 +2268,7 @@ function DashboardPayrollContent() {
               max="2100"
               value={year}
               onChange={(event) => {
-                if (historicalSettingsEntry || historicalPreviewLock.current) return;
+                if (historicalSettingsEntry || historicalCorrectionLock.current || historicalPreviewLock.current) return;
                 setYear(Number(event.target.value));
               }}
             />
@@ -2542,8 +2611,26 @@ function DashboardPayrollContent() {
                 !isPayrollSnapshotLocked(entry.status) ? (
                   <button
                     type="button"
-                    disabled={loading || Boolean(busy)}
-                    onClick={() => setHistoricalSettingsEntry(entry)}
+                    disabled={
+                      loading ||
+                      Boolean(busy) ||
+                      Boolean(historicalSettingsEntry) ||
+                      historicalPreviewPending
+                    }
+                    onClick={() => {
+                      if (
+                        loading ||
+                        busy ||
+                        historicalSettingsEntry ||
+                        historicalCorrectionLock.current || historicalPreviewLock.current ||
+                        !canCorrectHistoricalSettings ||
+                        isPayrollSnapshotLocked(entry.status)
+                      ) return;
+
+                      setSelectedEntry(null);
+                      setActionMenu(null);
+                      setHistoricalSettingsEntry(entry);
+                    }}
                   >
                     تصحيح راتب هذا الشهر
                   </button>
@@ -2813,6 +2900,35 @@ function DashboardPayrollContent() {
                         <FiEye /> عرض التفاصيل
                       </button>
 
+                      {canCorrectHistoricalSettings &&
+                      !isPayrollSnapshotLocked(entry.status) ? (
+                        <button
+                          type="button"
+                          disabled={
+                            loading ||
+                            Boolean(busy) ||
+                            Boolean(historicalSettingsEntry) ||
+                            historicalPreviewPending
+                          }
+                          onClick={() => {
+                            if (
+                              loading ||
+                              busy ||
+                              historicalSettingsEntry ||
+                              historicalCorrectionLock.current || historicalPreviewLock.current ||
+                              !canCorrectHistoricalSettings ||
+                              isPayrollSnapshotLocked(entry.status)
+                            ) return;
+
+                            setActionMenu(null);
+                            setSelectedEntry(null);
+                            setHistoricalSettingsEntry(entry);
+                          }}
+                        >
+                          تصحيح إعدادات راتب الشهر
+                        </button>
+                      ) : null}
+
                       <button
                         type="button"
                         disabled={!actions.canRecalculate}
@@ -2980,9 +3096,61 @@ function DashboardPayrollContent() {
           employeeId={historicalSettingsEntry.employeeId}
           employeeName={historicalSettingsEntry.employeeName}
           payrollMonth={historicalSettingsEntry.payrollMonth}
-          onClose={() => setHistoricalSettingsEntry(null)}
-          onSaved={async () => {
+          baselineBaseSalaryHalalas={
+            historicalSettingsEntry.baseSalaryHalalas
+          }
+          baselineAllowancesHalalas={
+            historicalSettingsEntry.allowancesHalalas
+          }
+          onClose={() => {
+            if (
+              historicalCorrectionLock.current ||
+              historicalPreviewLock.current
+            ) return;
+            setHistoricalSettingsEntry(null);
+          }}
+          onBeforeSave={() => {
+            if (
+              historicalCorrectionLock.current ||
+              historicalPreviewLock.current ||
+              loading ||
+              busy ||
+              !canCorrectHistoricalSettings ||
+              isPayrollSnapshotLocked(historicalSettingsEntry.status)
+            ) {
+              throw new Error("توجد عملية مالية أخرى قيد التنفيذ.");
+            }
+
+            historicalCorrectionLock.current = true;
+            setHistoricalPreviewPending(true);
+            loadGenerationRef.current += 1;
+
+            setSelectedEntry(null);
+            setActionMenu(null);
+            setApprovalConfirmation(null);
+            setDirectEntry(null);
+            setLateApproval(null);
+            setAdjustment(null);
+            setPaymentControl(null);
+            setPartialDeductionDeferral(null);
+            setAttendanceDeferral(null);
+            setHistoricalSettlementDraft(null);
+            setHistoricalSettlementVoidDraft(null);
+            setReopenDraft(null);
+          }}
+          onSaveNotSent={() => {
             if (historicalPreviewLock.current) {
+              throw new Error("core_payroll:historical_preview_in_progress");
+            }
+
+            historicalCorrectionLock.current = false;
+            setHistoricalPreviewPending(false);
+          }}
+          onSaved={async (expected) => {
+            if (
+              !historicalCorrectionLock.current ||
+              historicalPreviewLock.current
+            ) {
               throw new Error("إعادة المعاينة قيد التنفيذ.");
             }
 
@@ -3025,6 +3193,20 @@ function DashboardPayrollContent() {
                 correctedEntry
               );
 
+              if (
+                next.employeeId !== expected.employeeId ||
+                next.payrollMonth !== expected.payrollMonth ||
+                next.baseSalaryHalalas !== expected.baseSalaryHalalas ||
+                next.allowancesHalalas !== expected.allowancesHalalas ||
+                !matchesHistoricalPayrollWageVersion(
+                  next.wageSourceUpdatedAt,
+                  expected.payrollMonth,
+                  expected.expectedRevision
+                )
+              ) {
+                throw new Error("core_payroll:historical_preview_mismatch");
+              }
+
               // Replace only the existing employee/month row.
               // Preserve approved and paid financial snapshots.
               setEntries((current) =>
@@ -3038,16 +3220,22 @@ function DashboardPayrollContent() {
               );
 
               setMessage(
-                "تم حفظ تصحيح الراتب وإعادة معاينته للشهر المحدد."
+                expected.reconciledConflict
+                  ? "تمت مزامنة أحدث إعداد مالي محفوظ. لم يتم تأكيد تنفيذ التصحيح المطلوب."
+                  : "تم تحديث معاينة الراتب."
               );
 
               return next;
             } finally {
               historicalPreviewLock.current = false;
-              setHistoricalPreviewPending(false);
+
             }
           }}
-          onCompleted={() => setHistoricalSettingsEntry(null)}
+          onCompleted={() => {
+            historicalCorrectionLock.current = false;
+            setHistoricalPreviewPending(false);
+            setHistoricalSettingsEntry(null);
+          }}
         />
       ) : null}
 

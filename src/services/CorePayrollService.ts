@@ -45,6 +45,7 @@ export type PayrollEntryView = PayrollSnapshot & {
   periodId?: string | null;
   saved: boolean;
   paymentRevision?: string;
+  wageSourceUpdatedAt?: string;
   activeDeferrals?: ActiveDeferral[];
   aggregateDeductionReadiness?: unknown;
   absenceEntries?: PayrollAbsenceEntry[];
@@ -863,6 +864,37 @@ function payrollPreviewUnavailableEntry(
   };
 }
 
+export function matchesHistoricalPayrollWageVersion(
+  source: unknown,
+  payrollMonth: string,
+  revision: number
+): boolean {
+  if (
+    typeof source !== "string" ||
+    !/^\d{4}-(0[1-9]|1[0-2])$/.test(payrollMonth) ||
+    !Number.isSafeInteger(revision) ||
+    revision < 1
+  ) {
+    return false;
+  }
+
+  try {
+    const value: unknown = JSON.parse(source);
+
+    return (
+      Array.isArray(value) &&
+      value.length === 4 &&
+      value[0] === "historical-wage-v1" &&
+      value[1] === payrollMonth &&
+      value[2] === revision &&
+      typeof value[3] === "string" &&
+      value[3].trim().length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function normalizePayrollEntry(row: CorePayrollEntry): PayrollEntryView {
   const scheduleSnapshot = readJson<Record<string, unknown> | null>(
     row.scheduleSnapshotJson,
@@ -958,6 +990,10 @@ export function normalizePayrollEntry(row: CorePayrollEntry): PayrollEntryView {
     periodId: text(row.periodId) || null,
     saved: true,
     paymentRevision: row.preview ? undefined : text(row.updatedAt),
+    wageSourceUpdatedAt:
+      typeof row.wageSourceUpdatedAt === "string"
+        ? row.wageSourceUpdatedAt
+        : undefined,
     activeDeferrals: activeDeferrals(row.activeDeferrals, row.payrollMonth),
     employeeId: row.employeeId,
     employeeName: text(row.employeeName) || row.employeeId,
