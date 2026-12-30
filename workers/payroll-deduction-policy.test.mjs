@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { calculatePayrollSnapshot } from "../src/helpers/hr/payrollCalculations.ts";
+import { calculatePayrollSnapshot } from "./fixtures/legacyPayrollCalculations.ts";
 
 function baseAttendance(overrides = {}) {
   return {

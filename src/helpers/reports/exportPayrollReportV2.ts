@@ -3,6 +3,8 @@ import { payrollExportExclusionReason } from "./exportPayrollReport";
 import malikatLogo from "../../assets/images/ssunnamed.png";
 import {
   calculatePayrollAccrualView,
+  payrollEarnedAmountOrNull,
+  payrollAccrualUnavailableReason,
   payrollEntryCarryoverNetHalalas,
   type PayrollEntryView,
 } from "../../services/CorePayrollService";
@@ -67,15 +69,15 @@ type PayrollExportRow = Record<string, ExportV2Value> & {
   attendanceStatus: string;
   baseSalary: number;
   contractualAllowances: number;
-  attendanceDays: number;
-  absentDays: number;
-  incompleteDays: number;
+  attendanceDays: number | string;
+  absentDays: number | string;
+  incompleteDays: number | string;
   scheduledHours: string;
   actualWorkedHours: string;
   missingHours: string;
   absenceDeduction: number;
   missingHoursDeduction: number;
-  deferredAttendanceDeduction: number;
+  deferredAttendanceDeduction: number | string;
   deferredAttendanceTargetMonth: string;
   overtimeStatus: string;
   overtimeValue: number;
@@ -92,7 +94,10 @@ type PayrollExportRow = Record<string, ExportV2Value> & {
   manualDeductions: number;
   unclassifiedDeductions: number;
   previousPeriodAdjustment: number;
-  expectedNet: number;
+  expectedNet: number | string;
+  earnedNet: number | string;
+  approvedNet: number | string;
+  actualPaid: number | string;
   status: string;
   notes: string;
 };
@@ -149,6 +154,25 @@ function isolateLtr(value: string) {
 function halalasToRiyals(value: unknown) {
   const parsed = Number(value || 0);
   return Number.isFinite(parsed) ? Math.round(parsed) / 100 : 0;
+}
+
+function reportMoney(value: unknown, fallback = "غير متاح"): number | string {
+  return typeof value === "number" && Number.isSafeInteger(value) ? value / 100 : fallback;
+}
+
+function reportExpectedNet(entry: PayrollEntryView, accrual: ReturnType<typeof calculatePayrollAccrualView>) {
+  if (!["approved", "paid"].includes(entry.status) && !entry.payrollSetupComplete) return "غير متاح";
+  return reportMoney(entry.netSalaryHalalas == null ? null : accrual.expectedNetHalalas);
+}
+
+function reportEarnedNet(entry: PayrollEntryView, accrual: ReturnType<typeof calculatePayrollAccrualView>) {
+  return reportMoney(payrollEarnedAmountOrNull(entry, accrual), payrollAccrualUnavailableReason(entry, accrual) ?? "غير متاح");
+}
+
+function reportTotal(values: (number | string)[]): number | undefined {
+  if (values.some(value => typeof value !== "number" || !Number.isFinite(value))) return undefined;
+  const halalas = values.reduce<number>((sum, value) => sum + Math.round(Number(value) * 100), 0);
+  return Number.isSafeInteger(halalas) ? halalas / 100 : undefined;
 }
 
 function gosiRateLabel(value: unknown) {
@@ -276,6 +300,7 @@ function statusLabel(value: unknown) {
 
 function attendanceStatus(entry: PayrollEntryView, isForecast = false) {
   if (isForecast) return "لم تبدأ الفترة";
+  if (!entry.attendanceSummary) return "غير متاح";
 
   if (
     entry.attendanceSummary.attendancePayrollMode === "exempt" ||
@@ -301,6 +326,7 @@ function setupStatus(entry: PayrollEntryView) {
 
 function rowNotes(entry: PayrollEntryView) {
   const attendanceSummary = entry.attendanceSummary;
+  if (!attendanceSummary) return uniqueCleanTexts([entry.notes, "بيانات الحضور غير متاحة"]).join(" | ");
   const isExempt =
     attendanceSummary.attendancePayrollMode === "exempt" ||
     attendanceSummary.attendanceLinkStatus === "exempt";
@@ -374,11 +400,11 @@ export function buildPayrollReportDataV2(
     const attendanceSnapshot =
       entry.attendanceSummary as PayrollAttendanceExportSnapshot;
     const attendanceDeferral =
-      attendanceSnapshot.attendanceDeductionDeferral || null;
+      attendanceSnapshot?.attendanceDeductionDeferral || null;
     const deferredAttendanceDeductionHalalas = Math.max(
       0,
       Number(
-        attendanceSnapshot.attendanceDeferredMissingHoursDeductionHalalas ??
+        attendanceSnapshot?.attendanceDeferredMissingHoursDeductionHalalas ??
           attendanceDeferral?.amountHalalas ??
           0
       ) || 0
@@ -390,15 +416,15 @@ export function buildPayrollReportDataV2(
       attendanceStatus: attendanceStatus(entry, Boolean(input.isForecast)),
       baseSalary: halalasToRiyals(entry.baseSalaryHalalas),
       contractualAllowances: halalasToRiyals(entry.allowancesHalalas),
-      attendanceDays: Number(entry.attendanceSummary.attendanceDays || 0),
-      absentDays: Number(entry.attendanceSummary.absentDays || 0),
-      incompleteDays: Number(entry.attendanceSummary.incompleteDays || 0),
-      scheduledHours: formatAttendanceHours(entry.attendanceSummary.totalScheduledHours),
-      actualWorkedHours: formatAttendanceHours(entry.attendanceSummary.totalActualWorkedHours),
-      missingHours: formatAttendanceHours(entry.attendanceSummary.totalMissingHours),
+      attendanceDays: entry.attendanceSummary?.attendanceDays ?? "غير متاح",
+      absentDays: entry.attendanceSummary?.absentDays ?? "غير متاح",
+      incompleteDays: entry.attendanceSummary?.incompleteDays ?? "غير متاح",
+      scheduledHours: entry.attendanceSummary ? formatAttendanceHours(entry.attendanceSummary.totalScheduledHours) : "غير متاح",
+      actualWorkedHours: entry.attendanceSummary ? formatAttendanceHours(entry.attendanceSummary.totalActualWorkedHours) : "غير متاح",
+      missingHours: entry.attendanceSummary ? formatAttendanceHours(entry.attendanceSummary.totalMissingHours) : "غير متاح",
       absenceDeduction: halalasToRiyals(entry.absenceDeductionHalalas),
       missingHoursDeduction: halalasToRiyals(entry.missingHoursDeductionHalalas),
-      deferredAttendanceDeduction: halalasToRiyals(
+      deferredAttendanceDeduction: !attendanceSnapshot ? "غير متاح" : halalasToRiyals(
         deferredAttendanceDeductionHalalas
       ),
       deferredAttendanceTargetMonth:
@@ -431,7 +457,11 @@ export function buildPayrollReportDataV2(
       manualDeductions: halalasToRiyals(payrollOrdinaryManualDeductionsHalalas(entry)),
       unclassifiedDeductions: halalasToRiyals(payrollUnclassifiedDeductionsHalalas(entry)),
       previousPeriodAdjustment: halalasToRiyals(payrollEntryCarryoverNetHalalas(entry)),
-      expectedNet: halalasToRiyals(accrual.expectedNetHalalas),
+      expectedNet: reportExpectedNet(entry, accrual),
+      earnedNet: reportEarnedNet(entry, accrual),
+      approvedNet: ["approved", "paid"].includes(entry.status)
+        ? reportMoney(evidenceHalalas(payment.late?.approvedNetHalalas) ?? entry.netSalaryHalalas) : "—",
+      actualPaid: entry.status === "paid" ? reportMoney(payment.actualHalalas, "غير موثق") : "—",
       status: statusLabel(entry.status),
       approvalDate: payment.approvalDate || "—",
       actualDate: entry.status === "paid" ? payment.actualDate || "غير موثق" : "—",
@@ -444,7 +474,6 @@ export function buildPayrollReportDataV2(
   const completeEntries = entries.filter((entry) => entry.payrollSetupComplete);
   const totals = completeEntries.reduce(
     (acc, entry) => {
-      const accrual = calculatePayrollAccrualView(entry);
       acc.baseSalary += halalasToRiyals(entry.baseSalaryHalalas);
       acc.contractualAllowances += halalasToRiyals(entry.allowancesHalalas);
       acc.overtimeValue += halalasToRiyals(entry.overtimeValueHalalas);
@@ -452,7 +481,7 @@ export function buildPayrollReportDataV2(
       acc.leaveCompensation += halalasToRiyals(payrollLeaveCompensationHalalas(entry));
       acc.deductions += halalasToRiyals(payrollOrdinaryDeductionsHalalas(entry));
       acc.previousPeriodAdjustment += halalasToRiyals(payrollEntryCarryoverNetHalalas(entry));
-      acc.expectedNet += halalasToRiyals(accrual.expectedNetHalalas);
+
       return acc;
     },
     {
@@ -463,14 +492,26 @@ export function buildPayrollReportDataV2(
       leaveCompensation: 0,
       deductions: 0,
       previousPeriodAdjustment: 0,
-      expectedNet: 0,
+
     }
   );
 
+  const expectedTotal = reportTotal(rows.map(row => row.expectedNet));
+  const earnedTotal = reportTotal(rows.map(row => row.earnedNet));
+  const approvedTotal = reportTotal(
+    rows
+      .filter((_, index) => ["approved", "paid"].includes(entries[index].status))
+      .map(row => row.approvedNet)
+  );
+  const actualPaidTotal = reportTotal(
+    rows
+      .filter((_, index) => entries[index].status === "paid")
+      .map(row => row.actualPaid)
+  );
   const approvedCount = entries.filter((entry) => entry.status === "approved").length;
   const paidCount = entries.filter((entry) => entry.status === "paid").length;
   const allLocked = entries.length > 0 && entries.every((entry) => entry.status === "approved" || entry.status === "paid");
-  const netExportLabel = allLocked ? "الصافي المعتمد للصرف" : "الصافي المتوقع للصرف";
+  const netExportLabel = allLocked ? "الصافي المعتمد للصرف" : "الصافي المتوقع / المعتمد";
   const excludedRows = Array.isArray(input.excludedRows) ? input.excludedRows : [];
   const reviewGroups = excludedRows.reduce(
     (acc, row) => {
@@ -543,7 +584,8 @@ export function buildPayrollReportDataV2(
       { label: "تعويض رصيد الإجازات", value: totals.leaveCompensation, type: "currency", tone: totals.leaveCompensation > 0 ? "gold" : "neutral" },
       { label: "إجمالي الخصومات", value: totals.deductions, type: "currency", tone: "danger" },
       { label: "تسويات فترات سابقة", value: totals.previousPeriodAdjustment, type: "currency", tone: totals.previousPeriodAdjustment < 0 ? "danger" : totals.previousPeriodAdjustment > 0 ? "success" : "neutral" },
-      { label: netExportLabel, value: totals.expectedNet, type: "currency", tone: "dark" },
+      { label: netExportLabel, value: expectedTotal ?? "غير مكتمل", type: "currency", tone: "dark" },
+      { label: "المستحق حتى اليوم / المعتمد", value: earnedTotal ?? "غير مكتمل", type: "currency", tone: "neutral" },
       { label: "السجلات المصدرة", value: rows.length, type: "number", tone: "dark" },
       { label: "إعدادات مكتملة", value: completeEntries.length, type: "number", tone: "success" },
       {
@@ -586,6 +628,9 @@ export function buildPayrollReportDataV2(
       { key: "deductions", header: "إجمالي الخصومات قبل التسويات", type: "currency", width: 20, align: "center" },
       { key: "previousPeriodAdjustment", header: "تسوية فترات سابقة", type: "currency", width: 17, align: "center" },
       { key: "expectedNet", header: netExportLabel, type: "currency", width: 18, align: "center" },
+      { key: "earnedNet", header: "المستحق حتى اليوم / المعتمد", type: "currency", width: 24 },
+      { key: "approvedNet", header: "الصافي المعتمد", type: "currency", width: 18 },
+      { key: "actualPaid", header: "الصرف الموثق", type: "currency", width: 18 },
       { key: "status", header: "الحالة", type: "status", width: 14, align: "center" },
       { key: "approvalDate", header: "تاريخ الاعتماد الفعلي", width: 18, hideInPdf: true },
       { key: "actualDate", header: "تاريخ الصرف الفعلي", width: 18, hideInPdf: true },
@@ -602,7 +647,10 @@ export function buildPayrollReportDataV2(
       leaveCompensation: totals.leaveCompensation,
       deductions: totals.deductions,
       previousPeriodAdjustment: totals.previousPeriodAdjustment,
-      expectedNet: totals.expectedNet,
+      expectedNet: expectedTotal,
+      earnedNet: earnedTotal,
+      approvedNet: approvedTotal,
+      actualPaid: actualPaidTotal,
     },
     extraTables: reviewTableRows.length
       ? [
@@ -673,7 +721,7 @@ export function buildPayrollPayslipDataV2(
 
   const missingHoursDeductionHalalas =
     input.isForecast ||
-    entry.attendanceSummary.attendanceDeductionEligible === false
+    entry.attendanceSummary?.attendanceDeductionEligible === false
       ? 0
       : Math.max(
           0,
@@ -824,9 +872,9 @@ export function buildPayrollPayslipDataV2(
       note: input.isForecast
         ? "فترة مستقبلية؛ لم يبدأ احتساب الحضور بعد."
         : entry.attendanceSummary
-              .attendanceDeductionEligible === false
+              ?.attendanceDeductionEligible === false
           ? entry.attendanceSummary
-                .attendancePayrollMode === "exempt"
+                ?.attendancePayrollMode === "exempt"
             ? "معفى من الحضور والانصراف"
             : "لم يطبق"
           : "",
@@ -941,12 +989,11 @@ export function buildPayrollPayslipDataV2(
             {
               item:
                 "الصافي المتوقع نهاية الفترة",
-              value: halalasToRiyals(
-                accrual.expectedNetHalalas
-              ),
+              value: reportExpectedNet(entry, accrual),
               note:
                 "قيمة متوقعة حتى اعتماد المسيرة.",
             },
+            { item: "المستحق حتى اليوم", value: reportEarnedNet(entry, accrual), note: "حسب مرجعية الاستحقاق." },
           ]
     ),
   ];
@@ -1165,9 +1212,7 @@ export function buildPayrollPayslipDataV2(
               {
                 label:
                   "الصافي المتوقع للصرف",
-                value: halalasToRiyals(
-                  accrual.expectedNetHalalas
-                ),
+                value: reportExpectedNet(entry, accrual),
                 type: "currency" as const,
                 tone: "dark" as const,
               },
@@ -1203,15 +1248,15 @@ export function buildPayrollPayslipDataV2(
       "لا توجد بنود في كشف الراتب.",
 
     notes: [
-      `الحضور: ${entry.attendanceSummary.attendanceDays} يوم، الغياب: ${entry.attendanceSummary.absentDays} يوم، البصمات الناقصة: ${entry.attendanceSummary.incompleteDays} يوم.`,
+      entry.attendanceSummary ? `الحضور: ${entry.attendanceSummary.attendanceDays} يوم، الغياب: ${entry.attendanceSummary.absentDays} يوم، البصمات الناقصة: ${entry.attendanceSummary.incompleteDays} يوم.` : "بيانات الحضور غير متاحة",
 
-      `الساعات المطلوبة: ${formatAttendanceHours(
+      entry.attendanceSummary ? `الساعات المطلوبة: ${formatAttendanceHours(
         entry.attendanceSummary
           .totalScheduledHours
       )}، الساعات الفعلية: ${formatAttendanceHours(
         entry.attendanceSummary
           .totalActualWorkedHours
-      )}.`,
+      )}.` : "",
 
       review.targets ? "مواعيد تحصيل التأجيل الجزئي حسب السجل " + review.targets : "",
       pending.length ? pendingNote : "",

@@ -5548,6 +5548,17 @@ function observeScheduledTask(task, promise) {
 }
 export default {
   async fetch(request, env, executionCtx) {
+    // The combined Core deployment may also serve the read-only attendance dashboard.
+    // Reuse the attendance worker's authentication, permissions and tenant fence.
+    if (new URL(request.url).pathname === "/attendance/admin/dashboard" &&
+        ["GET", "OPTIONS"].includes(request.method) &&
+        cleanText(env.SALON_ID) &&
+        cleanText(env.FIREBASE_PROJECT_ID) &&
+        cleanText(env.ATTENDANCE_DB_SALON_ID) === cleanText(env.SALON_ID) &&
+        env.CORE_DB && env.ATTENDANCE_DB) {
+      const { default: attendanceWorker } = await import('../malikat-attendance-worker.js');
+      return attendanceWorker.fetch(request, env);
+    }
     const startedAt = Date.now();
     const requestId = normalizeRequestId(
       request.headers.get("X-Request-Id")

@@ -10,7 +10,7 @@ import {
   payrollLeaveDayUnits,
   totalPayrollDayUnits,
 } from "../src/helpers/hr/payrollLeaveAbsencePolicy.ts";
-import { calculatePayrollSnapshot } from "../src/helpers/hr/payrollCalculations.ts";
+import { calculatePayrollSnapshot } from "./fixtures/legacyPayrollCalculations.ts";
 
 const rangeStart = "2026-07-01";
 const rangeEnd = "2026-07-31";

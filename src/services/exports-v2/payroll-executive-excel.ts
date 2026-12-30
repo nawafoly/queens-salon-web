@@ -210,6 +210,9 @@ function reviewStatusStyle(value: unknown) {
 }
 
 function cellXml(cell: Cell) {
+  if (typeof cell.value === "number" && !Number.isFinite(cell.value)) {
+    return `<c r="${cell.ref}" t="inlineStr" s="${cell.style}"><is><t>غير متاح</t></is></c>`;
+  }
   if (cell.formula) {
     return `<c r="${cell.ref}" t="n" s="${cell.style}"><f>${xmlEscape(cell.formula)}</f><v>${numberValue(cell.value)}</v></c>`;
   }
@@ -499,33 +502,31 @@ function buildUnifiedPayrollSheet(report: ExportV2Report<Record<string, ExportV2
   addMerged(9, 0, visibleColumnCount - 1, "المؤشرات المالية", S.section, undefined, 28);
 
   const officialStart = 20;
-  const officialEnd = Math.max(officialStart, officialStart + report.rows.length - 1);
   const reviewRows = report.extraTables?.[0]?.rows || [];
   const kpiTop = [
-    { start: 0, end: 6, label: "الرواتب الأساسية", formula: report.rows.length ? `SUM(I${officialStart}:I${officialEnd})` : "0", labelStyle: S.kpiGoldLabel, valueStyle: S.kpiGoldValue },
-    { start: 7, end: 13, label: "إجمالي الإضافات", formula: report.rows.length ? `SUM(K${officialStart}:K${officialEnd})` : "0", labelStyle: S.kpiGreenLabel, valueStyle: S.kpiGreenValue },
-    { start: 14, end: visibleColumnCount - 1, label: "إجمالي الخصومات", formula: report.rows.length ? `SUM(O${officialStart}:O${officialEnd})` : "0", labelStyle: S.kpiRedLabel, valueStyle: S.kpiRedValue },
+    { start: 0, end: 6, label: "الرواتب الأساسية", value: report.totals?.baseSalary ?? "غير متاح", labelStyle: S.kpiGoldLabel, valueStyle: S.kpiGoldValue },
+    { start: 7, end: 13, label: "إجمالي الإضافات", value: report.totals?.additions ?? "غير متاح", labelStyle: S.kpiGreenLabel, valueStyle: S.kpiGreenValue },
+    { start: 14, end: visibleColumnCount - 1, label: "إجمالي الخصومات", value: report.totals?.deductions ?? "غير متاح", labelStyle: S.kpiRedLabel, valueStyle: S.kpiRedValue },
   ];
   const row10: Row = { index: 10, height: 25, cells: [] };
   const row11: Row = { index: 11, height: 28, cells: [] };
   kpiTop.forEach((card) => {
     addMergedToExistingRow(row10, 10, card.start, card.end, card.label, card.labelStyle);
-    addMergedToExistingRow(row11, 11, card.start, card.end, 0, card.valueStyle, card.formula);
+    addMergedToExistingRow(row11, 11, card.start, card.end, card.value, card.valueStyle);
   });
   rows.push(row10, row11);
   rows.push({ index: 12, height: 8, cells: mergedCells(12, 0, visibleColumnCount - 1, "", S.plain) });
 
-  const netFormula = report.rows.length ? `SUM(Q${officialStart}:Q${officialEnd})` : "0";
   const row13: Row = { index: 13, height: 25, cells: [] };
   const row14: Row = { index: 14, height: 28, cells: [] };
   const kpiBottom = [
-    { start: 0, end: 6, label: `${netLabel(report)} صرفه`, formula: netFormula, labelStyle: S.kpiBlueLabel, valueStyle: S.kpiBlueValue },
-    { start: 7, end: 13, label: "الموظفات الداخلات في الصرف", formula: report.rows.length ? `COUNTA(A${officialStart}:A${officialEnd})` : "0", labelStyle: S.kpiBlueLabel, valueStyle: S.kpiNumber },
-    { start: 14, end: visibleColumnCount - 1, label: "السجلات المستبعدة", formula: String(reviewRows.length), labelStyle: S.kpiBlueLabel, valueStyle: S.kpiNumber },
+    { start: 0, end: 6, label: `${netLabel(report)} صرفه`, value: report.totals?.expectedNet ?? "غير متاح", labelStyle: S.kpiBlueLabel, valueStyle: S.kpiBlueValue },
+    { start: 7, end: 13, label: "الموظفات الداخلات في الصرف", value: report.rows.length, labelStyle: S.kpiBlueLabel, valueStyle: S.kpiNumber },
+    { start: 14, end: visibleColumnCount - 1, label: "السجلات المستبعدة", value: reviewRows.length, labelStyle: S.kpiBlueLabel, valueStyle: S.kpiNumber },
   ];
   kpiBottom.forEach((card) => {
     addMergedToExistingRow(row13, 13, card.start, card.end, card.label, card.labelStyle);
-    addMergedToExistingRow(row14, 14, card.start, card.end, 0, card.valueStyle, card.formula);
+    addMergedToExistingRow(row14, 14, card.start, card.end, card.value, card.valueStyle);
   });
   rows.push(row13, row14);
 
@@ -563,22 +564,13 @@ function buildUnifiedPayrollSheet(report: ExportV2Report<Record<string, ExportV2
     officialBlocks.forEach((block) => {
       const value = item[block.key];
       let style: number = rowNumber % 2 ? S.text : S.textAlt;
-      let formula: string | undefined;
       if (block.kind === "status") style = statusStyle(value);
       if (block.kind === "currency") style = rowNumber % 2 ? S.currency : S.currencyAlt;
       if (block.kind === "currencyGreen") style = numberValue(value) > 0 ? S.currencyGreen : (rowNumber % 2 ? S.currency : S.currencyAlt);
       if (block.kind === "currencyBlue") style = numberValue(value) > 0 ? S.currencyGreen : (rowNumber % 2 ? S.currency : S.currencyAlt);
       if (block.kind === "currencyRed") style = numberValue(value) > 0 ? S.currencyRed : (rowNumber % 2 ? S.currency : S.currencyAlt);
-      if (block.kind === "net") {
-        style = S.currencyGreen;
-        const carry = numberValue(item.previousPeriodAdjustment);
-        if (Math.abs(carry) > 0.00001) {
-          formula = `I${rowNumber}+K${rowNumber}+M${rowNumber}-O${rowNumber}+${helperCol}${rowNumber}`;
-        } else {
-          formula = `I${rowNumber}+K${rowNumber}+M${rowNumber}-O${rowNumber}`;
-        }
-      }
-      addMergedToExistingRow(row, rowNumber, block.start, block.end, value, style, formula);
+      if (block.kind === "net") style = S.currencyGreen;
+      addMergedToExistingRow(row, rowNumber, block.start, block.end, value, style);
     });
     if (hasCarryover) row.cells.push({ ref: `${helperCol}${rowNumber}`, value: numberValue(item.previousPeriodAdjustment), style: S.currency });
     rows.push(row);
@@ -589,15 +581,12 @@ function buildUnifiedPayrollSheet(report: ExportV2Report<Record<string, ExportV2
   officialBlocks.forEach((block) => {
     let value: ExportV2Value = "";
     let style: number = S.totalLabel;
-    let formula: string | undefined;
     if (block.start === 0) value = "الإجمالي";
     if ([8, 10, 12, 14, 16].includes(block.start) && report.rows.length) {
-      const letter = col(block.start);
-      value = report.rows.reduce((sum, row) => sum + numberValue(row[block.key]), 0);
+      value = report.totals?.[block.key] ?? "غير متاح";
       style = S.totalCurrency;
-      formula = `SUM(${letter}${officialStart}:${letter}${officialStart + report.rows.length - 1})`;
     }
-    addMergedToExistingRow(totalRow, officialTotalRow, block.start, block.end, value, style, formula);
+    addMergedToExistingRow(totalRow, officialTotalRow, block.start, block.end, value, style);
   });
   rows.push(totalRow);
 
@@ -615,24 +604,13 @@ function buildUnifiedPayrollSheet(report: ExportV2Report<Record<string, ExportV2
     const rowNumber = detailStart + index;
     const longText = detailColumns.some((column) => String(item[column.key] ?? "").length > 80);
     const rowCells = detailColumns.map((column, columnIndex) => {
-      let formula: string | undefined;
       let value = item[column.key];
       if (isHourColumn(column.key)) {
         const parsedHours = localizedNumber(value);
         if (parsedHours != null) value = parsedHours;
       }
-      if (column.key === "expectedNet") {
-        const byKey = new Map(detailColumns.map((candidate, idx) => [String(candidate.key), idx]));
-        const base = byKey.get("baseSalary");
-        const adds = byKey.get("additions");
-        const leave = byKey.get("leaveCompensation");
-        const deductions = byKey.get("deductions");
-        const carry = byKey.get("previousPeriodAdjustment");
-        if (base != null && adds != null && leave != null && deductions != null) {
-          formula = `${col(base)}${rowNumber}+${col(adds)}${rowNumber}+${col(leave)}${rowNumber}-${col(deductions)}${rowNumber}${carry != null ? `+${col(carry)}${rowNumber}` : ""}`;
-        }
-      }
-      return { ref: ref(columnIndex, rowNumber), value, style: detailStyle(column, value, rowNumber), formula };
+
+      return { ref: ref(columnIndex, rowNumber), value, style: detailStyle(column, value, rowNumber) };
     });
     rows.push({ index: rowNumber, height: longText ? 58 : 34, cells: rowCells });
   });
@@ -650,7 +628,7 @@ function buildUnifiedPayrollSheet(report: ExportV2Report<Record<string, ExportV2
     if (index === 0) {
       detailTotals.cells.push({ ref: ref(index, detailTotalRow), value: "الإجمالي", style: S.totalLabel });
     } else if (shouldTotal && report.rows.length) {
-      const cachedTotal = report.rows.reduce((sum, row) => {
+      const cachedTotal = column.type === "currency" ? (report.totals?.[key] ?? "غير متاح") : report.rows.reduce((sum, row) => {
         const raw = row[column.key];
         const parsed = isHourColumn(column.key) ? localizedNumber(raw) : numberValue(raw);
         return sum + (parsed ?? 0);
@@ -659,7 +637,7 @@ function buildUnifiedPayrollSheet(report: ExportV2Report<Record<string, ExportV2
         ref: ref(index, detailTotalRow),
         value: cachedTotal,
         style: totalStyle,
-        formula: `SUM(${col(index)}${detailStart}:${col(index)}${detailStart + report.rows.length - 1})`,
+        formula: column.type === "currency" ? undefined : `SUM(${col(index)}${detailStart}:${col(index)}${detailStart + report.rows.length - 1})`,
       });
     } else {
       detailTotals.cells.push({ ref: ref(index, detailTotalRow), value: "", style: S.totalLabel });
@@ -766,12 +744,12 @@ function buildMobilePayrollSheet(report: ExportV2Report<Record<string, ExportV2V
 
   const monthLabel = monthYearLabel(report);
   const reviewRows = report.extraTables?.[0]?.rows || [];
-  const totalBase = report.rows.reduce((sum, row) => sum + numberValue(row.baseSalary), 0);
-  const totalAdditions = report.rows.reduce((sum, row) => sum + numberValue(row.additions), 0);
-  const totalLeave = report.rows.reduce((sum, row) => sum + numberValue(row.leaveCompensation), 0);
-  const totalDeductions = report.rows.reduce((sum, row) => sum + numberValue(row.deductions), 0);
-  const totalCarry = report.rows.reduce((sum, row) => sum + numberValue(row.previousPeriodAdjustment), 0);
-  const totalNet = report.rows.reduce((sum, row) => sum + numberValue(row.expectedNet), 0);
+  const totalBase = report.totals?.baseSalary ?? "غير متاح";
+  const totalAdditions = report.totals?.additions ?? "غير متاح";
+  const totalLeave = report.totals?.leaveCompensation ?? "غير متاح";
+  const totalDeductions = report.totals?.deductions ?? "غير متاح";
+  const totalCarry = report.totals?.previousPeriodAdjustment ?? "غير متاح";
+  const totalNet = report.totals?.expectedNet ?? "غير متاح";
 
   addMerged(1, 0, 3, `${report.branding?.salonName || "مَلِكات"}  |  MALIKAT`, S.brand, undefined, 34);
   addMerged(2, 0, 3, "مسيرة الرواتب — نسخة الجوال", S.title, undefined, 40);
@@ -795,8 +773,8 @@ function buildMobilePayrollSheet(report: ExportV2Report<Record<string, ExportV2V
 
   addMerged(9, 0, 3, "الملخص المالي", S.section, undefined, 28);
   addPairRow(10, "الرواتب الأساسية", totalBase, "الإضافات والمكافآت", totalAdditions, S.currency, S.currencyGreen);
-  addPairRow(11, "تعويض رصيد الإجازات", totalLeave, "الخصومات", totalDeductions, totalLeave > 0 ? S.currencyGreen : S.currency, totalDeductions > 0 ? S.currencyRed : S.currency);
-  addPairRow(12, "تسويات فترات سابقة", totalCarry, netLabel(report), totalNet, totalCarry < 0 ? S.currencyRed : totalCarry > 0 ? S.currencyGreen : S.currency, S.currencyGreen);
+  addPairRow(11, "تعويض رصيد الإجازات", totalLeave, "الخصومات", totalDeductions, numberValue(totalLeave) > 0 ? S.currencyGreen : S.currency, numberValue(totalDeductions) > 0 ? S.currencyRed : S.currency);
+  addPairRow(12, "تسويات فترات سابقة", totalCarry, netLabel(report), totalNet, numberValue(totalCarry) < 0 ? S.currencyRed : numberValue(totalCarry) > 0 ? S.currencyGreen : S.currency, S.currencyGreen);
 
   let cursor = 14;
   report.rows.forEach((item, index) => {
@@ -836,11 +814,17 @@ function buildMobilePayrollSheet(report: ExportV2Report<Record<string, ExportV2V
     }
     const netRow: Row = { index: cursor, height: 32, cells: [] };
     netRow.cells.push(...mergedCells(cursor, 0, 1, netLabel(report), S.totalLabel));
-    netRow.cells.push(...mergedCells(cursor, 2, 3, numberValue(item.expectedNet), S.totalCurrency));
+    netRow.cells.push(...mergedCells(cursor, 2, 3, item.expectedNet, S.totalCurrency));
     merges.push(`A${cursor}:B${cursor}`, `C${cursor}:D${cursor}`);
     rows.push(netRow);
     cursor += 1;
 
+    if (item.earnedNet !== undefined) {
+      addPairRow(cursor, "المستحق / المعتمد", item.earnedNet, "الصافي المعتمد", item.approvedNet, S.currency, S.currency);
+      cursor += 1;
+      addPairRow(cursor, "الصرف الفعلي الموثق", item.actualPaid, "", "", S.currency, S.metaValue);
+      cursor += 1;
+    }
     const note = clean(item.notes, "");
     if (note) {
       addMerged(cursor, 0, 3, `ملاحظات: ${note}`, S.note, undefined, note.length > 90 ? 58 : 38);

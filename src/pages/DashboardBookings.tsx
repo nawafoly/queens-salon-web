@@ -1,3 +1,4 @@
+import DashboardDatePickerV2 from "../components/dashboard-v2/DashboardDatePickerV2";
 import DashboardNumberInputV2 from "../components/dashboard-v2/DashboardNumberInputV2";
 import { DashboardDateInputV2, DashboardSelectBridgeV2 } from "../components/dashboard-v2/DashboardNativeControlBridgeV2";
 import { DashboardActionFeedbackV2, DashboardToastProviderV2, useDashboardToastV2, DashboardErrorStateV2 } from "../components/dashboard-v2";
@@ -10001,12 +10002,10 @@ function DashboardBookingConflictSection({
               : "تاريخ فحص الحجوزات"}
           </span>
 
-          <input
-            type="date"
-            className="bk-input"
+          <DashboardDatePickerV2
             value={date}
-            onChange={event => setDate(event.target.value)}
-            dir="ltr"
+            language={language}
+            onChange={setDate}
           />
         </label>
 

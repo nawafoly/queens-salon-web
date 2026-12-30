@@ -1242,7 +1242,7 @@ test("B03-F06-B6-C1 carryover reopen lifecycle",async t=>{
 });
 
 
-for(const scenario of ["updated-at","approved-at","approved-by","downstream-applied","historical-recorded","historical-void","clean"]) test(`B03-F06-B6-C2 reopen race: ${scenario}`,async t=>{
+for(const scenario of ["updated-at","approved-at","approved-by","same-timestamp-net","downstream-applied","historical-recorded","historical-void","clean"]) test(`B03-F06-B6-C2 reopen race: ${scenario}`,async t=>{
   const {attendance,core}=await fixture(t);
   const options={externalAttendanceDb:attendance};
   const response=await adjust(attendance,core,{checkInTime:"08:00",checkOutTime:"16:00",operationId:"reopen-race-seed"});
@@ -1263,6 +1263,7 @@ for(const scenario of ["updated-at","approved-at","approved-by","downstream-appl
       injected=true;
       if(scenario==="updated-at") await core.prepare("UPDATE payroll_entries SET updated_at=? WHERE id=?").bind("2026-12-08T00:00:00Z",draft.id).run();
       if(scenario==="approved-at") await core.prepare("UPDATE payroll_entries SET approved_at=? WHERE id=?").bind("2026-08-28T00:00:00Z",draft.id).run();
+      if(scenario==="same-timestamp-net") await core.prepare("UPDATE payroll_entries SET net_salary_halalas=net_salary_halalas+1 WHERE id=?").bind(draft.id).run();
       if(scenario==="approved-by") await core.prepare("UPDATE payroll_entries SET approved_by_uid=? WHERE id=?").bind("concurrent-approver",draft.id).run();
       if(scenario==="downstream-applied") await core.prepare("INSERT INTO payroll_carryover_adjustments (id,salon_id,employee_id,source_payroll_month,target_payroll_month,source_payroll_entry_id,source_snapshot_id,direction,amount_halalas,approved_net_halalas,recalculated_net_halalas,reason,status,target_payroll_entry_id,applied_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind("reopen-downstream","main","test-employee","2026-08","2026-09",draft.id,originalSnapshots[0].id,"addition",10000,300000,310000,"Concurrent downstream fixture","applied","downstream-payroll","2026-09-30T00:00:00Z","2026-09-30T00:00:00Z","2026-09-30T00:00:00Z").run();
       if(scenario==="historical-recorded" || scenario==="historical-void"){
@@ -3124,6 +3125,163 @@ for (const scenario of ['clean', 'stale', 'wrong-amount', 'rollback', 'advance',
       assert.deepEqual(await read(),paid);
       assert.equal((await snapshots()).length,1);
     }
+    assert.equal((await core.prepare('SELECT COUNT(*) AS n FROM payroll_approval_transaction_guards').first()).n,0);
+  });
+}
+
+// R121.4: standard payment must roll back all financial writes.
+for (const scenario of ['clean', 'rollback', 'advance', 'advance-race', 'obligation']) {
+  test(`R121.4 standard payment: ${scenario}`, async t => {
+    const { attendance, core } = await fixture(t);
+    const options = { externalAttendanceDb: attendance };
+    assert.equal((await adjust(attendance, core, {checkInTime:'08:00',checkOutTime:'16:00',operationId:'direct-seed'})).status, 200);
+    const stamp = '2026-08-01T00:00:00.000Z';
+    const advance = scenario.startsWith('advance');
+    if (advance) {
+      await core.prepare(`INSERT INTO salary_advances
+        (id,salon_id,request_id,employee_id,employee_uid,requested_halalas,approved_halalas,repayment_method,installment_count,first_deduction_month,remaining_halalas,paid_halalas,payment_status,financial_reference,approved_by_uid,approved_at,paid_at,created_at,updated_at)
+        VALUES ('direct-adv','main','direct-req','test-employee','test-uid',1000,1000,'single',1,'2026-08',1000,0,'paid','DIRECT-TEST','test-admin',?,?,?,?)`).bind(stamp,stamp,stamp,stamp).run();
+      await core.prepare(`INSERT INTO salary_advance_installments
+        (id,salon_id,advance_id,installment_number,payroll_month,amount_halalas,status,created_at,updated_at)
+        VALUES ('direct-inst','main','direct-adv',1,'2026-08',1000,'scheduled',?,?)`).bind(stamp,stamp).run();
+    }
+    if (scenario === 'obligation') {
+      await core.prepare(`INSERT INTO employee_payroll_obligations
+        (id,salon_id,employee_id,obligation_kind,source_type,source_ref,original_payroll_month,original_amount_halalas,remaining_amount_halalas,status,reason,created_by_uid,created_by_email,created_at,updated_at,labor_deduction_class,written_consent_reference,compliance_classification_reason,compliance_classified_by_uid,compliance_classified_by_email,compliance_classified_at)
+        VALUES ('direct-obl','main','test-employee','private','manual','direct-source','2026-07',1000,1000,'scheduled','test','test-admin','admin@example.invalid',?,?,'other_with_written_consent','TEST-CONSENT-001','Isolated fixture consent','test-admin','admin@example.invalid',?)`).bind(stamp,stamp,stamp).run();
+      await core.prepare(`INSERT INTO employee_payroll_obligation_installments
+        (id,salon_id,obligation_id,sequence_no,target_payroll_month,amount_halalas,status,decision_reason,created_by_uid,created_by_email,created_at,updated_at)
+        VALUES ('direct-obl-inst','main','direct-obl',1,'2026-08',1000,'scheduled','test','test-admin','admin@example.invalid',?,?)`).bind(stamp,stamp).run();
+    }
+    const draft = await upsertPayrollEntry(core,'main',{id:'direct-payroll',employeeId:'test-employee',payrollMonth:'2026-08',skipTargetBonus:true},actor,options);
+    await approvePayrollEntry(core,'main',draft.id,actor,options);
+    const read = () => core.prepare('SELECT * FROM payroll_entries WHERE id=?').bind(draft.id).first();
+    const snapshots = async () => (await core.prepare('SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=?').bind(draft.id).all()).results;
+    const approved = await read();
+    const originalSnapshots = await snapshots();
+    assert.equal(approved.status,'approved');
+    assert.ok(Number.isFinite(Date.parse(approved.approved_at)));
+    assert.equal(originalSnapshots.length,1);
+    let injected = false;
+    const wrapped = {...core,prepare:core.prepare.bind(core),async batch(statements) {
+      if (!injected && statements.some(s => String(s.__sql ?? s.sql ?? '').includes('payroll_approval_transaction_guards'))) {
+        injected = true;
+        if (scenario === 'rollback') return core.batch([...statements,core.prepare('INSERT INTO nonexistent_direct_test_table VALUES (1)')]);
+        if (scenario === 'advance-race') await core.prepare("UPDATE salary_advance_installments SET amount_halalas=2000 WHERE id='direct-inst'").run();
+      }
+      return core.batch(statements);
+    }};
+    const pay = () => markPayrollEntryPaid(wrapped,'main',draft.id,actor);
+    if (['rollback','advance-race'].includes(scenario)) {
+      await assert.rejects(pay);
+      assert.deepEqual(await read(),approved);
+      assert.deepEqual(await snapshots(),originalSnapshots);
+      if (['rollback','advance-race'].includes(scenario)) assert.equal(injected,true);
+      if (advance) assert.equal((await core.prepare("SELECT remaining_halalas FROM salary_advances WHERE id='direct-adv'").first()).remaining_halalas,1000);
+    } else {
+      await pay();
+      const paid = await read();
+      assert.equal(paid.status,'paid');
+      assert.equal(paid.approved_at,approved.approved_at);
+      assert.equal(paid.approved_by_uid,approved.approved_by_uid);
+      assert.equal(paid.net_salary_halalas,approved.net_salary_halalas);
+      assert.ok(Number.isFinite(Date.parse(paid.paid_at)));
+      assert.ok(Date.parse(paid.paid_at) >= Date.parse(approved.approved_at));
+      assert.deepEqual(await snapshots(),originalSnapshots);
+      const evidence = JSON.parse(paid.audit_log_json).findLast(e => e.action === 'paid');
+      assert.ok(evidence);
+      assert.equal(evidence.byUid,actor.uid);
+      const beforeAudit = JSON.parse(approved.audit_log_json);
+      const afterAudit = JSON.parse(paid.audit_log_json);
+      assert.deepEqual(afterAudit.slice(0,-1),beforeAudit);
+      assert.equal(afterAudit.at(-1).action,'paid');
+      assert.ok(Date.parse(evidence.at) >= Date.parse(paid.paid_at));
+      if (advance) {
+        assert.equal((await core.prepare("SELECT remaining_halalas FROM salary_advances WHERE id='direct-adv'").first()).remaining_halalas,0);
+        assert.equal((await core.prepare("SELECT status FROM salary_advance_installments WHERE id='direct-inst'").first()).status,'deducted');
+      }
+      if (scenario === 'obligation') {
+        assert.equal((await core.prepare("SELECT remaining_amount_halalas FROM employee_payroll_obligations WHERE id='direct-obl'").first()).remaining_amount_halalas,0);
+        assert.equal((await core.prepare("SELECT status FROM employee_payroll_obligation_installments WHERE id='direct-obl-inst'").first()).status,'applied');
+      }
+      await pay();
+      assert.deepEqual(await read(),paid);
+      assert.deepEqual(await snapshots(),originalSnapshots);
+    }
+    assert.equal((await core.prepare('SELECT COUNT(*) AS n FROM payroll_approval_transaction_guards').first()).n,0);
+  });
+}
+
+// R121.4: standard payment must roll back all financial writes.
+for (const scenario of ['clean', 'advance', 'obligation', 'advance-race', 'obligation-race', 'rollback']) {
+  test(`R121.5 atomic reversal: ${scenario}`, async t => {
+    const { attendance, core } = await fixture(t);
+    const options = { externalAttendanceDb: attendance };
+    assert.equal((await adjust(attendance, core, {checkInTime:'08:00',checkOutTime:'16:00',operationId:'direct-seed'})).status, 200);
+    const stamp = '2026-08-01T00:00:00.000Z';
+    const advance = scenario.startsWith('advance');
+    if (advance) {
+      await core.prepare(`INSERT INTO salary_advances
+        (id,salon_id,request_id,employee_id,employee_uid,requested_halalas,approved_halalas,repayment_method,installment_count,first_deduction_month,remaining_halalas,paid_halalas,payment_status,financial_reference,approved_by_uid,approved_at,paid_at,created_at,updated_at)
+        VALUES ('direct-adv','main','direct-req','test-employee','test-uid',1000,1000,'single',1,'2026-08',1000,0,'paid','DIRECT-TEST','test-admin',?,?,?,?)`).bind(stamp,stamp,stamp,stamp).run();
+      await core.prepare(`INSERT INTO salary_advance_installments
+        (id,salon_id,advance_id,installment_number,payroll_month,amount_halalas,status,created_at,updated_at)
+        VALUES ('direct-inst','main','direct-adv',1,'2026-08',1000,'scheduled',?,?)`).bind(stamp,stamp).run();
+    }
+    if (scenario.startsWith('obligation')) {
+      await core.prepare(`INSERT INTO employee_payroll_obligations
+        (id,salon_id,employee_id,obligation_kind,source_type,source_ref,original_payroll_month,original_amount_halalas,remaining_amount_halalas,status,reason,created_by_uid,created_by_email,created_at,updated_at,labor_deduction_class,written_consent_reference,compliance_classification_reason,compliance_classified_by_uid,compliance_classified_by_email,compliance_classified_at)
+        VALUES ('direct-obl','main','test-employee','private','manual','direct-source','2026-07',1000,1000,'scheduled','test','test-admin','admin@example.invalid',?,?,'other_with_written_consent','TEST-CONSENT-001','Isolated fixture consent','test-admin','admin@example.invalid',?)`).bind(stamp,stamp,stamp).run();
+      await core.prepare(`INSERT INTO employee_payroll_obligation_installments
+        (id,salon_id,obligation_id,sequence_no,target_payroll_month,amount_halalas,status,decision_reason,created_by_uid,created_by_email,created_at,updated_at)
+        VALUES ('direct-obl-inst','main','direct-obl',1,'2026-08',1000,'scheduled','test','test-admin','admin@example.invalid',?,?)`).bind(stamp,stamp).run();
+    }
+    const draft = await upsertPayrollEntry(core,'main',{id:'direct-payroll',employeeId:'test-employee',payrollMonth:'2026-08',skipTargetBonus:true},actor,options);
+    await approvePayrollEntry(core,'main',draft.id,actor,options);
+    const read = () => core.prepare('SELECT * FROM payroll_entries WHERE id=?').bind(draft.id).first();
+    const snapshots = async () => (await core.prepare('SELECT * FROM payroll_approval_snapshots WHERE payroll_entry_id=?').bind(draft.id).all()).results;
+    const approved = await read();
+    const originalSnapshots = await snapshots();
+    assert.equal(approved.status,'approved');
+    assert.ok(Number.isFinite(Date.parse(approved.approved_at)));
+    assert.equal(originalSnapshots.length,1);
+    await markPayrollEntryPaid(core,'main',draft.id,actor);
+    const paid = await read();
+    const { reversePayrollEntryPayment } = await import('./core/repositories/payroll.js');
+    let injected = false;
+    const wrapped = {...core,prepare:core.prepare.bind(core),async batch(statements) {
+      if (!injected) {
+        injected = true;
+        if (scenario === 'rollback') return core.batch([...statements,core.prepare('INSERT INTO nonexistent_reversal_test_table VALUES (1)')]);
+        if (scenario === 'advance-race') await core.prepare("UPDATE salary_advance_installments SET amount_halalas=2000 WHERE id='direct-inst'").run();
+        if (scenario === 'obligation-race') await core.prepare("UPDATE employee_payroll_obligation_installments SET amount_halalas=2000 WHERE id='direct-obl-inst'").run();
+      }
+      return core.batch(statements);
+    }};
+    const reverse = () => reversePayrollEntryPayment(wrapped,'main',draft.id,{reason:'Isolated reversal'},actor);
+    const fails = scenario.endsWith('-race') || scenario === 'rollback';
+    if (fails) {
+      await assert.rejects(reverse);
+      assert.deepEqual(await read(),paid);
+    } else {
+      await reverse();
+      const restored = await read();
+      assert.equal(restored.status,'approved');
+      assert.equal(restored.paid_at,null);
+      assert.equal(restored.approved_at,approved.approved_at);
+      await reverse();
+      assert.deepEqual(await read(),restored);
+    }
+    assert.equal(injected,true);
+    if (advance) {
+      assert.equal((await core.prepare("SELECT remaining_halalas FROM salary_advances WHERE id='direct-adv'").first()).remaining_halalas,fails?0:1000);
+      assert.equal((await core.prepare("SELECT status FROM salary_advance_installments WHERE id='direct-inst'").first()).status,fails?'deducted':'scheduled');
+    }
+    if (scenario.startsWith('obligation')) {
+      assert.equal((await core.prepare("SELECT remaining_amount_halalas FROM employee_payroll_obligations WHERE id='direct-obl'").first()).remaining_amount_halalas,fails?0:1000);
+      assert.equal((await core.prepare("SELECT status FROM employee_payroll_obligation_installments WHERE id='direct-obl-inst'").first()).status,fails?'applied':'scheduled');
+    }
+    assert.deepEqual(await snapshots(),originalSnapshots);
     assert.equal((await core.prepare('SELECT COUNT(*) AS n FROM payroll_approval_transaction_guards').first()).n,0);
   });
 }

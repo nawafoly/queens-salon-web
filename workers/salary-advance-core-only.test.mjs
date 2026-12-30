@@ -25,8 +25,10 @@ test("salary advance deductions come only from canonical Core installments", () 
   assert.match(worker, /payroll-advance-deductions/);
   assert.match(service, /listPayrollAdvanceDeductions/);
   assert.match(generator, /CoreHrService.previewPayrollEntry/);
-  assert.match(calculations, /const advancesHalalas = money\(input\.advancesHalalas\)/);
-  assert.match(calculations, /\.filter\(\(item\) => item\.kind !== "advance"\)/);
+  assert.match(payroll, /const canonicalAdvanceRows = await listPayrollAdvanceDeductions\(/);
+  assert.match(payroll, /submittedDeductions\.some\(\(item\) => cleanText\(item\?\.kind\) === 'advance'\)/);
+  assert.match(payroll, /advancesHalalas: canonicalAdvanceHalalas/);
+  assert.doesNotMatch(calculations, /export function calculatePayrollSnapshot\(/);
   assert.doesNotMatch(
     dashboard,
     /{s*value:s*"advance"s*,s*label:s*"سلفة"s*}/

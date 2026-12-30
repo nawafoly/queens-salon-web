@@ -209,7 +209,7 @@ test("payroll payment and reversal are coupled to their authoritative states", (
   assert.match(paymentBuilder, /return statements;/);
   assert.match(
     paidFn,
-    /const statements = await buildPayrollPaymentStatements\(db, salonId, existing, actor, now, historical\);\s*await dbBatch\(db, statements\);/
+    /const paymentStatements = await buildPayrollPaymentStatements\(db, salonId, existing, actor, now, historical, \{ atomicDirect: true \}\);[\s\S]*?buildPayrollApprovalRowGuard\(existing, \['approved'\]\)[\s\S]*?paymentStatements\[0\]\.params\.push\(\.\.\.rowGuard\.params\)[\s\S]*?buildPayrollApprovalTransactionAssertion[\s\S]*?for \(const statement of paymentStatements\) appendChecked\(statement\);[\s\S]*?buildPayrollApprovalTransactionCleanup[\s\S]*?await dbBatch\(db, statements\);/
   );
   assert.match(
     paidFn,
@@ -217,7 +217,7 @@ test("payroll payment and reversal are coupled to their authoritative states", (
   );
   assert.match(
     paidFn,
-    /payment_advance_settlement_incomplete/
+    /payroll_standard_payment_installment_guard[\s\S]*?salary_advance_installments[\s\S]*?i\.status='scheduled'[\s\S]*?AND NOT EXISTS[\s\S]*?employee_payroll_obligation_installments[\s\S]*?i\.status='scheduled'[\s\S]*?THEN 1 ELSE 0 END[\s\S]*?await dbBatch\(db, statements\);/
   );
 
   assert.match(reverseFn, /requirePayrollApproved: true/);

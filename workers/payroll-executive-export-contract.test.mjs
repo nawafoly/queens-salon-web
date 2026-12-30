@@ -16,9 +16,21 @@ test('official payroll exports are unified, professional and keep leave compensa
   const coreApi = read('src/services/coreApiClient.ts');
   const obligationsPanel = read('src/pages/dashboardEmployees/PayrollObligationsPanel.tsx');
 
-  assert.doesNotMatch(report, /المستحق حتى اليوم|earnedToDate/);
-  assert.doesNotMatch(pdf, /المستحق حتى اليوم|earnedToDate/);
-  assert.doesNotMatch(excel, /المستحق حتى اليوم|earnedToDate/);
+  // V7.7 independent financial amounts.
+  assert.match(report, /\bearnedNet\b/);
+  assert.match(report, /\bexpectedNet\b/);
+  assert.match(report, /\bapprovedNet\b/);
+  assert.match(report, /\bactualPaid\b/);
+  assert.match(report, /earnedNet: earnedTotal/);
+  assert.match(report, /approvedNet: approvedTotal/);
+  assert.match(report, /actualPaid: actualPaidTotal/);
+  assert.match(pdf, /\bearnedNet\b/);
+  assert.match(pdf, /\bexpectedNet\b/);
+  assert.match(pdf, /\bactualPaid\b/);
+  assert.match(excel, /item\.earnedNet/);
+  assert.match(excel, /item\.expectedNet/);
+  assert.match(excel, /item\.approvedNet/);
+  assert.match(excel, /item\.actualPaid/);
   assert.match(report, /leaveCompensation/);
   assert.match(report, /payrollLeaveCompensationHalalas/);
   assert.match(report, /تعويض رصيد الإجازات/);
@@ -46,7 +58,12 @@ test('official payroll exports are unified, professional and keep leave compensa
   assert.match(excel, /const visibleColumnCount = Math.max\(21, detailColumns.length\)/);
   assert.match(excel, /التفاصيل المالية والتشغيلية الكاملة/);
   assert.match(excel, /مراجعات ما قبل الإقفال والسجلات المستبعدة/);
-  assert.match(excel, /SUM\(I\$\{officialStart\}:I\$\{officialEnd\}\)/);
+  // Financial totals must come from the report authority.
+  assert.doesNotMatch(excel, /SUM\(I\$\{officialStart\}:I\$\{officialEnd\}\)/);
+  assert.match(excel, /report\.totals\?\.\[block\.key\]/);
+  assert.match(excel, /report\.totals\?\.expectedNet/);
+  assert.match(excel, /report\.totals\?\.\[key\]/);
+  assert.match(excel, /formula: column\.type === "currency" \? undefined/);
 
   assert.match(pdf, /تعويض رصيد الإجازات/);
   assert.match(pdf, /ضوابط محاسبية للمسيرة/);

@@ -68,7 +68,11 @@ export function exportV2FormatPeriod(from?: string | null, to?: string | null) {
 
 export function exportV2FormatValue(value: ExportV2Value, type: ExportV2ValueType = "text") {
   if (value == null || value === "") return "—";
-  if (type === "currency") return exportV2FormatCurrency(value);
+  if (type === "currency") {
+    if (typeof value === "string" && !Number.isFinite(Number(value))) return value;
+    if (typeof value === "number" && !Number.isFinite(value)) return "غير متاح";
+    return exportV2FormatCurrency(value);
+  }
   if (type === "number") return exportV2FormatNumber(value);
   if (type === "date") return exportV2FormatDate(value);
   if (type === "datetime") return exportV2FormatDateTime(value);

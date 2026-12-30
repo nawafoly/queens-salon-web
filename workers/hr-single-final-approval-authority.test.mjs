@@ -139,7 +139,11 @@ test('concurrent loser cannot insert a phantom approved-policy event', async () 
   const transition = source.slice(update, end);
   assert.match(transition, /WHERE salon_id = \? AND id = \? AND version = \?/);
   assert.match(transition, /INSERT OR IGNORE INTO employee_request_events[\s\S]*?WHERE changes\(\) = 1/);
-  assert.match(transition, /changes\(results\?\.\[0\]\) !== 1/);
+  assert.match(transition, /RETURNING id, version/);
+  assert.match(transition, /const returnedRows = results\?\.\[0\]\?\.results/);
+  assert.match(transition, /returnedRows.length !== 1/);
+  assert.match(transition, /returnedRows\[0\]\?\.id !== row.id/);
+  assert.match(transition, /Number\(returnedRows\[0\]\?\.version\) !== Number\(row.version\) \+ 1/);
   const code = transition.slice(transition.indexOf('const results = await dbBatch'));
   assert.ok(code.indexOf('UPDATE employee_requests') < code.indexOf('INSERT OR IGNORE INTO employee_request_events'));
 });

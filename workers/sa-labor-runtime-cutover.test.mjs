@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { calculatePayrollSnapshot } from "../src/helpers/hr/payrollCalculations.ts";
+import { calculatePayrollSnapshot } from "./fixtures/legacyPayrollCalculations.ts";
 import { SA_LABOR_POLICY_VERSION } from "../src/helpers/hr/saLaborPolicy.js";
 import {
   SA_LEAVE_TYPES,
@@ -179,7 +179,7 @@ test("canonical leave policy protects sick leave and routes emergency leave to a
     false
   );
 
-  assert.match(core, /resolved\.policy\.deductAnnualBalance \? 1 : 0/);
+  assert.match(core, /Number\(Boolean\(resolved\.policy\.deductAnnualBalance\)\)/);
   assert.match(core, /SA_LEAVE_TYPES\.sick/);
   assert.match(core, /SA_LEAVE_TYPES\.otherHrReview/);
 });

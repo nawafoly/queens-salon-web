@@ -284,12 +284,12 @@ export async function saveHistoricalPayrollSettings(db, input) {
     throw historicalError("historical_revision_invalid", 409);
   }
 
-  return validateStoredSettings(
-    row,
-    salonId,
-    employeeId,
-    payrollMonth
-  );
+  try {
+    return validateStoredSettings(row, salonId, employeeId, payrollMonth);
+  } catch {
+    // The write may already have committed. Never report a pre-write rejection.
+    throw historicalError("historical_save_unverified", 500);
+  }
 }
 
 /**

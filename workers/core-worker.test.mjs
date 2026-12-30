@@ -2484,6 +2484,12 @@ class FakeD1 {
         return { meta: { changes: 0 } };
       }
 
+      if (normalized.includes("AND status = 'approved' AND")) {
+        const columns = ["id", "salon_id", "period_id", "employee_id", "payroll_month", "employee_name", "job_title", "base_salary_halalas", "allowances_halalas", "work_days", "monthly_hours", "daily_rate_halalas", "hourly_rate_halalas", "absence_days", "absence_deduction_halalas", "expected_work_hours", "actual_worked_hours", "missing_hours", "overtime_hours", "attendance_summary_json", "detected_extra_hours", "overtime_enabled", "financial_overtime_hours", "overtime_multiplier", "overtime_value_halalas", "overtime_bonus_halalas", "delay_deduction_halalas", "insurance_deduction_halalas", "gosi_insurance_category", "gosi_policy_version", "gosi_contributory_wage_halalas", "employer_gosi_contribution_halalas", "gosi_snapshot_json", "gosi_calculated_at", "labor_policy_version", "fixed_actual_wage_halalas", "wage_source_updated_at", "overtime_actual_hourly_halalas", "overtime_basic_hourly_halalas", "other_deductions_halalas", "missing_hours_deduction_halalas", "additions_json", "manual_additions_halalas", "manual_deductions_halalas", "advances_halalas", "total_deductions_halalas", "gross_salary_halalas", "final_salary_halalas", "net_salary_halalas", "schedule_snapshot_json", "absence_entries_json", "deductions_json", "mudad_file_id", "status", "approved_at", "approved_by_uid", "paid_at", "paid_by_uid", "notes", "audit_log_json", "created_by_uid", "created_by_email", "created_at", "updated_at"];
+        if (current.status !== "approved" || columns.some((column, i) => current[column] !== params[5 + i])) {
+          return { meta: { changes: 0 } };
+        }
+      }
       if (
         normalized.endsWith("AND status = 'approved'") &&
         current.status !== "approved"
@@ -3638,6 +3644,17 @@ function seedPayrollEntry(fake, overrides = {}) {
     approved_by_uid: overrides.approved_by_uid === undefined ? "owner1" : overrides.approved_by_uid,
     paid_at: overrides.paid_at || null,
     paid_by_uid: overrides.paid_by_uid || null,
+    gosi_insurance_category: overrides.gosi_insurance_category ?? null,
+    gosi_policy_version: overrides.gosi_policy_version ?? null,
+    gosi_contributory_wage_halalas: overrides.gosi_contributory_wage_halalas ?? 0,
+    employer_gosi_contribution_halalas: overrides.employer_gosi_contribution_halalas ?? 0,
+    gosi_snapshot_json: overrides.gosi_snapshot_json ?? null,
+    gosi_calculated_at: overrides.gosi_calculated_at ?? null,
+    labor_policy_version: overrides.labor_policy_version ?? null,
+    fixed_actual_wage_halalas: overrides.fixed_actual_wage_halalas ?? 0,
+    wage_source_updated_at: overrides.wage_source_updated_at ?? null,
+    overtime_actual_hourly_halalas: overrides.overtime_actual_hourly_halalas ?? 0,
+    overtime_basic_hourly_halalas: overrides.overtime_basic_hourly_halalas ?? 0,
     notes: overrides.notes || null,
     audit_log_json: overrides.audit_log_json || JSON.stringify([{ action: "approved", byUid: "owner1", at: now }]),
     created_by_uid: overrides.created_by_uid || "owner1",

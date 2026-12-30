@@ -106,7 +106,9 @@ test('payroll canonical and locked recalculation both use sick-equivalent deduct
   const source = readFileSync(new URL('./core/repositories/payroll.js', import.meta.url), 'utf8');
   assert.match(source, /statutorySickPayrollAdjustment\(/);
   assert.match(source, /statutorySickUnpaidEquivalentDays: sickPayrollAdjustment\.unpaidEquivalentDays/);
-  assert.equal((source.match(/Number\(summary\.statutorySickUnpaidEquivalentDays \|\| 0\)/g) || []).length, 2);
+  assert.equal((source.match(/calculatePayrollAttendanceDeductions\(summary,/g) || []).length, 2);
+  const shared = readFileSync(new URL("./core/repositories/payroll-attendance-deductions.js", import.meta.url), "utf8");
+  assert.match(shared, /Number\(summary\.statutorySickUnpaidEquivalentDays \|\| 0\)/);
   assert.match(source, /insuranceDeductionHalalas \+\s*statutorySickPayReductionHalalas \+\s*deferrableDeductionsHalalas/);
   assert.match(source, /authority\.absenceDeductionHalalas - authority\.statutorySickPayReductionHalalas/);
 });

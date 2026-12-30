@@ -23,7 +23,7 @@ test(
     );
 
     const financialUpdate = source.indexOf(
-      "await bookingDataSource.updateBooking(bookingId"
+      "await recordPaymentWithRetry(bookingId, method, amount)"
     );
 
     const completionGuard = source.indexOf(
@@ -40,6 +40,9 @@ test(
     assert.ok(financialUpdate > paymentWrite);
     assert.ok(completionGuard > financialUpdate);
     assert.ok(completionWrite > completionGuard);
+    assert.doesNotMatch(source.slice(paymentWrite, completionWrite), /await bookingDataSource\.updateBooking\(/);
+    assert.match(source.slice(completionGuard, completionWrite), /financialPostingSucceeded/);
+    assert.match(source.slice(completionGuard, completionWrite), /memberRemaining > 0\.005/);
 
     assert.match(
       source,

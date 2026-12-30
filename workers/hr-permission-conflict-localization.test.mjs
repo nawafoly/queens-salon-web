@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-const client = await readFile(new URL('../src/services/coreApiClient.ts', import.meta.url), 'utf8');
+const client = await readFile(new URL('../src/services/coreErrorMessages.ts', import.meta.url), 'utf8');
 const permissions = await readFile(new URL('./core/repositories/permissions.js', import.meta.url), 'utf8');
 
 test('Core permission interval conflict has a user-facing Arabic explanation', () => {

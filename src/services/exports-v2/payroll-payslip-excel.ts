@@ -88,7 +88,7 @@ function ref(column: number, row: number) {
 }
 
 function summaryValue(report: AnyReport, token: string) {
-  return (report.summary || []).find((item) => clean(item.label, "").includes(token))?.value ?? 0;
+  return (report.summary || []).find((item) => clean(item.label, "").includes(token))?.value ?? "غير متاح";
 }
 
 function filterValue(report: AnyReport, token: string, fallback = "—") {
@@ -302,7 +302,7 @@ function buildDesktopSheet(report: AnyReport) {
   const leaveComp = num(summaryValue(report, "تعويض رصيد الإجازات"));
   const prior = rowValue(report, "تسويات فترات سابقة");
   const deductions = num(summaryValue(report, "إجمالي الخصومات"));
-  const net = num(summaryValue(report, "الصافي"));
+  const net = summaryValue(report, "الصافي");
 
   addMerged(rows, merges, 1, 0, 11, "مَلِكات | MALIKAT", S.brand, 30);
   addMerged(rows, merges, 2, 0, 11, "كشف الراتب الشهري", S.title, 40);
@@ -415,7 +415,7 @@ function buildMobileSheet(report: AnyReport) {
   const leaveComp = num(summaryValue(report, "تعويض رصيد الإجازات"));
   const prior = rowValue(report, "تسويات فترات سابقة");
   const deductions = num(summaryValue(report, "إجمالي الخصومات"));
-  const net = num(summaryValue(report, "الصافي"));
+  const net = summaryValue(report, "الصافي");
 
   addMerged(rows, merges, 1, 0, 3, "مَلِكات | MALIKAT", S.brand, 26);
   // Mobile hierarchy: employee name is the primary visual title.

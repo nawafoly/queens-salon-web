@@ -361,6 +361,9 @@ function financialColumns<Row extends Record<string, ExportV2Value>>(report: Exp
     "deductions",
     "previousPeriodAdjustment",
     "expectedNet",
+    "earnedNet",
+    "approvedNet",
+    "actualPaid",
     "status",
   ];
   const byKey = new Map(report.columns.map((column) => [column.key, column]));
@@ -377,6 +380,9 @@ function normalizedWidths<Row extends Record<string, ExportV2Value>>(columns: Ex
     deductions: 11,
     previousPeriodAdjustment: 15,
     expectedNet: 16,
+    earnedNet: 16,
+    approvedNet: 16,
+    actualPaid: 16,
     status: 11,
   };
   const raw = columns.map((column) => weights[column.key] || Number(column.width || 14));
@@ -481,7 +487,7 @@ function drawTotals<Row extends Record<string, ExportV2Value>>(
     context.strokeStyle = COLORS.gold;
     context.strokeRect(x, y, width, height);
     const total = report.totals?.[column.key];
-    const label = index === 0 ? "الإجمالي" : typeof total === "number" ? exportV2FormatValue(total, column.type) : "";
+    const label = index === 0 ? "الإجمالي" : typeof total === "number" && Number.isFinite(total) ? exportV2FormatValue(total, column.type) : ["expectedNet", "earnedNet", "approvedNet", "actualPaid"].includes(column.key) ? "غير مكتمل" : "";
     drawText(context, label, x + width / 2, y + 12, width - 12, {
       size: 12,
       weight: 900,

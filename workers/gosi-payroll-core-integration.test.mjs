@@ -3,7 +3,6 @@ import fs from "node:fs";
 import { calculateGosi } from "../src/helpers/hr/gosiPolicy.js";
 
 const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
-const math = read("src/helpers/hr/payrollCalculations.ts");
 const service = read("src/services/CorePayrollService.ts");
 const repo = read("workers/core/repositories/payroll.js");
 const employeeRepo = read("workers/core/repositories/hr-employees.js");
@@ -27,8 +26,12 @@ const nonSaudi = calculateGosi({
 assert.equal(nonSaudi.employee.deductionHalalas, 0);
 assert.equal(nonSaudi.employer.occupationalHazardContributionHalalas, 5000);
 
-assert.match(math, /advancesHalalas\s*\+\s*insuranceDeductionHalalas/);
-assert.doesNotMatch(math, /grossSalaryHalalas\s*-\s*employerGosiContributionHalalas/);
+const deductions = repo.match(/const canonicalTotalDeductionsHalalas =([\s\S]*?);/)?.[1];
+assert.ok(deductions);
+assert.match(deductions, /authority\.insuranceDeductionHalalas/);
+assert.match(deductions, /canonicalAdvanceHalalas/);
+assert.doesNotMatch(deductions, /employer/i);
+assert.match(repo, /canonicalGrossSalaryHalalas - canonicalTotalDeductionsHalalas/);
 assert.match(service, /const gosiSnapshot = readJson<GosiSnapshot \| null>\(\s*row\.gosiSnapshotJson/);
 assert.match(service, /insuranceDeductionHalalas:\s*numberValue\([\s\S]*row\.insuranceDeductionHalalas\s*\?\?[\s\S]*gosiSnapshot\?\.employee\?\.deductionHalalas/);
 assert.match(service, /employerGosiContributionHalalas:\s*numberValue\([\s\S]*row\.employerGosiContributionHalalas\s*\?\?[\s\S]*gosiSnapshot\?\.employer\?\.contributionHalalas/);

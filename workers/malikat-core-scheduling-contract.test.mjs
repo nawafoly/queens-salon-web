@@ -1785,7 +1785,7 @@ test("Stage 2 canonical leave authority never mirrors operational leave into sta
     controlledSaveStart
   );
   const saveStart = dashboard.indexOf(
-    "await CoreHrService.saveEmployee({",
+    "await saveEmployeeWithOnboarding({",
     masterGuard
   );
   const saveEnd = dashboard.indexOf(
@@ -1801,6 +1801,7 @@ test("Stage 2 canonical leave authority never mirrors operational leave into sta
     "Dashboard employee master must save through CoreHrService"
   );
 
+  assert.match(read("src/services/employeeOnboardingCoordinator.ts"), /CoreHrService\.saveEmployee\.bind\(CoreHrService\)/);
   const employeeMasterSave = dashboard.slice(
     saveStart,
     saveEnd
@@ -1808,7 +1809,7 @@ test("Stage 2 canonical leave authority never mirrors operational leave into sta
 
   assert.match(
     employeeMasterSave,
-    /\.saveEmployee\(\{/
+    /saveEmployeeWithOnboarding\(\{/
   );
 
   assert.match(

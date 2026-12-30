@@ -2842,12 +2842,13 @@ export async function payrollObligationPaymentReversalStatements(
            WHERE salon_id = ?
              AND id = ?
              AND status = 'applied'
-             AND applied_payroll_entry_id = ?${payrollApprovedGuard}`,
+             AND applied_payroll_entry_id = ?${requirePayrollApproved ? ' AND amount_halalas IS ?' : ''}${payrollApprovedGuard}`,
     params: [
       reversedAt,
       salonId,
       row.id,
       payrollEntryId,
+      ...(requirePayrollApproved ? [row.amount_halalas] : []),
       ...(requirePayrollApproved
         ? [salonId, payrollEntryId]
         : []),
@@ -2859,6 +2860,7 @@ export async function payrollObligationPaymentReversalStatements(
       installmentIdsByObligation.get(obligationId) || [];
     const placeholders = installmentIds.map(() => '?').join(',');
 
+    const original = rows.find(row => row.obligation_id === obligationId);
     statements.push({
       sql: `UPDATE employee_payroll_obligations
                SET remaining_amount_halalas =
@@ -2876,7 +2878,7 @@ export async function payrollObligationPaymentReversalStatements(
              WHERE salon_id = ?
                AND id = ?
                AND status <> 'cancelled'
-               AND COALESCE(updated_at, '') <> ?
+               ${requirePayrollApproved ? 'AND remaining_amount_halalas IS ? AND original_amount_halalas IS ? AND status IS ?' : "AND COALESCE(updated_at, '') <> ?"}
                AND EXISTS (
                  SELECT 1
                    FROM employee_payroll_obligation_installments i
@@ -2893,7 +2895,7 @@ export async function payrollObligationPaymentReversalStatements(
         reversedAt,
         salonId,
         obligationId,
-        reversedAt,
+        ...(requirePayrollApproved ? [original.remaining_amount_halalas, original.original_amount_halalas, original.obligation_status] : [reversedAt]),
         salonId,
         obligationId,
         ...installmentIds,

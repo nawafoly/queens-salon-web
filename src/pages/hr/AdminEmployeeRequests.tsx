@@ -37,6 +37,7 @@ import {
 import { usePermissions } from "../../security/PermissionContext";
 import {
   DashboardDatePickerV2,
+  DashboardTimePickerV2,
   DashboardEmptyStateV2,
   DashboardFieldV2,
   DashboardSelectV2,
@@ -1068,28 +1069,24 @@ export default function AdminEmployeeRequestsPage({ session, initialType = "" }:
 
                     <label className="employee-request-action-field">
                       <span>بداية العمل الإضافي المعتمد</span>
-                      <input
-                        type="time"
-                        dir="ltr"
+                      <DashboardTimePickerV2
                         required
                         value={dialog.approvedStartTime}
-                        onChange={(event) => setDialog({
+                        onChange={(value) => setDialog({
                           ...dialog,
-                          approvedStartTime: event.target.value,
+                          approvedStartTime: value,
                         })}
                       />
                     </label>
 
                     <label className="employee-request-action-field">
                       <span>نهاية العمل الإضافي المعتمد</span>
-                      <input
-                        type="time"
-                        dir="ltr"
+                      <DashboardTimePickerV2
                         required
                         value={dialog.approvedEndTime}
-                        onChange={(event) => setDialog({
+                        onChange={(value) => setDialog({
                           ...dialog,
-                          approvedEndTime: event.target.value,
+                          approvedEndTime: value,
                         })}
                       />
                     </label>

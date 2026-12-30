@@ -36,7 +36,7 @@ import PayrollComplianceWorkspace from "./payroll/PayrollComplianceWorkspace";
 import {
   matchesHistoricalPayrollWageVersion,
   approvePayrollEntry,
-  calculatePayrollAccrualView,
+  calculatePayrollAccrualView, payrollEarnedAmountOrNull, payrollAccrualUnavailableReason,
   ensurePayrollPeriod,
   generatePayrollEntries,
   isEmployeePayrollEligible,
@@ -1055,7 +1055,9 @@ function DashboardPayrollContent() {
           acc.carryoverDeductions += carryoverDeductionHalalas(entry);
           acc.deductions += entry.totalDeductionsHalalas;
           acc.net += entry.netSalaryHalalas;
-          acc.earned += calculatePayrollAccrualView(entry).earnedToDateHalalas;
+          const earnedAmount = payrollEarnedAmountOrNull(entry);
+          if (earnedAmount !== null) acc.earned += earnedAmount;
+          else acc.earnedUnavailable += 1;
           if (isFuturePayrollPeriod) {
             if (!exportEligible && entry.payrollSetupComplete) {
               acc.gosiReview += 1;
@@ -1067,6 +1069,9 @@ function DashboardPayrollContent() {
           }
         } else {
           acc.incomplete += 1;
+          const earnedAmount = payrollEarnedAmountOrNull(entry);
+          if (earnedAmount !== null) acc.earned += earnedAmount;
+          else acc.earnedUnavailable += 1;
         }
         if (entry.status === "draft") acc.drafts += 1;
         if (entry.status === "approved") acc.approved += 1;
@@ -1092,7 +1097,7 @@ function DashboardPayrollContent() {
         carryoverDeductions: 0,
         deductions: 0,
         net: 0,
-        earned: 0,
+        earned: 0, earnedUnavailable: 0,
         drafts: 0,
         approved: 0,
         paid: 0,
@@ -2244,7 +2249,7 @@ function DashboardPayrollContent() {
       <div className="payroll-v4-kpis">
         <article><span>الرواتب الأساسية</span><strong>{formatPayrollMoney(summary.base)}</strong><small>{summary.count} موظف بالمسير</small></article>
         <article><span>الخصومات</span><strong>{formatPayrollMoney(summary.deductions)}</strong><small>إجمالي خصومات الفترة</small></article>
-        <article><span>المستحق حتى اليوم</span><strong>{formatPayrollMoney(summary.earned)}</strong><small>حسب الفترة المحددة</small></article>
+        <article><span>المستحق حتى اليوم</span><strong>{summary.earnedUnavailable > 0 ? "غير مكتمل" : formatPayrollMoney(summary.earned)}</strong><small>{summary.earnedUnavailable > 0 ? `بيانات غير متاحة لـ ${summary.earnedUnavailable} موظفة` : "حسب الفترة المحددة"}</small></article>
         <article className="is-net"><span>الصافي المتوقع</span><strong>{formatPayrollMoney(summary.net)}</strong><small>{summary.exportReady} جاهز للتصدير</small></article>
       </div>
       <section className="dsv2-card dsv2-card--padded payroll-control-panel">
@@ -2514,7 +2519,7 @@ function DashboardPayrollContent() {
           <div className="payroll-financial-item"><span>تعويض رصيد الإجازات</span><strong>{formatPayrollMoney(summary.leaveCompensation)}</strong></div>
           <div className="payroll-financial-item"><span>تسويات فترات سابقة (صافي)</span><strong>{summary.carryover > 0 ? "+" : summary.carryover < 0 ? "−" : ""}{formatPayrollMoney(Math.abs(summary.carryover))}</strong></div>
           <div className="payroll-financial-item is-negative"><span>الخصومات</span><strong>{formatPayrollMoney(summary.deductions)}</strong></div>
-          <div className="payroll-financial-item is-accrued"><span>المستحق حتى اليوم</span><strong>{formatPayrollMoney(summary.earned)}</strong></div>
+          <div className="payroll-financial-item is-accrued"><span>المستحق حتى اليوم</span><strong>{summary.earnedUnavailable > 0 ? "غير مكتمل" : formatPayrollMoney(summary.earned)}</strong></div>
           <div className="payroll-financial-item is-net"><span>الصافي المتوقع</span><strong>{formatPayrollMoney(summary.net)}</strong></div>
         </div>
         <p className="small text-muted">التسويات الموجبة تضاف للمستحقات، والتسويات السالبة مدرجة ضمن إجمالي الخصومات؛ لا تُخصم مرتين.</p>
@@ -2661,12 +2666,7 @@ function DashboardPayrollContent() {
           </div>
           <div className="payroll-table-counts">
             <label className="payroll-v3-sort">ترتيب العرض
-              <select value={payrollSort} onChange={(event) => setPayrollSort(event.target.value)}>
-                <option value="original">الترتيب الأصلي</option>
-                <option value="name">الاسم</option>
-                <option value="net">الصافي المتوقع (الأعلى)</option>
-                <option value="deductions">الخصومات (الأعلى)</option>
-              </select>
+              <DashboardSelectV2 value={payrollSort} onChange={setPayrollSort} options={[{value: "original", label: "الترتيب الأصلي"}, {value: "name", label: "الاسم"}, {value: "net", label: "الصافي المتوقع (الأعلى)"}, {value: "deductions", label: "الخصومات (الأعلى)"}]} />
             </label>
             <span className="dsv2-badge">{visibleEntries.length} سجل</span>
             <span className="dsv2-badge dsv2-badge--success">
@@ -2767,7 +2767,7 @@ function DashboardPayrollContent() {
                     <strong>{formatPreviousPeriodAdjustment(entry)}</strong>
                   </td>
                   <td className="payroll-net-cell">
-                    <button type="button" className="payroll-v3-amount" onClick={() => setSelectedEntry(entry)}>{formatSetupMoney(entry, payrollMoney.earnedToDateHalalas)}</button>
+                    <button type="button" className="payroll-v3-amount" onClick={() => setSelectedEntry(entry)}>{payrollMoney.accrualAvailable ? formatPayrollMoney(payrollMoney.earnedToDateHalalas) : payrollAccrualUnavailableReason(entry, payrollMoney)}</button>
                     {entry.payrollSetupComplete && approvalReadiness.stage === "gosi" ? (
           <div className="payroll-alert is-warning">
             <FiAlertTriangle />
@@ -4013,10 +4013,12 @@ function DashboardPayrollContent() {
                   المستحق المكتسب حتى{" "}
                   {calculatePayrollAccrualView(approvalConfirmation.entry)
                     .completedThroughDate || "آخر يوم مكتمل"}:{" "}
-                  {formatPayrollMoney(
-                    calculatePayrollAccrualView(approvalConfirmation.entry)
-                      .earnedToDateHalalas
-                  )}{" "}
+                  {(() => {
+                    const amount = payrollEarnedAmountOrNull(approvalConfirmation.entry);
+                    return amount === null
+                      ? payrollAccrualUnavailableReason(approvalConfirmation.entry)
+                      : formatPayrollMoney(amount);
+                  })()}{" "}
                   — للمراجعة فقط
                 </small>
               </div>
@@ -4624,7 +4626,7 @@ function PayrollDetailsModal({
           ) : null}
           <div className="is-net">
             <span>{payrollMoney.isPartial ? "المستحق حتى اليوم" : ["approved", "paid"].includes(entry.status) ? "صافي الراتب المعتمد" : "صافي الراتب النهائي"}</span>
-            <strong>{formatSetupMoney(entry, payrollMoney.earnedToDateHalalas)}</strong>
+            <strong>{payrollMoney.accrualAvailable ? formatPayrollMoney(payrollMoney.earnedToDateHalalas) : payrollAccrualUnavailableReason(entry, payrollMoney)}</strong>
           </div>
           {payrollMoney.isPartial ? (
             <div>

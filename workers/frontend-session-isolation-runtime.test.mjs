@@ -26,6 +26,7 @@ function loadClient() {
 
   vm.runInNewContext(compiled, {
     exports,
+    localizedCoreApiMessage: (status, code, fallback) => fallback || code || String(status),
     auth,
     getAuthSessionGeneration: () => generation,
     requireCoreWorkerUrl: () => "http://127.0.0.1:8807",

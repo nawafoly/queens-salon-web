@@ -280,6 +280,15 @@ async function requestOnce<T>(
 
     assertCoreRequestSession(expectedUser, expectedGeneration);
 
+    // Recheck connectivity after asynchronous token acquisition.
+    if (browserDefinitelyOffline()) {
+      throw new CoreApiError(
+        0,
+        "core_api:offline",
+        localizedCoreApiMessage(0, "core_api:offline", "")
+      );
+    }
+
     sent = true;
     const response = await fetch(url.toString(), {
       method,
@@ -385,6 +394,18 @@ async function requestOnce<T>(
     const mutating = isMutatingCoreMethod(method);
 
     if (error instanceof DOMException && error.name === "AbortError") {
+      if (
+        mutating &&
+        !sent &&
+        path === "/api/core/hr/payroll-historical-settings"
+      ) {
+        throw new CoreApiError(
+          0,
+          "core_api:write_not_sent",
+          localizedCoreApiMessage(408, "core_api:timeout", "")
+        );
+      }
+
       if (mutating) {
         emitUnknownWriteOutcome(path, method, operationId, options);
         throw new CoreApiError(
@@ -403,6 +424,18 @@ async function requestOnce<T>(
     }
 
     if (isTransportFailure(error)) {
+      if (
+        mutating &&
+        !sent &&
+        path === "/api/core/hr/payroll-historical-settings"
+      ) {
+        throw new CoreApiError(
+          0,
+          "core_api:write_not_sent",
+          localizedCoreApiMessage(0, "core_api:network_unavailable", "")
+        );
+      }
+
       if (mutating) {
         emitUnknownWriteOutcome(path, method, operationId, options);
         throw new CoreApiError(

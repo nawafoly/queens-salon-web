@@ -114,7 +114,7 @@ function parseAmounts(form: FormAmounts):
 }
 
 function formatAmount(value: number) {
-  return new Intl.NumberFormat("ar-SA", {
+  return new Intl.NumberFormat("ar-SA-u-nu-latn", {
     style: "currency",
     currency: "SAR",
   }).format(value / 100);
@@ -294,6 +294,7 @@ export default function HistoricalPayrollSettingsModal({
     reason.trim().length <= 1000;
 
   const uncertainWriteRef = useRef(false);
+  const [canRetryOriginalWrite, setCanRetryOriginalWrite] = useState(false);
 
   type HistoricalSaveRequest =
     Parameters<typeof CoreHrService.saveHistoricalPayrollSettings>[0];
@@ -432,12 +433,24 @@ export default function HistoricalPayrollSettingsModal({
     } catch (saveError) {
       if (!mounted.current) return;
 
-      // Only release the financial lock for a confirmed pre-dispatch failure.
-      // Transport errors and ambiguous server responses remain protected.
+      // These exact 400 codes are emitted by validation before the D1 write.
+      // Never unlock on a generic 400, a revision conflict, or transport failure.
       if (
         saveError instanceof CoreApiError &&
-        saveError.status === 0 &&
-        saveError.code === "core_api:offline"
+        !correctionSavedRef.current &&
+        (
+          (saveError.status === 0 && (
+            saveError.code === "core_api:offline" ||
+            saveError.code === "core_api:write_not_sent"
+          )) ||
+          (saveError.status === 400 && [
+            "core_payroll:historical_settings_invalid",
+            "core_payroll:historical_month_invalid",
+            "core_payroll:historical_identity_invalid",
+            "core_payroll:historical_salary_invalid",
+            "core_payroll:historical_reason_required",
+          ].includes(saveError.code))
+        )
       ) {
         pendingSaveRef.current = null;
         uncertainWriteRef.current = false;
@@ -477,15 +490,21 @@ export default function HistoricalPayrollSettingsModal({
     }
   };
 
-  const retryPreview = async () => {
+  const retryPreview = async (retryOriginalWrite = false) => {
     if (
       saveLock.current ||
       !correctionSavedRef.current
     ) return;
 
+    if (retryOriginalWrite && (
+      !canRetryOriginalWrite ||
+      !uncertainWriteRef.current
+    )) return;
+
     saveLock.current = true;
     setSaving(true);
     setError("");
+    setCanRetryOriginalWrite(false);
 
     try {
       const request = pendingSaveRef.current;
@@ -494,10 +513,46 @@ export default function HistoricalPayrollSettingsModal({
         throw new Error("core_payroll:historical_request_missing");
       }
 
-      const result = await CoreHrService.getHistoricalPayrollSettings({
+      let result = await CoreHrService.getHistoricalPayrollSettings({
         employeeId: request.employeeId,
         payrollMonth: request.payrollMonth,
       });
+
+      if (
+        uncertainWriteRef.current &&
+        result.revision === request.expectedRevision
+      ) {
+        if (!retryOriginalWrite) {
+          setCanRetryOriginalWrite(true);
+          setPreviewFailed(true);
+          setError(
+            "لم تظهر مراجعة جديدة. يمكنك إعادة إرسال التصحيح الأصلي بنفس البيانات ورقم المراجعة."
+          );
+          return;
+        }
+
+        // The original immutable request retains its CAS revision.
+        // Never advance the revision or rebuild it from the form.
+        try {
+          result = await CoreHrService.saveHistoricalPayrollSettings(request);
+        } catch {
+          // A concurrent original request may have committed.
+          // Reconcile against authoritative server state.
+          result = await CoreHrService.getHistoricalPayrollSettings({
+            employeeId: request.employeeId,
+            payrollMonth: request.payrollMonth,
+          });
+        }
+
+        if (result.revision === request.expectedRevision) {
+          setCanRetryOriginalWrite(true);
+          setPreviewFailed(true);
+          setError(
+            "لم يتأكد تنفيذ التصحيح. تحقق من الاتصال ثم أعد التحقق."
+          );
+          return;
+        }
+      }
 
       if (!matchesRequestedCorrection(result, request)) {
         uncertainWriteRef.current = true;
@@ -813,6 +868,23 @@ export default function HistoricalPayrollSettingsModal({
                 ? "تحقق من حالة التصحيح قبل تنفيذ أي عملية مالية أخرى."
                 : "تم التحقق من الحفظ. إعادة المحاولة تخص المعاينة فقط."}
             </small>
+          </article>
+        ) : null}
+
+        {correctionSaved && canRetryOriginalWrite ? (
+          <article className="payroll-readiness-card">
+            <strong>استرداد التصحيح الأصلي</strong>
+            <small>
+              سيتم إعادة إرسال نفس الطلب دون تغيير المبالغ أو رقم المراجعة.
+              تبقى العمليات المالية محمية حتى التحقق وإعادة المعاينة.
+            </small>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void retryPreview(true)}
+            >
+              إعادة إرسال التصحيح الأصلي
+            </button>
           </article>
         ) : null}
 

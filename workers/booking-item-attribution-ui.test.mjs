@@ -28,7 +28,8 @@ test('failed Core booking read never claims that the booking has no items and of
   assert.match(ui, /\)\s*:\s*loadError\s*\?\s*\(/);
   assert.match(ui, /bk-attribution__load-failure" role="alert"/);
   assert.match(ui, /onClick=\{\(\) => setReloadToken\(token => token \+ 1\)\}/);
-  assert.match(ui, /\)\s*:\s*\(booking\?\.items \|\| \[\]\)\.length === 0/);
+  assert.match(ui, /\)\s*:\s*displayedItems\.length === 0/);
+  assert.match(ui, /const displayedItems = \(booking\?\.items \|\| \[\]\)\.filter/);
   assert.match(styles, /\.bk-attribution__load-failure\s*\{[\s\S]*?var\(--dsv2-burgundy-border\)/);
 });
 

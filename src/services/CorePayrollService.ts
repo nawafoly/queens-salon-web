@@ -1,3 +1,5 @@
+export { calculatePayrollAccrualView, payrollAccrualPeriodStatus, resolvePayrollAccrualServiceEvidence, payrollAccrualUnavailableReason, payrollEarnedAmountOrNull } from "../helpers/hr/payrollAccrualAuthority.ts";
+export type { PayrollAccrualView, PayrollAccrualServiceEvidence } from "../helpers/hr/payrollAccrualAuthority.ts";
 import { activeDeferrals, currentApproval, evidenceHalalas, previewPaymentRevision, type ActiveDeferral } from "../helpers/hr/payrollReview";
 import { CoreApiError as PayrollEligibilityError } from "./coreApiClient";
 import { getCoreErrorMessage, payrollActionErrorMessage, knownPayrollErrorCode } from "./coreErrorMessages";
@@ -57,16 +59,6 @@ export type PayrollEntryView = PayrollSnapshot & {
   carryoverAdjustments?: CorePayrollCarryoverAdjustment[];
 };
 
-export type PayrollAccrualView = {
-  payrollMonth: string;
-  completedThroughDate: string | null;
-  isPartial: boolean;
-  progressRatio: number;
-  accruedGrossHalalas: number;
-  earnedToDateHalalas: number;
-  expectedNetHalalas: number;
-};
-
 export type PayrollAbsenceEntry = {
   id: string;
   dateKey: string;
@@ -107,11 +99,6 @@ function todayRiyadhDateKey(now = new Date()) {
   return `${read("year")}-${read("month")}-${read("day")}`;
 }
 
-function completedPayrollThroughDate(bounds: { monthStart: string; monthEnd: string }) {
-  const today = todayRiyadhDateKey();
-  if (bounds.monthEnd < today) return bounds.monthEnd;
-  return dateKeyFromUtcDate(addUtcDays(jsDateFromKey(today), -1));
-}
 function daysInUtcMonth(year: number, month: number) {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
@@ -331,94 +318,6 @@ function payrollScheduleFromResolvedShift(
         shift.late_grace_minutes
     ),
     earlyLeaveGraceMinutes: 0,
-  };
-}
-
-export function payrollAccrualPeriodStatus(payrollMonth: string) {
-  const [year, month] = String(payrollMonth || "").split("-").map(Number);
-  if (!Number.isFinite(year) || !Number.isFinite(month)) {
-    return { completedThroughDate: null, isPartial: false };
-  }
-  const bounds = payrollMonthBounds(year, month);
-  const rawCompletedThrough = completedPayrollThroughDate(bounds);
-  const completedThroughDate =
-    rawCompletedThrough >= bounds.monthStart ? rawCompletedThrough : null;
-  return {
-    completedThroughDate,
-    isPartial: Boolean(completedThroughDate && completedThroughDate < bounds.monthEnd),
-  };
-}
-
-function payrollCalendarProgressRatio(
-  payrollMonth: string,
-  completedThroughDate: string | null
-) {
-  if (!completedThroughDate) return 0;
-  const [year, month] = String(payrollMonth || "").split("-").map(Number);
-  if (!Number.isFinite(year) || !Number.isFinite(month)) return 0;
-  const bounds = payrollMonthBounds(year, month);
-  if (completedThroughDate < bounds.monthStart) return 0;
-  const cappedDate =
-    completedThroughDate > bounds.monthEnd
-      ? bounds.monthEnd
-      : completedThroughDate;
-  const totalDays = dateKeysInRange(bounds.monthStart, bounds.monthEnd).length;
-  const completedDays = dateKeysInRange(bounds.monthStart, cappedDate).length;
-  return totalDays > 0
-    ? Math.min(1, Math.max(0, completedDays / totalDays))
-    : 0;
-}
-
-export function calculatePayrollAccrualView(entry: PayrollEntryView): PayrollAccrualView {
-  const period = payrollAccrualPeriodStatus(entry.payrollMonth);
-  // A locked full-month snapshot keeps its net even if payment was early.
-  const isPartial = period.isPartial && !isPayrollSnapshotLocked(entry.status);
-  const attendancePayrollMode =
-    entry.attendanceSummary?.attendancePayrollMode === "exempt"
-      ? "exempt"
-      : "required";
-  const monthlyHours = positiveNumber(entry.monthlyHours);
-  const scheduledHours = positiveNumber(entry.attendanceSummary?.totalScheduledHours);
-  const progressRatio = isPartial
-    ? attendancePayrollMode === "exempt"
-      ? payrollCalendarProgressRatio(
-          entry.payrollMonth,
-          period.completedThroughDate
-        )
-      : monthlyHours > 0
-        ? Math.min(1, Math.max(0, scheduledHours / monthlyHours))
-        : 0
-    : 1;
-
-  const baseAndAllowancesHalalas =
-    numberValue(entry.baseSalaryHalalas) + numberValue(entry.allowancesHalalas);
-  const accruedGrossHalalas = isPartial
-    ? Math.round(baseAndAllowancesHalalas * progressRatio)
-    : numberValue(entry.grossSalaryHalalas);
-
-  const variableAdditionsHalalas =
-    numberValue(entry.manualAdditionsHalalas) + numberValue(entry.overtimeValueHalalas);
-  const earnedToDateHalalas = entry.payrollSetupComplete
-    ? isPartial
-      ? Math.max(
-          0,
-          Math.round(
-            accruedGrossHalalas +
-              variableAdditionsHalalas -
-              numberValue(entry.totalDeductionsHalalas)
-          )
-        )
-      : numberValue(entry.netSalaryHalalas)
-    : 0;
-
-  return {
-    payrollMonth: entry.payrollMonth,
-    completedThroughDate: period.completedThroughDate,
-    isPartial,
-    progressRatio: Math.round(progressRatio * 10000) / 10000,
-    accruedGrossHalalas,
-    earnedToDateHalalas,
-    expectedNetHalalas: numberValue(entry.netSalaryHalalas),
   };
 }
 

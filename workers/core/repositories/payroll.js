@@ -1,3 +1,4 @@
+import { calculatePayrollAttendanceDeductions } from "./payroll-attendance-deductions.js";
 import {
   buildPayrollWageSourceVersion,
   readHistoricalPayrollSettings,
@@ -1153,29 +1154,18 @@ async function buildCanonicalPayrollAuthority(db, salonId, employeeId, payrollMo
   if (workDays <= 0) setupMissing.push('workDays');
   if (summary.attendancePayrollMode !== 'exempt' && monthlyHours <= 0) setupMissing.push('monthlyHours');
   const payrollSetupComplete = setupMissing.length === 0;
-  const statutorySickPayReductionHalalas = payrollSetupComplete
-    ? Math.round(Number(summary.statutorySickUnpaidEquivalentDays || 0) * dailyRateHalalas)
-    : 0;
-  const absenceDeductionHalalas = payrollSetupComplete
-    ? Math.round(Number(summary.approvedAbsenceDays || 0) * dailyRateHalalas) + statutorySickPayReductionHalalas
-    : 0;
+  const {
+    statutorySickPayReductionHalalas,
+    absenceDeductionHalalas,
+    rawMissingHoursDeductionHalalas,
+  } = calculatePayrollAttendanceDeductions(summary, {
+    dailyRateHalalas,
+    hourlyRateHalalas,
+    absenceEligible: payrollSetupComplete,
+    hourlyEligible: summary.attendanceDeductionEligible && payrollSetupComplete,
+    roundMoney: Math.round,
+  });
   summary.statutorySickPayReductionHalalas = statutorySickPayReductionHalalas;
-
-  const absenceCoveredMissingHours = Math.min(
-    Number(summary.totalMissingHours || 0),
-    Number(summary.absenceDeductionOverlapHours || 0)
-  );
-
-  const attendanceMissingHours = Math.max(
-    0,
-    Number(summary.totalMissingHours || 0) -
-      absenceCoveredMissingHours
-  );
-
-  const rawMissingHoursDeductionHalalas =
-    summary.attendanceDeductionEligible && payrollSetupComplete
-      ? Math.round(Math.max(0, summary.totalMissingMinutes - summary.absenceDeductionOverlapMinutes) * hourlyRateHalalas / 60)
-      : 0;
 
   const attendanceDeductionDeferral =
     await getCanonicalAttendanceDeductionDeferral(
@@ -2409,21 +2399,18 @@ async function canonicalRecalculatedNetForLockedEntry(db, salonId, sourceEntry, 
   }
   const dailyRateHalalas = intMoney(sourceEntry.daily_rate_halalas);
   const hourlyRateHalalas = intMoney(sourceEntry.hourly_rate_halalas);
-  const statutorySickPayReductionHalalas = payrollRoundMoney(
-    Number(summary.statutorySickUnpaidEquivalentDays || 0) * dailyRateHalalas
-  );
-  const absenceDeductionHalalas = payrollRoundMoney(
-    Number(summary.approvedAbsenceDays || 0) * dailyRateHalalas
-  ) + statutorySickPayReductionHalalas;
+  const {
+    statutorySickPayReductionHalalas,
+    absenceDeductionHalalas,
+    rawMissingHoursDeductionHalalas,
+  } = calculatePayrollAttendanceDeductions(summary, {
+    dailyRateHalalas,
+    hourlyRateHalalas,
+    absenceEligible: true,
+    hourlyEligible: true,
+    roundMoney: payrollRoundMoney,
+  });
   summary.statutorySickPayReductionHalalas = statutorySickPayReductionHalalas;
-  const missingHours = Math.max(
-    0,
-    payrollRoundHours(
-      Number(summary.totalMissingHours || 0) - Number(summary.absenceDeductionOverlapHours || 0)
-    )
-  );
-  const rawMissingHoursDeductionHalalas =
-    payrollRoundMoney(Math.max(0,summary.totalMissingMinutes-summary.absenceDeductionOverlapMinutes)*hourlyRateHalalas/60);
 
   // Attendance already deferred through the canonical obligation path belongs
   // to the target payroll, so it must not also become a source-period carryover.
@@ -5375,10 +5362,10 @@ function buildBalancedPayrollSqlAnd(predicates) {
   return combine(0, predicates.length);
 }
 
-export function buildPayrollApprovalRowGuard(entry) {
+export function buildPayrollApprovalRowGuard(entry, allowedStatuses = ['draft', 'reviewed']) {
   if (
     !entry ||
-    !['draft', 'reviewed'].includes(entry.status)
+    !allowedStatuses.includes(entry.status)
   ) {
     throw new AppError(
       409,
@@ -6384,6 +6371,7 @@ export async function reopenPayrollEntry(db, salonId, id, data = {}, actor = {})
 
   const now = nowIso();
   const reason = optionalText(data.reason) || 'recalculate_approved_payroll';
+  const rowGuard = buildPayrollApprovalRowGuard(existing, ['approved']);
   const statements = [
     {
       sql: `UPDATE payroll_entries
@@ -6395,9 +6383,7 @@ export async function reopenPayrollEntry(db, salonId, id, data = {}, actor = {})
              WHERE salon_id = ?
                AND id = ?
                 AND status = 'approved'
-                AND updated_at IS ?
-                AND approved_at IS ?
-                AND approved_by_uid IS ?
+                AND ${rowGuard.sql}
                 AND NOT EXISTS (
                   SELECT 1 FROM payroll_carryover_adjustments c
                    WHERE c.salon_id = payroll_entries.salon_id
@@ -6425,9 +6411,7 @@ export async function reopenPayrollEntry(db, salonId, id, data = {}, actor = {})
         now,
         salonId,
         existing.id,
-        existing.updated_at,
-        existing.approved_at,
-        existing.approved_by_uid,
+        ...rowGuard.params,
       ],
     },
     {
@@ -6813,9 +6797,49 @@ export async function markPayrollEntryPaid(db, salonId, id, actor = {}, options 
       validateCanonicalPolicy: false,
     }
   );
-  await ensureApprovalSnapshotExists(db, salonId, existing, actor);
+  const snapshot = await latestPayrollApprovalSnapshot(db, salonId, existing.id);
   const now = nowIso();
-  const statements = await buildPayrollPaymentStatements(db, salonId, existing, actor, now, historical);
+  const paymentStatements = await buildPayrollPaymentStatements(db, salonId, existing, actor, now, historical, { atomicDirect: true });
+  // Compare the complete reviewed row before any payment side effects.
+  const rowGuard = buildPayrollApprovalRowGuard(existing, ['approved']);
+  paymentStatements[0].sql += ` AND ${rowGuard.sql}`;
+  paymentStatements[0].params.push(...rowGuard.params);
+  const statements = [];
+  const guardIds = [];
+  const appendChecked = (statement) => {
+    statements.push(statement);
+    const guardId = generatedId('payroll_standard_payment_step');
+    guardIds.push(guardId);
+    const assertion = buildPayrollApprovalTransactionAssertion(salonId, existing.id, guardId);
+    if (statement.expectedChanges !== undefined) {
+      assertion.sql = assertion.sql.replace('changes() = 1', 'changes() = ?');
+      assertion.params.push(statement.expectedChanges);
+    }
+    statements.push(assertion);
+  };
+  if (!snapshot) {
+    appendChecked(await buildApprovalSnapshotStatement(db, salonId, existing, actor, optionalText(existing.approved_at) || now));
+  }
+  for (const statement of paymentStatements) appendChecked(statement);
+
+  const guardId = generatedId('payroll_standard_payment_installment_guard');
+  guardIds.push(guardId);
+  statements.push({
+    sql: `INSERT INTO payroll_approval_transaction_guards
+            (id,salon_id,payroll_entry_id,transition_matches)
+          VALUES (?,?,?,CASE WHEN NOT EXISTS (
+            SELECT 1 FROM salary_advance_installments i JOIN salary_advances a
+              ON a.salon_id=i.salon_id AND a.id=i.advance_id
+            WHERE i.salon_id=? AND a.employee_id=? AND i.payroll_month=? AND i.status='scheduled'
+          ) AND NOT EXISTS (
+            SELECT 1 FROM employee_payroll_obligation_installments i JOIN employee_payroll_obligations o
+              ON o.salon_id=i.salon_id AND o.id=i.obligation_id
+            WHERE i.salon_id=? AND o.employee_id=? AND i.target_payroll_month=? AND i.status='scheduled'
+          ) THEN 1 ELSE 0 END)`,
+    params: [guardId,salonId,existing.id,salonId,existing.employee_id,existing.payroll_month,
+      salonId,existing.employee_id,existing.payroll_month],
+  });
+  statements.push(buildPayrollApprovalTransactionCleanup(salonId, existing.id, guardIds));
   await dbBatch(db, statements);
 
   const paidEntry = await getPayrollEntry(db, salonId, existing.id);
@@ -6825,27 +6849,6 @@ export async function markPayrollEntryPaid(db, salonId, id, actor = {}, options 
 
   if (historical && !matchesHistoricalPayment(parseJsonArray(paidEntry.audit_log_json), historical)) {
     throw new AppError(409, 'core_payroll:historical_payment_already_recorded');
-  }
-
-  const staleScheduledAdvance = await dbFirst(
-    db,
-    `SELECT sai.id
-       FROM salary_advance_installments sai
-       JOIN salary_advances sa
-         ON sa.salon_id = sai.salon_id
-        AND sa.id = sai.advance_id
-      WHERE sai.salon_id = ?
-        AND sa.employee_id = ?
-        AND sai.payroll_month = ?
-        AND sai.status = 'scheduled'
-      LIMIT 1`,
-    [salonId, existing.employee_id, existing.payroll_month]
-  );
-  if (staleScheduledAdvance) {
-    throw new AppError(
-      409,
-      'core_payroll:payment_advance_settlement_incomplete'
-    );
   }
 
   return paidEntry;
@@ -6878,7 +6881,7 @@ export async function reversePayrollEntryPayment(
     db,
     `SELECT
        advance_id,
-       SUM(amount_halalas) AS amount_halalas
+       SUM(amount_halalas) AS amount_halalas, COUNT(*) AS installment_count
      FROM salary_advance_installments
     WHERE salon_id = ?
       AND payroll_entry_id = ?
@@ -6927,6 +6930,10 @@ export async function reversePayrollEntryPayment(
     },
   ];
 
+  const rowGuard = buildPayrollApprovalRowGuard(existing, ['paid']);
+  statements[0].sql += ` AND ${rowGuard.sql}`;
+  statements[0].params.push(...rowGuard.params);
+
   for (const installment of installments) {
     const amount = Math.max(0, Number(installment.amount_halalas || 0));
 
@@ -6951,6 +6958,9 @@ export async function reversePayrollEntryPayment(
                     AND sai.payroll_month = ?
                     AND sai.status = 'deducted'
                )
+               AND (SELECT SUM(amount_halalas) FROM salary_advance_installments
+                     WHERE salon_id = ? AND advance_id = ? AND payroll_entry_id = ?
+                       AND payroll_month = ? AND status = 'deducted') IS ?
                AND EXISTS (
                  SELECT 1
                    FROM payroll_entries pe
@@ -6969,6 +6979,7 @@ export async function reversePayrollEntryPayment(
         installment.advance_id,
         existing.id,
         existing.payroll_month,
+        salonId, installment.advance_id, existing.id, existing.payroll_month, amount,
         salonId,
         existing.id,
       ],
@@ -6976,6 +6987,7 @@ export async function reversePayrollEntryPayment(
   }
 
   statements.push({
+    expectedChanges: installments.reduce((sum, row) => sum + Number(row.installment_count), 0),
     sql: `UPDATE salary_advance_installments
              SET status = 'scheduled',
                  deducted_at = NULL,
@@ -7003,7 +7015,35 @@ export async function reversePayrollEntryPayment(
 
   statements.push(...obligationStatements);
 
-  await dbBatch(db, statements);
+  const checked = [];
+  const guardIds = [];
+  for (const statement of statements) {
+    checked.push(statement);
+    const guardId = generatedId('payroll_reversal_step');
+    guardIds.push(guardId);
+    const assertion = buildPayrollApprovalTransactionAssertion(salonId, existing.id, guardId);
+    if (statement.expectedChanges !== undefined) {
+      assertion.sql = assertion.sql.replace('changes() = 1', 'changes() = ?');
+      assertion.params.push(statement.expectedChanges);
+    }
+    checked.push(assertion);
+  }
+  const guardId = generatedId('payroll_reversal_completion');
+  guardIds.push(guardId);
+  checked.push({
+    sql: `INSERT INTO payroll_approval_transaction_guards
+      (id,salon_id,payroll_entry_id,transition_matches)
+      VALUES (?,?,?,CASE WHEN NOT EXISTS (
+        SELECT 1 FROM salary_advance_installments WHERE salon_id=? AND payroll_entry_id=?
+          AND payroll_month=? AND status='deducted'
+      ) AND NOT EXISTS (
+        SELECT 1 FROM employee_payroll_obligation_installments WHERE salon_id=?
+          AND applied_payroll_entry_id=? AND status='applied'
+      ) THEN 1 ELSE 0 END)`,
+    params: [guardId,salonId,existing.id,salonId,existing.id,existing.payroll_month,salonId,existing.id],
+  });
+  checked.push(buildPayrollApprovalTransactionCleanup(salonId, existing.id, guardIds));
+  await dbBatch(db, checked);
 
   const approvedEntry = await getPayrollEntry(db, salonId, existing.id);
   if (cleanText(approvedEntry.status) !== 'approved') {

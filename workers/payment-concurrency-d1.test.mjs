@@ -33,6 +33,13 @@ async function setup(t) {
       .replace(/\r/g, '').split('\n').filter((x) => !x.trim().startsWith('--')).join('\n');
     for (const statement of sql.split(';').map((x) => x.trim()).filter(Boolean)) await db.prepare(statement).run();
   }
+  // Reduced fixture: use the exact table DDL from the canonical migration.
+  const availabilityMigration = await readFile(new URL('../migrations/core/0132_booking_availability_revision.sql', import.meta.url), 'utf8');
+  for (const table of ['booking_availability_revisions', 'booking_availability_cas_guard']) {
+    const ddl = availabilityMigration.match(new RegExp(`CREATE TABLE ${table} \\([\\s\\S]*?;`));
+    assert.ok(ddl, `Missing canonical DDL: ${table}`);
+    await db.prepare(ddl[0].slice(0, -1)).run();
+  }
   await db.prepare(`ALTER TABLE bookings
     ADD COLUMN lifecycle_revision INTEGER NOT NULL DEFAULT 0`).run();
   await db.prepare(`CREATE TABLE booking_lifecycle_cas_guard (

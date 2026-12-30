@@ -1,3 +1,4 @@
+import DashboardSelectV2 from "../../components/dashboard-v2/DashboardSelectV2";
 import { useEffect, useId, useState } from "react";
 import { fetchCompleteAttendanceRecordsFromWorker, reviewAttendancePunchFromWorker, type AttendanceWorkerRecord } from "../../services/attendanceWorkerService";
 import { attendanceReconciliationMessage } from "../../services/attendanceOperationClient";
@@ -132,10 +133,7 @@ export default function AttendancePunchReview({ employeeId, employeeUid, date, c
                     {correcting && <>
                       <label className="dsv2-punch-review__field">
                         <span>{tr("تاريخ البصمة الصحيح", "Correct punch date")}</span>
-                        <select className="dsv2-select" dir="ltr" value={correctedDate} disabled={busy} onChange={event => setCorrectedDate(event.target.value)}>
-                          <option value={date}>{date}</option>
-                          {selection.record.type === "check_out" && <option value={nextDate}>{nextDate}</option>}
-                        </select>
+                        <DashboardSelectV2 value={correctedDate} disabled={busy} onChange={value => setCorrectedDate(value)} options={[{value: date, label: date}, ...(selection.record.type === "check_out" ? [{value: nextDate, label: nextDate}] : [])]} />
                       </label>
                       <div className="dsv2-punch-review__field">
                         <div className="dsv2-punch-review__time-heading">
@@ -145,15 +143,11 @@ export default function AttendancePunchReview({ employeeId, employeeUid, date, c
                         <div className="dsv2-punch-review__time-fields">
                           <label className="dsv2-punch-review__field">
                             <span>{tr("الساعة", "Hour")}</span>
-                            <select className="dsv2-select" dir="ltr" value={correctedTime.slice(0, 2)} disabled={busy} onChange={event => setCorrectedTime(`${event.target.value}:${correctedTime.slice(3, 5)}`)}>
-                              {hourOptions.map(hour => <option key={hour} value={hour}>{hour}</option>)}
-                            </select>
+                            <DashboardSelectV2 value={correctedTime.slice(0, 2)} disabled={busy} onChange={value => setCorrectedTime(`${value}:${correctedTime.slice(3, 5)}`)} options={hourOptions.map(value => ({value, label: value}))} />
                           </label>
                           <label className="dsv2-punch-review__field">
                             <span>{tr("الدقيقة", "Minute")}</span>
-                            <select className="dsv2-select" dir="ltr" value={correctedTime.slice(3, 5)} disabled={busy} onChange={event => setCorrectedTime(`${correctedTime.slice(0, 2)}:${event.target.value}`)}>
-                              {minuteOptions.map(minute => <option key={minute} value={minute}>{minute}</option>)}
-                            </select>
+                            <DashboardSelectV2 value={correctedTime.slice(3, 5)} disabled={busy} onChange={value => setCorrectedTime(`${correctedTime.slice(0, 2)}:${value}`)} options={minuteOptions.map(value => ({value, label: value}))} />
                           </label>
                         </div>
                       </div>
