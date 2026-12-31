@@ -12,6 +12,8 @@ type Props = {
   employees: CoreHrEmployee[];
   payrollMonth: string;
   canManage: boolean;
+  initialEmployeeId?: string;
+  onClassified?: () => void;
 };
 
 type ClassificationTargetKind = "obligation" | "recurring";
@@ -70,8 +72,10 @@ export default function PayrollComplianceWorkspace({
   employees,
   payrollMonth,
   canManage,
+  initialEmployeeId = "",
+  onClassified,
 }: Props) {
-  const [employeeId, setEmployeeId] = useState("");
+  const [employeeId, setEmployeeId] = useState(initialEmployeeId);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -88,7 +92,7 @@ export default function PayrollComplianceWorkspace({
   const [targetKind, setTargetKind] =
     useState<ClassificationTargetKind>("obligation");
   const [targetId, setTargetId] = useState("");
-  const [deductionClass, setDeductionClass] = useState("employer_loan");
+  const [deductionClass, setDeductionClass] = useState("");
   const [classificationReason, setClassificationReason] = useState("");
   const [evidenceReference, setEvidenceReference] = useState("");
   const [writtenConsentReference, setWrittenConsentReference] = useState("");
@@ -115,25 +119,33 @@ export default function PayrollComplianceWorkspace({
   const bounds = useMemo(() => monthBounds(payrollMonth), [payrollMonth]);
 
   useEffect(() => {
-    if (!employeeId && employees.length) setEmployeeId(employees[0].id);
-    if (employeeId && !employees.some((row) => row.id === employeeId)) {
-      setEmployeeId(employees[0]?.id || "");
-    }
-  }, [employeeId, employees]);
-
-  useEffect(() => {
     setDeferralMonth(nextMonth(payrollMonth));
   }, [payrollMonth]);
 
   const selectedEmployee = employees.find((row) => row.id === employeeId) || null;
-
-  const currentTargets = targetKind === "obligation" ? obligations : recurring;
-
-  useEffect(() => {
-    if (!currentTargets.some((row) => row.id === targetId)) {
-      setTargetId(currentTargets[0]?.id || "");
-    }
-  }, [currentTargets, targetId]);
+  const [loadedScope, setLoadedScope] = useState("");
+  const scope = JSON.stringify([employeeId, payrollMonth]);
+  const currentTargets = loadedScope === scope
+    ? (targetKind === "obligation" ? obligations : recurring).filter(row => row.employeeId === employeeId)
+    : [];
+  const target = currentTargets.find(row => row.id === targetId);
+  const isCurrent = (row: any) => targetKind === "obligation"
+    ? (row.installments || []).some((i: any) => i.targetPayrollMonth === payrollMonth && i.status === "scheduled")
+    : row.status === "active" && row.startPayrollMonth <= payrollMonth &&
+      (!row.endPayrollMonth || row.endPayrollMonth >= payrollMonth);
+  const orderedTargets = [...currentTargets].sort((a,b) => Number(isCurrent(b)) - Number(isCurrent(a)));
+  const currentClass = CLASS_OPTIONS.find(option => option.value === target?.laborDeductionClass);
+  const clearClassification = () => {
+    setTargetId("");
+    setDeductionClass("");
+    setClassificationReason("");
+    setEvidenceReference("");
+    setWrittenConsentReference("");
+    setCourtOrderReference("");
+    setJudicialCapBps("5000");
+    setMessage("");
+    setError("");
+  };
 
   useEffect(() => {
     const scheduled = installments.find(
@@ -152,7 +164,9 @@ export default function PayrollComplianceWorkspace({
       payrollMonth: requestedPayrollMonth,
     } = activeSelectionRef.current;
 
-    if (!requestedEmployeeId) {
+    setLoadedScope("");
+    setTargetId("");
+    if (!requestedEmployeeId || !employees.some(e => e.id === requestedEmployeeId)) {
       setLoading(false);
       return;
     }
@@ -211,6 +225,7 @@ export default function PayrollComplianceWorkspace({
       setInstallments(installmentRows as any[]);
       setCarryovers(carryoverRows as any[]);
       setLocks(lockRows as any[]);
+      setLoadedScope(JSON.stringify([requestedEmployeeId, requestedPayrollMonth]));
     } catch (loadError: any) {
       if (!selectionIsCurrent()) return;
       setError(payrollActionErrorMessage(loadError, "تعذر تحميل أدوات الامتثال."));
@@ -223,10 +238,11 @@ export default function PayrollComplianceWorkspace({
 
   useEffect(() => {
     void load();
-  }, [employeeId, payrollMonth]);
+  }, [employeeId, payrollMonth, Boolean(selectedEmployee)]);
 
   const submitClassification = async () => {
-    if (!canManage || !targetId) return;
+    if (!canManage || loading || busy || !selectedEmployee || !target || !targetId ||
+        !CLASS_OPTIONS.some(option => option.value === deductionClass)) return;
     if (!classificationReason.trim()) {
       setError("سبب التصنيف مطلوب.");
       return;
@@ -257,7 +273,9 @@ export default function PayrollComplianceWorkspace({
         );
       }
 
-      setMessage("تم حفظ التصنيف القانوني وسجل الحدث.");
+      clearClassification();
+      setMessage("تم حفظ التصنيف وإرسال طلب لتحديث المسيرة. راجع الجاهزية قبل الاعتماد.");
+      onClassified?.();
       setClassificationReason("");
       await load();
     } catch (actionError: any) {
@@ -394,16 +412,23 @@ export default function PayrollComplianceWorkspace({
           <span className="dsv2-badge dsv2-badge--gold">Stage 1</span>
           <h2>الامتثال والخصومات التشغيلية</h2>
           <p>
-            عرض وتنفيذ قدرات Core للخصومات والسلف وإقفال الفترة بدون نقل
-            قواعد العمل إلى الواجهة.
+            شهر المراجعة {payrollMonth} · راجع اسم الموظف وشهر القسط. حفظ التصنيف لا يسجل تحصيلًا أو صرفًا.
           </p>
         </div>
         <div className="payroll-compliance-toolbar">
           <DashboardSelectBridgeV2
             className="dsv2-input"
             value={employeeId}
-            onChange={(event) => setEmployeeId(event.target.value)}
+            disabled={Boolean(busy)}
+            onChange={(event) => {
+              clearClassification();
+              setLoadedScope("");
+              setObligations([]); setRecurring([]); setEvents([]); setInstallments([]);
+              setCarryovers([]); setOverrides([]); setLocks([]);
+              setEmployeeId(event.target.value);
+            }}
           >
+            <option value="">اختر الموظف</option>
             {employees.map((employee) => (
               <option key={employee.id} value={employee.id}>
                 {employee.name || employee.id}
@@ -414,7 +439,7 @@ export default function PayrollComplianceWorkspace({
             type="button"
             className="dsv2-btn dsv2-btn--secondary"
             onClick={() => void load()}
-            disabled={loading}
+            disabled={loading || Boolean(busy)}
           >
             {loading ? "جاري التحديث..." : "تحديث"}
           </button>
@@ -436,9 +461,11 @@ export default function PayrollComplianceWorkspace({
                 <DashboardSelectBridgeV2
                   className="dsv2-input"
                   value={targetKind}
-                  onChange={(event) =>
-                    setTargetKind(event.target.value as ClassificationTargetKind)
-                  }
+                  disabled={loading || Boolean(busy)}
+                  onChange={(event) => {
+                    clearClassification();
+                    setTargetKind(event.target.value as ClassificationTargetKind);
+                  }}
                 >
                   <option value="obligation">التزام راتب</option>
                   <option value="recurring">خصم متكرر</option>
@@ -449,34 +476,42 @@ export default function PayrollComplianceWorkspace({
                 <DashboardSelectBridgeV2
                   className="dsv2-input"
                   value={targetId}
-                  onChange={(event) => setTargetId(event.target.value)}
+                  disabled={loading || Boolean(busy)}
+                  onChange={(event) => {
+                    clearClassification();
+                    setTargetId(event.target.value);
+                  }}
                 >
-                  {currentTargets.length ? (
-                    currentTargets.map((row) => (
-                      <option key={row.id} value={row.id}>
-                        {text(
-                          row.title ||
-                            row.reason ||
-                            row.obligationKind ||
-                            row.obligation_kind ||
-                            row.id
-                        )}
-                        {" — "}
-                        {formatPayrollMoney(amountHalalas(row))}
-                      </option>
-                    ))
-                  ) : (
-                    <option value="">لا توجد سجلات</option>
-                  )}
+                  <option value="">{loading ? "جارٍ التحميل" : currentTargets.length ? "اختر السجل بعد مراجعة الشهر" : "لا توجد سجلات"}</option>
+                  {orderedTargets.map(row => (
+                    <option key={row.id} value={row.id}>
+                      {isCurrent(row) ? "ضمن الشهر · " : ""}
+                      {targetKind === "obligation" ? "الأصل " + row.originalPayrollMonth :
+                        row.startPayrollMonth + " إلى " + (row.endPayrollMonth || "مستمر")}
+                      {" · "}{text(row.title || row.reason || row.id)}{" · "}{formatPayrollMoney(amountHalalas(row))}
+                    </option>
+                  ))}
                 </DashboardSelectBridgeV2>
               </label>
               <label>
+                {target && <span role="status">
+                  {selectedEmployee.name} · {currentClass?.label || (target.laborDeductionClass ? "تصنيف مسجل" : "غير مصنف")}
+                  {targetKind === "obligation" && (target.installments || []).map((item: any) => (
+                    <small key={item.id} style={{display:"block"}}>
+                      شهر التحصيل {item.targetPayrollMonth} · {formatPayrollMoney(item.amountHalalas)} ·
+                      {item.status === "scheduled" ? " مجدول" : item.status === "applied" ? " مطبّق" :
+                        item.status === "cancelled" ? " ملغى" : " مرحّل"}
+                    </small>
+                  ))}
+                  {!isCurrent(target) && <strong> هذا السجل غير مجدول في الشهر المختار.</strong>}
+                </span>}
                 <span>التصنيف</span>
                 <DashboardSelectBridgeV2
                   className="dsv2-input"
                   value={deductionClass}
                   onChange={(event) => setDeductionClass(event.target.value)}
                 >
+                  <option value="">اختر التصنيف حسب المستند</option>
                   {CLASS_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
@@ -545,7 +580,7 @@ export default function PayrollComplianceWorkspace({
               type="button"
               className="dsv2-btn dsv2-btn--primary"
               onClick={() => void submitClassification()}
-              disabled={!canManage || !targetId || Boolean(busy)}
+              disabled={!canManage || !target || !deductionClass || loading || Boolean(busy)}
             >
               حفظ التصنيف
             </button>

@@ -1,3 +1,4 @@
+import CollectionHistory from "./CollectionHistory";
 import DashboardNumberInputV2 from "../../components/dashboard-v2/DashboardNumberInputV2";
 import { DashboardMonthInputV2 } from "../../components/dashboard-v2/DashboardNativeControlBridgeV2";
 import { useEffect, useMemo, useState } from "react";
@@ -258,6 +259,8 @@ function errorMessage(error: unknown) {
   const rawCode = cleanText((error as { code?: unknown })?.code);
   const code = (rawCode || raw).split(":").pop() || rawCode || raw;
   const labels: Record<string, string> = {
+    collection_overlap_or_duplicate: "راجع مرجع الاتفاق والفترة. يوجد سجل راتب أو خصم متداخل أو مرجع مستخدم.",
+    invalid_collection_plan: "راجع مبلغ الخطة ومرجع الاتفاق وشهري البداية والنهاية.",
     statutory_deduction_not_deferrable: "خصومات GOSI النظامية لا يمكن تأجيلها أو تقسيطها من هذه الشاشة.",
     deduction_reason_required: "اكتب سبب الخصم أو القرار المالي.",
     deduction_amount_required: "اكتب مبلغًا أكبر من صفر.",
@@ -315,6 +318,10 @@ export default function PayrollObligationsPanel({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
+  const [split, setSplit] = useState(false);
+  const [external, setExternal] = useState("");
+  const [principal, setPrincipal] = useState("");
+  const [agreement, setAgreement] = useState("");
   const [recurringTitle, setRecurringTitle] = useState("");
   const [recurringKind, setRecurringKind] = useState("fixed_agreed");
   const [recurringAmount, setRecurringAmount] = useState("");
@@ -424,6 +431,10 @@ export default function PayrollObligationsPanel({
 
   useEffect(() => {
     // Never carry an unsaved financial form across employee/month boundaries.
+    setSplit(false);
+    setExternal("");
+    setPrincipal("");
+    setAgreement("");
     setRecurringTitle("");
     setRecurringKind("fixed_agreed");
     setRecurringAmount("");
@@ -475,6 +486,10 @@ export default function PayrollObligationsPanel({
   }
 
   function resetRecurringForm() {
+    setSplit(false);
+    setExternal("");
+    setPrincipal("");
+    setAgreement("");
     setRecurringTitle("");
     setRecurringAmount("");
     setRecurringEndMonth("");
@@ -500,11 +515,27 @@ export default function PayrollObligationsPanel({
     setInstallmentDrafts(buildEvenInstallments(month, 0, 3));
   }
 
+  const periodIndex = (m: string) => Number(m.slice(0,4)) * 12 + Number(m.slice(5));
+  const count = validMonth(recurringEndMonth) && validMonth(recurringStartMonth)
+    ? periodIndex(recurringEndMonth) - periodIndex(recurringStartMonth) + 1 : 0;
+  const total = (toHalalas(recurringAmount) + toHalalas(external)) * count;
+  const conflict = recurringRows.some(row => row.status === "active" &&
+    row.startPayrollMonth <= recurringEndMonth && (!row.endPayrollMonth || row.endPayrollMonth >= recurringStartMonth));
+  const splitError = !split ? "" : count < 1 || count > 120 ? "حدد بداية ونهاية الخطة حتى ١٢٠ شهرًا."
+    : conflict ? "يوجد خصم نشط في الفترة. راجع الأقساط السابقة قبل إنشاء خطة جديدة."
+    : agreement.trim().length < 3 ? "أدخل مرجع الاتفاق الموثق."
+    : !toHalalas(external) || !toHalalas(recurringAmount) || total !== toHalalas(principal)
+      ? "يجب أن يطابق أصل المبلغ مجموع حصتي الراتب والتحويل لكل الأشهر." : "";
+
   async function submitRecurringDeduction() {
     if (readOnly || working) return;
 
     const nextErrors: CreationFormErrors = {};
 
+    if (splitError) {
+      setRecurringErrors({ form: splitError });
+      return;
+    }
     if (!cleanText(recurringTitle)) {
       nextErrors.title = "اكتب اسم الخصم.";
     }
@@ -556,7 +587,11 @@ export default function PayrollObligationsPanel({
 
     await run(
       async () => {
-        await CoreHrService.savePayrollRecurringDeduction({
+        const save = split ? CoreHrService.postCollection : CoreHrService.savePayrollRecurringDeduction;
+        await save({
+          ...(split ? { action: "create", collectionPlan: {
+            agreement, externalHalalas: toHalalas(external), principalHalalas: toHalalas(principal),
+          } } : {}),
           employeeId,
           title: recurringTitle.trim(),
           deductionKind: recurringKind,
@@ -765,6 +800,30 @@ export default function PayrollObligationsPanel({
           className="dsv2-ew-form-grid dsv2-ew-form-grid--3"
           data-payroll-recurring-form="true"
         >
+          <label>
+            <input type="checkbox" checked={split} disabled={readOnly || working}
+              onChange={e => setSplit(e.target.checked)} /> خطة تحصيل من الراتب وتحويل بنكي
+          </label>
+          {split && <>
+            <label>أصل المبلغ (ر.س)
+              <DashboardNumberInputV2 className="dsv2-input" min="0" step="0.01" value={principal}
+                disabled={readOnly || working} onChange={e => setPrincipal(e.target.value)} />
+            </label>
+            <label>حصة التحويل الشهرية خارج المسير (ر.س)
+              <DashboardNumberInputV2 className="dsv2-input" min="0" step="0.01" value={external}
+                disabled={readOnly || working} onChange={e => setExternal(e.target.value)} />
+            </label>
+            <label>مرجع الاتفاق الموثق
+              <input className="dsv2-input" maxLength={120} value={agreement} disabled={readOnly || working}
+                onChange={e => setAgreement(e.target.value)} />
+            </label>
+            <div aria-live="polite">
+              {count > 0 && <strong>{count} شهر · الإجمالي {formatMoney(total)}</strong>}
+              <p>تخضع حصة المسير لضوابط الخصم. التحويل لا يؤثر على صافي الراتب ولا يسجل تلقائيًا.</p>
+              {recurringCompliance.laborDeductionClass === "employer_loan" && <p>تطبق سياسة سلفة صاحب العمل حد ١٠٪ من أساس الاحتساب. تسجيل الخطة لا يعني اعتماد الخصم.</p>}
+              {splitError && <strong role="alert">{splitError}</strong>}
+            </div>
+          </>}
           <DashboardFieldV2
             id="payroll-recurring-title"
             label={t("اسم الخصم")}
@@ -778,7 +837,7 @@ export default function PayrollObligationsPanel({
           </DashboardFieldV2>
           <DashboardFieldV2
             id="payroll-recurring-amount"
-            label={t("المبلغ الشهري (ر.س)")}
+            label={split ? "حصة المسير الشهرية فقط (ر.س)" : t("المبلغ الشهري (ر.س)")}
             required
             error={recurringErrors.amount}
           >
@@ -990,6 +1049,10 @@ export default function PayrollObligationsPanel({
           emptyText="لا توجد خصومات ثابتة محفوظة."
         />
       </WorkspaceCardV2>
+
+      {employeeId && <CollectionHistory key={JSON.stringify([employeeId, month])}
+        employeeId={employeeId} month={month} readOnly={readOnly || working}
+        revision={recurringRows} formatMoney={formatMoney} />}
 
       <WorkspaceCardV2
         title="التزام أو خصم لمرة واحدة"

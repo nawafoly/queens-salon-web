@@ -20,6 +20,7 @@ import {
   requireRole,
   requiredId,
 } from './d1.js';
+import { listCollections, recordCollection, CollectionError } from './repositories/payroll-collections.js';
 import { AppError, normalizeError } from './errors.js';
 import { readVerifiedPayrollSettlement, readPayrollSettlementOperation } from "./payroll-settlement-identity.js";
 import { getAuthContext } from './auth-context.js';
@@ -1100,6 +1101,7 @@ function match(url, method) {
   if (payrollRecurringDeduction) {
     return { name: "payroll-recurring-deduction", id: payrollRecurringDeduction[1] };
   }
+  if (path === "/api/core/hr/payroll-collections") return { name: "payroll-collections" };
   if (path === "/api/core/hr/payroll-recurring-deductions") {
     return { name: "payroll-recurring-deductions" };
   }
@@ -3977,6 +3979,30 @@ async function dispatch(ctx, route, method, body, query, env) {
         actorInfo,
         env.ATTENDANCE_DB || null
       );
+    case "payroll-collections": {
+      try {
+        if (method === "GET") {
+          requireAnyPermission(ctx, ["payroll.view", "payroll.manage"]);
+          return await listCollections(db, ctx.salonId, query.employeeId);
+        }
+        if (method === "POST") {
+          requirePermission(ctx, "payroll.manage");
+          requireRole(ctx.role, PAYROLL_MANAGEMENT_ROLES);
+          if (body?.action === "create") {
+            if (!body.collectionPlan || body.id) throw new CollectionError();
+            return await savePayrollRecurringDeduction(db, ctx.salonId, body, actorInfo);
+          }
+          return await recordCollection(db, ctx.salonId, body || {}, actorInfo.uid || actorInfo.email);
+        }
+      } catch (error) {
+        if (error instanceof CollectionError) throw new AppError(400, "core_payroll:invalid_collection_input");
+        if (/collection_invalid_receipt|UNIQUE constraint failed: payroll_collection_receipts/i.test(String(error))) {
+          throw new AppError(409, "core_payroll:collection_reference_or_balance_conflict");
+        }
+        throw error;
+      }
+      break;
+    }
     case "payroll-recurring-deductions":
       if (method === "GET") {
         requireAnyPermission(ctx, ["payroll.view", "payroll.manage"]);
@@ -3984,6 +4010,7 @@ async function dispatch(ctx, route, method, body, query, env) {
       }
       if (method === "POST") {
         requirePermission(ctx, "payroll.manage");
+        if (body?.collectionPlan !== undefined) throw new AppError(400, "core_payroll:use_collection_endpoint");
         return savePayrollRecurringDeduction(db, ctx.salonId, body, actorInfo);
       }
       break;
@@ -3991,6 +4018,7 @@ async function dispatch(ctx, route, method, body, query, env) {
     case "payroll-recurring-deduction":
       requirePermission(ctx, "payroll.manage");
       if (method === "PATCH" || method === "POST") {
+        if (body?.collectionPlan !== undefined) throw new AppError(400, "core_payroll:use_collection_endpoint");
         return savePayrollRecurringDeduction(db, ctx.salonId, body, actorInfo, route.id);
       }
       break;

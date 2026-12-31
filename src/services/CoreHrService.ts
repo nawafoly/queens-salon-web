@@ -371,7 +371,22 @@ function normalizeHistoricalPayrollSettingsResult(
   };
 }
 
+export type PayrollCollection = {
+  id: string; title: string; status: string; payroll: number; external: number;
+  agreement: string; principal: number; remaining: number;
+  months: Array<{
+    month: string; bank: number; salary: number; remaining: number;
+    history: Array<{id: string; amount: number; ref: string; received: string; reason: string | null}>;
+  }>;
+};
+
 export const CoreHrService = {
+  listCollections(employeeId: string) {
+    return coreApiRequest<PayrollCollection[]>("/api/core/hr/payroll-collections", { query: { employeeId } });
+  },
+  postCollection(body: Record<string, unknown>) {
+    return coreApiRequest<unknown>("/api/core/hr/payroll-collections", { method: "POST", body });
+  },
   async getHistoricalPayrollSettings(input: {
     employeeId: string;
     payrollMonth: string;

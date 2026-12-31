@@ -674,6 +674,11 @@ function DashboardPayrollContent() {
   const [month, setMonth] = useState(initial.month);
   const [employeeFilter, setEmployeeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [reviewRequest, setReviewRequest] = useState({ employeeId: "", sequence: 0 });
+  const openDeductionReview = (employeeId: string) => {
+    setReviewRequest(old => ({employeeId, sequence: old.sequence + 1}));
+    setWorkspaceTab("compliance");
+  };
   const [workspaceTab, setWorkspaceTab] = useState<"payroll" | "readiness" | "compliance">("payroll");
   const [payrollSort, setPayrollSort] = useState("original");
   const [employees, setEmployees] = useState<CoreHrEmployee[]>([]);
@@ -2642,7 +2647,7 @@ function DashboardPayrollContent() {
                   </button>
                 ) : null}
                 {canManage && issue.stage === "attendance" ? <a className="payroll-action-link" href={`/dashboard/employees/${encodeURIComponent(entry.employeeId)}/attendance`}>فتح ملف الحضور</a> : null}
-                {canManage && issue.stage === "deduction" ? <button type="button" onClick={() => setWorkspaceTab("compliance")}>فتح الامتثال والسلف</button> : null}
+                {canManage && issue.stage === "deduction" ? <button type="button" onClick={() => openDeductionReview(entry.employeeId)}>فتح الامتثال والسلف</button> : null}
               </div>
             </article>
           );
@@ -2653,6 +2658,9 @@ function DashboardPayrollContent() {
       </div>
       <div hidden={workspaceTab !== "compliance"}>
       <PayrollComplianceWorkspace
+        key={JSON.stringify([payrollMonth, reviewRequest.sequence])}
+        initialEmployeeId={reviewRequest.employeeId}
+        onClassified={() => void load()}
         employees={employees}
         payrollMonth={payrollMonth}
         canManage={canManage}
@@ -2816,10 +2824,23 @@ function DashboardPayrollContent() {
                       </small>
                     ) : null}
                     {attendanceReview ? (
-                      <small className="payroll-readiness-reason">{attendanceReadiness.message || attendanceLinkLabel(entry)}</small>
+                      <>
+                        <small className="payroll-readiness-reason">{attendanceReadiness.message || attendanceLinkLabel(entry)}</small>
+                        <small className="payroll-readiness-reason">
+                          {entry.payrollMonth} · {attendanceLinkLabel(entry)} · البصمات المرتبطة {entry.attendanceSummary.attendanceRecordCount ?? 0}
+                        </small>
+                        {canManage && <a className="payroll-action-link" href={`/dashboard/employees/${encodeURIComponent(entry.employeeId)}/attendance`}>فتح ملف الحضور</a>}
+                      </>
                     ) : null}
                     {!exportEligible && !attendanceReview && exclusionReason ? (
-                      <small className="payroll-readiness-reason">{exclusionReason}</small>
+                      <>
+                        <small className="payroll-readiness-reason">{exclusionReason}</small>
+                        {canManage && approvalReadiness.stage === "deduction" && (
+                          <button type="button" className="payroll-action-link" onClick={() => openDeductionReview(entry.employeeId)}>
+                            مراجعة خصومات {entry.payrollMonth}
+                          </button>
+                        )}
+                      </>
                     ) : null}
                   </td>
                   <td><span className={`payroll-status ${statusClass(entry.status)}`}>{STATUS_LABELS[entry.status] || entry.status}</span></td>

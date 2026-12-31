@@ -13,6 +13,7 @@ import {
   requiredId,
   requiredText,
 } from '../d1.js';
+import { planStatement, CollectionError } from './payroll-collections.js';
 import { AppError } from '../errors.js';
 import { evaluateSaPayrollDeductionCompliance } from '../../../src/helpers/hr/saPayrollDeductionPolicy.js';
 import {
@@ -434,7 +435,28 @@ export async function savePayrollRecurringDeduction(db, salonId, data = {}, acto
     );
   }
 
-  await dbBatch(db, recurringStatements);
+  if (data.collectionPlan !== undefined) {
+    if (existing || !endPayrollMonth || status !== 'active' || !compliance) {
+      throw new AppError(400, 'core_payroll:invalid_collection_plan');
+    }
+    try {
+      recurringStatements.push(planStatement({
+        ruleId: rowId, salonId, employeeId, actor: actorInfo.uid || actorInfo.email, now,
+        start: startPayrollMonth, end: endPayrollMonth, payroll: amountHalalas, plan: data.collectionPlan,
+      }));
+    } catch (error) {
+      if (error instanceof CollectionError) throw new AppError(400, 'core_payroll:invalid_collection_plan');
+      throw error;
+    }
+  }
+  try {
+    await dbBatch(db, recurringStatements);
+  } catch (error) {
+    if (/collection_conflict|UNIQUE constraint failed: payroll_collection_plans/i.test(String(error))) {
+      throw new AppError(409, 'core_payroll:collection_overlap_or_duplicate');
+    }
+    throw error;
+  }
 
   const saved = await dbFirst(
     db,
