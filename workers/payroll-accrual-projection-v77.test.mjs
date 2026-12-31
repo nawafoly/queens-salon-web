@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {projectPayrollAccrual,withPayrollAccrualProjection} from './core/repositories/payroll-accrual-projection.js';
+const row={salon_id:'main',employee_id:'e',payroll_month:'2026-12',status:'draft',base_salary_halalas:200000,allowances_halalas:0,gross_salary_halalas:200000,total_deductions_halalas:112946,net_salary_halalas:87054,work_days:30,monthly_hours:240,schedule_snapshot_json:'{"payrollSetupComplete":true}',attendance_summary_json:'{"hasServiceInMonth":true,"servicePeriodStart":"2026-12-01","servicePeriodEnd":"2026-12-31"}'};
+const now=new Date('2026-12-30T12:00:00Z');
+test('Core shadow uses Riyadh completed days',()=>{const a=projectPayrollAccrual(row,now);assert.equal(a.earnedToDateHalalas,74151);assert.equal(a.expectedNetHalalas,87054);assert.equal(a.completedThroughDate,'2026-12-29');});
+test('locked late approval preserves approved net',()=>{assert.equal(projectPayrollAccrual({...row,status:'paid',audit_log_json:'[{"action":"late_approval_recorded","approvedNetHalalas":70000}]'},now).earnedToDateHalalas,70000);});
+test('missing service unavailable',()=>{assert.equal(projectPayrollAccrual({...row,attendance_summary_json:'{}'},now).accrualAvailable,false);});
+test('legacy carryover removed once',()=>{assert.equal(projectPayrollAccrual({...row,deductions_json:'[{"id":"attendance_penalty_carryover_x","amountHalalas":1000}]'},now).earnedToDateHalalas,75151);});
+test('projection is tenant scoped and immutable',()=>{const result=withPayrollAccrualProjection([row,{...row,salon_id:'other'}],'main',now);assert.equal(result[0].accrual_shadow.earnedToDateHalalas,74151);assert.equal(result[1].accrual_shadow,undefined);assert.equal(row.accrual_shadow,undefined);});

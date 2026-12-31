@@ -1,3 +1,4 @@
+import { withPayrollAccrualProjection } from "./repositories/payroll-accrual-projection.js";
 import {
   createWeeklyRestRescheduling,
   cancelWeeklyRestRescheduling,
@@ -5465,10 +5466,11 @@ export async function handleRequest(request, env, markReplay = () => {}) {
   );
 
   // Keep this read-only projection out of approval snapshots and write inputs.
-  const data = route.name === "payroll-entries" || route.name === "payroll-preview" ||
+  const projectedData = route.name === "payroll-entries" || route.name === "payroll-preview" ||
     route.name.startsWith("payroll-entry:")
     ? await withPayrollDeferralEvidence(ctx.coreDb, ctx.salonId, result)
     : result;
+  const data = route.name === "payroll-entries" || route.name === "payroll-preview" || route.name.startsWith("payroll-entry:") ? withPayrollAccrualProjection(projectedData, ctx.salonId) : projectedData;
   const {pendingReconciliations}=await import('../../src/helpers/hr/reconciliationStatus.js');
   return jsonResponse(request, env, pendingReconciliations(data).length ? 202 : 200, { ok: true, data });
 }
