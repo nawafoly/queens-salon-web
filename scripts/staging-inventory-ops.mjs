@@ -20,10 +20,17 @@ const expected = Object.freeze({
   salon: 'staging',
   firebaseProject: 'malikat-staging-tests-2026',
   origins: [
-    'https://queens-salon-web-git-feat-inven-b73c85-nawafs-projects-05f9ecad.vercel.app',
-    'https://queens-salon-web-gnxk-git-feat-3c418c-nawafs-projects-05f9ecad.vercel.app',
-    'https://queens-salon-i2p9zzym3-nawafs-projects-05f9ecad.vercel.app',
-    'https://queens-salon-web-gnxk-f4y6tua0v-nawafs-projects-05f9ecad.vercel.app',
+    "https://queens-salon-web-git-feat-inven-b73c85-nawafs-projects-05f9ecad.vercel.app",
+    "https://queens-salon-web-gnxk-git-feat-3c418c-nawafs-projects-05f9ecad.vercel.app",
+    "https://queens-salon-i2p9zzym3-nawafs-projects-05f9ecad.vercel.app",
+    "https://queens-salon-web-gnxk-f4y6tua0v-nawafs-projects-05f9ecad.vercel.app",
+    "https://queens-salon-web-gnxk-4ku2aah8x-nawafs-projects-05f9ecad.vercel.app",
+    "https://queens-salon-web-gnxk-n20v3pw10-nawafs-projects-05f9ecad.vercel.app",
+    "https://queens-salon-web-gnxk-5ocgntv5u-nawafs-projects-05f9ecad.vercel.app",
+    "https://queens-salon-web-gnxk-7vrv1iwfq-nawafs-projects-05f9ecad.vercel.app",
+    "http://localhost:5174",
+    "http://127.0.0.1:5174",
+    "https://queens-salon-web-git-feat-hr-ar-aec751-nawafs-projects-05f9ecad.vercel.app",
   ],
 });
 
