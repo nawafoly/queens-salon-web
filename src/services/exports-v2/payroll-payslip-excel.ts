@@ -305,7 +305,7 @@ function buildDesktopSheet(report: AnyReport) {
   const net = summaryValue(report, "الصافي");
 
   addMerged(rows, merges, 1, 0, 11, "مَلِكات | MALIKAT", S.brand, 30);
-  addMerged(rows, merges, 2, 0, 11, "كشف الراتب الشهري", S.title, 40);
+  addMerged(rows, merges, 2, 0, 11, clean(report.title, "كشف الراتب الشهري"), S.title, 40);
   addMerged(rows, merges, 3, 0, 11, `${employee} — ${clean(report.subtitle?.split("—")[1], "موظفة")}`, S.subtitle, 24);
 
   const meta1: Row = { index: 5, height: 24, cells: [] };
@@ -420,7 +420,7 @@ function buildMobileSheet(report: AnyReport) {
   addMerged(rows, merges, 1, 0, 3, "مَلِكات | MALIKAT", S.brand, 26);
   // Mobile hierarchy: employee name is the primary visual title.
   addMerged(rows, merges, 2, 0, 3, employee, S.title, 38);
-  addMerged(rows, merges, 3, 0, 3, "كشف راتب — نسخة الجوال", S.subtitle, 24);
+  addMerged(rows, merges, 3, 0, 3, clean(report.title, "كشف راتب — نسخة الجوال"), S.subtitle, 24);
 
   const metaRows = [
     ["الفترة", clean(report.period)],

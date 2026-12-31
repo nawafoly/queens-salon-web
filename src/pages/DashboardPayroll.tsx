@@ -1,3 +1,4 @@
+import { readCorePayrollAccrual, corePayrollEarnedAmountOrNull, corePayrollAccrualUnavailableReason } from "../helpers/hr/corePayrollAccrualView";
 import HistoricalPayrollSettingsModal from "./payroll/HistoricalPayrollSettingsModal";
 import { deductionReview, evidenceHalalas, payrollPaymentReview } from "../helpers/hr/payrollReview";
 import HistoricalPaymentDateField from "./HistoricalPaymentDateField";
@@ -36,7 +37,6 @@ import PayrollComplianceWorkspace from "./payroll/PayrollComplianceWorkspace";
 import {
   matchesHistoricalPayrollWageVersion,
   approvePayrollEntry,
-  calculatePayrollAccrualView, payrollEarnedAmountOrNull, payrollAccrualUnavailableReason,
   ensurePayrollPeriod,
   generatePayrollEntries,
   isEmployeePayrollEligible,
@@ -1055,7 +1055,7 @@ function DashboardPayrollContent() {
           acc.carryoverDeductions += carryoverDeductionHalalas(entry);
           acc.deductions += entry.totalDeductionsHalalas;
           acc.net += entry.netSalaryHalalas;
-          const earnedAmount = payrollEarnedAmountOrNull(entry);
+          const earnedAmount = corePayrollEarnedAmountOrNull(entry);
           if (earnedAmount !== null) acc.earned += earnedAmount;
           else acc.earnedUnavailable += 1;
           if (isFuturePayrollPeriod) {
@@ -1069,7 +1069,7 @@ function DashboardPayrollContent() {
           }
         } else {
           acc.incomplete += 1;
-          const earnedAmount = payrollEarnedAmountOrNull(entry);
+          const earnedAmount = corePayrollEarnedAmountOrNull(entry);
           if (earnedAmount !== null) acc.earned += earnedAmount;
           else acc.earnedUnavailable += 1;
         }
@@ -1956,7 +1956,8 @@ function DashboardPayrollContent() {
         currentEntries: entries,
       });
       const approvalEntry = regenerated[0] || entry;
-      const payrollMoney = calculatePayrollAccrualView(approvalEntry);
+      const payrollMoney = readCorePayrollAccrual(approvalEntry);
+      if (!payrollMoney.accrualAvailable) throw new Error("نتيجة الاستحقاق من الخادم غير متاحة. أعد تحميل المسير.");
       if (payrollMoney.isPartial) {
         setApprovalConfirmationError("");
         setApprovalConfirmation({
@@ -2714,7 +2715,7 @@ function DashboardPayrollContent() {
                 ? ""
                 : selectedPeriodExportExclusionReason(entry);
               const manualAdjustments = hasManualAdjustments(entry);
-              const payrollMoney = calculatePayrollAccrualView(entry);
+              const payrollMoney = readCorePayrollAccrual(entry);
               const rowState =
                 isFuturePayrollPeriod && exportEligible
                   ? "is-future"
@@ -2767,7 +2768,7 @@ function DashboardPayrollContent() {
                     <strong>{formatPreviousPeriodAdjustment(entry)}</strong>
                   </td>
                   <td className="payroll-net-cell">
-                    <button type="button" className="payroll-v3-amount" onClick={() => setSelectedEntry(entry)}>{payrollMoney.accrualAvailable ? formatPayrollMoney(payrollMoney.earnedToDateHalalas) : payrollAccrualUnavailableReason(entry, payrollMoney)}</button>
+                    <button type="button" className="payroll-v3-amount" onClick={() => setSelectedEntry(entry)}>{payrollMoney.accrualAvailable ? formatPayrollMoney(payrollMoney.earnedToDateHalalas) : corePayrollAccrualUnavailableReason(entry, payrollMoney)}</button>
                     {entry.payrollSetupComplete && approvalReadiness.stage === "gosi" ? (
           <div className="payroll-alert is-warning">
             <FiAlertTriangle />
@@ -3256,62 +3257,68 @@ function DashboardPayrollContent() {
               reason: "",
             })
           }
-          onExportPayslipPdf={() => {
-            const exclusionReason =
-              selectedPeriodExportExclusionReason(selectedEntry);
-            if (exclusionReason) {
-              setError(
-                (isFuturePayrollPeriod
-                  ? "تعذر تصدير الكشف التقديري: "
-                  : "تعذر تصدير كشف الراتب الرسمي: ") +
-                  exclusionReason
-              );
-              return;
+          onExportPayslipPdf={async () => {
+            try {
+              const exclusionReason = selectedPeriodExportExclusionReason(selectedEntry);
+              if (isFuturePayrollPeriod && exclusionReason) throw new Error(exclusionReason);
+              await exportPayrollPayslipPdfV2({
+                entry: selectedEntry,
+                sourceCarryovers,
+                payrollBounds,
+                isForecast: isFuturePayrollPeriod,
+                allowReview: true,
+              });
+            } catch (exportError) {
+              pushToast({
+                id: "payroll-payslip-export-error",
+                tone: "danger",
+                title: "تعذر تصدير كشف الراتب",
+                description: payrollActionErrorMessage(exportError, "تعذر إنشاء الملف."),
+                duration: 12000,
+              });
             }
-            exportPayrollPayslipPdfV2({
-              entry: selectedEntry,
-              sourceCarryovers,
-              payrollBounds,
-              isForecast: isFuturePayrollPeriod,
-            });
           }}
-          onExportPayslipExcel={() => {
-            const exclusionReason =
-              selectedPeriodExportExclusionReason(selectedEntry);
-            if (exclusionReason) {
-              setError(
-                (isFuturePayrollPeriod
-                  ? "تعذر تصدير الكشف التقديري: "
-                  : "تعذر تصدير كشف الراتب الرسمي: ") +
-                  exclusionReason
-              );
-              return;
+          onExportPayslipExcel={async () => {
+            try {
+              const exclusionReason = selectedPeriodExportExclusionReason(selectedEntry);
+              if (isFuturePayrollPeriod && exclusionReason) throw new Error(exclusionReason);
+              await exportPayrollPayslipExcelV2({
+                entry: selectedEntry,
+                sourceCarryovers,
+                payrollBounds,
+                isForecast: isFuturePayrollPeriod,
+                allowReview: true,
+              });
+            } catch (exportError) {
+              pushToast({
+                id: "payroll-payslip-export-error",
+                tone: "danger",
+                title: "تعذر تصدير كشف الراتب",
+                description: payrollActionErrorMessage(exportError, "تعذر إنشاء الملف."),
+                duration: 12000,
+              });
             }
-            exportPayrollPayslipExcelV2({
-              entry: selectedEntry,
-              sourceCarryovers,
-              payrollBounds,
-              isForecast: isFuturePayrollPeriod,
-            });
           }}
-          onExportPayslipMobileExcel={() => {
-            const exclusionReason =
-              selectedPeriodExportExclusionReason(selectedEntry);
-            if (exclusionReason) {
-              setError(
-                (isFuturePayrollPeriod
-                  ? "تعذر تصدير الكشف التقديري: "
-                  : "تعذر تصدير كشف الراتب الرسمي: ") +
-                  exclusionReason
-              );
-              return;
+          onExportPayslipMobileExcel={async () => {
+            try {
+              const exclusionReason = selectedPeriodExportExclusionReason(selectedEntry);
+              if (isFuturePayrollPeriod && exclusionReason) throw new Error(exclusionReason);
+              await exportPayrollPayslipMobileExcelV2({
+                entry: selectedEntry,
+                sourceCarryovers,
+                payrollBounds,
+                isForecast: isFuturePayrollPeriod,
+                allowReview: true,
+              });
+            } catch (exportError) {
+              pushToast({
+                id: "payroll-payslip-export-error",
+                tone: "danger",
+                title: "تعذر تصدير كشف الراتب",
+                description: payrollActionErrorMessage(exportError, "تعذر إنشاء الملف."),
+                duration: 12000,
+              });
             }
-            exportPayrollPayslipMobileExcelV2({
-              entry: selectedEntry,
-              sourceCarryovers,
-              payrollBounds,
-              isForecast: isFuturePayrollPeriod,
-            });
           }}
           payrollBounds={payrollBounds}
         />
@@ -4011,12 +4018,12 @@ function DashboardPayrollContent() {
                 </small>
                 <small>
                   المستحق المكتسب حتى{" "}
-                  {calculatePayrollAccrualView(approvalConfirmation.entry)
+                  {readCorePayrollAccrual(approvalConfirmation.entry)
                     .completedThroughDate || "آخر يوم مكتمل"}:{" "}
                   {(() => {
-                    const amount = payrollEarnedAmountOrNull(approvalConfirmation.entry);
+                    const amount = corePayrollEarnedAmountOrNull(approvalConfirmation.entry);
                     return amount === null
-                      ? payrollAccrualUnavailableReason(approvalConfirmation.entry)
+                      ? corePayrollAccrualUnavailableReason(approvalConfirmation.entry)
                       : formatPayrollMoney(amount);
                   })()}{" "}
                   — للمراجعة فقط
@@ -4426,7 +4433,7 @@ function PayrollDetailsModal({
 }) {
   const missingLabels = setupMissingLabels(entry);
   const payment = payrollPaymentReview(entry);
-  const payrollMoney = calculatePayrollAccrualView(entry);
+  const payrollMoney = readCorePayrollAccrual(entry);
   const approvalReadiness = payrollApprovalReadiness(
     entry as unknown as Record<string, unknown>
   );
@@ -4626,7 +4633,7 @@ function PayrollDetailsModal({
           ) : null}
           <div className="is-net">
             <span>{payrollMoney.isPartial ? "المستحق حتى اليوم" : ["approved", "paid"].includes(entry.status) ? "صافي الراتب المعتمد" : "صافي الراتب النهائي"}</span>
-            <strong>{payrollMoney.accrualAvailable ? formatPayrollMoney(payrollMoney.earnedToDateHalalas) : payrollAccrualUnavailableReason(entry, payrollMoney)}</strong>
+            <strong>{payrollMoney.accrualAvailable ? formatPayrollMoney(payrollMoney.earnedToDateHalalas) : corePayrollAccrualUnavailableReason(entry, payrollMoney)}</strong>
           </div>
           {payrollMoney.isPartial ? (
             <div>

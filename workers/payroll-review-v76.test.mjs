@@ -181,3 +181,17 @@ test("V7.6 early monthly approval preserves full net while draft accrual stays p
     assert.equal(locked.earnedToDateHalalas, row.netSalaryHalalas);
   }
 });
+
+
+test("R122.6 incomplete attendance permits explicitly requested review only",()=>{
+  const draft={...entry,status:"draft",auditLog:[],attendanceSummary:{...entry.attendanceSummary,incompleteDays:2}};
+  assert.throws(()=>buildPayrollPayslipDataV2({entry:draft}));
+  const result=buildPayrollPayslipDataV2({entry:draft,allowReview:true});
+  assert.match(result.title,/مسودة غير معتمدة/);
+  assert.match(item(result,"حالة المستند").note,/2/);
+  assert.equal(item(result,"مبلغ الصرف الفعلي الموثق"),undefined);
+  for(const bytes of [buildPayrollPayslipExecutiveExcelBytes(result),buildPayrollPayslipMobileExcelBytes(result)]) {
+    assert.match(new TextDecoder().decode(bytes),/مسودة غير معتمدة/);
+  }
+  assert.throws(()=>buildPayrollPayslipDataV2({entry:{...draft,payrollSetupComplete:false},allowReview:true}));
+});

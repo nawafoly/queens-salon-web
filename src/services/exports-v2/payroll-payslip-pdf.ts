@@ -96,7 +96,7 @@ export async function buildPayrollPayslipExecutivePdfBytes<Row extends Record<st
       await finishPage();
       ctx.fillStyle = C.white;
       ctx.fillRect(0,0,W,H);
-      text(ctx,report.subtitle || report.title,W-M,40,W-M*2,{size:20,weight:900});
+      text(ctx,report.title || report.subtitle,W-M,40,W-M*2,{size:20,weight:900});
       text(ctx,report.period,W-M,73,W-M*2,{size:15,color:C.muted});
       y=tableHeader(110);
     }

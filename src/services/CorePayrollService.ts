@@ -43,6 +43,7 @@ async function coreHrService() {
 }
 
 export type PayrollEntryView = PayrollSnapshot & {
+  accrualShadow?: unknown;
   id?: string;
   periodId?: string | null;
   saved: boolean;
@@ -885,6 +886,7 @@ export function normalizePayrollEntry(row: CorePayrollEntry): PayrollEntryView {
   );
 
   return {
+    accrualShadow: row.accrualShadow,
     id: row.id,
     periodId: text(row.periodId) || null,
     saved: true,

@@ -5552,7 +5552,12 @@ export default {
   async fetch(request, env, executionCtx) {
     // The combined Core deployment may also serve the read-only attendance dashboard.
     // Reuse the attendance worker's authentication, permissions and tenant fence.
-    if (new URL(request.url).pathname === "/attendance/admin/dashboard" &&
+    if ([
+          "/attendance/admin/dashboard",
+          "/attendance/records",
+          "/attendance/work-zones",
+          "/attendance/monthly-summaries"
+        ].includes(new URL(request.url).pathname) &&
         ["GET", "OPTIONS"].includes(request.method) &&
         cleanText(env.SALON_ID) &&
         cleanText(env.FIREBASE_PROJECT_ID) &&

@@ -1,10 +1,8 @@
+import { readCorePayrollAccrual, corePayrollEarnedAmountOrNull, corePayrollAccrualUnavailableReason } from "../hr/corePayrollAccrualView";
 import { deductionReview, evidenceHalalas, payrollPaymentReview } from "../hr/payrollReview";
 import { payrollExportExclusionReason } from "./exportPayrollReport";
 import malikatLogo from "../../assets/images/ssunnamed.png";
 import {
-  calculatePayrollAccrualView,
-  payrollEarnedAmountOrNull,
-  payrollAccrualUnavailableReason,
   payrollEntryCarryoverNetHalalas,
   type PayrollEntryView,
 } from "../../services/CorePayrollService";
@@ -51,6 +49,7 @@ export type PayrollReportV2Input = {
 };
 
 export type PayrollPayslipV2Input = {
+  allowReview?: boolean;
   entry: PayrollEntryView;
   isForecast?: boolean;
   sourceCarryovers?: NonNullable<PayrollEntryView["carryoverAdjustments"]>;
@@ -160,13 +159,13 @@ function reportMoney(value: unknown, fallback = "غير متاح"): number | str
   return typeof value === "number" && Number.isSafeInteger(value) ? value / 100 : fallback;
 }
 
-function reportExpectedNet(entry: PayrollEntryView, accrual: ReturnType<typeof calculatePayrollAccrualView>) {
+function reportExpectedNet(entry: PayrollEntryView, accrual: ReturnType<typeof readCorePayrollAccrual>) {
   if (!["approved", "paid"].includes(entry.status) && !entry.payrollSetupComplete) return "غير متاح";
   return reportMoney(entry.netSalaryHalalas == null ? null : accrual.expectedNetHalalas);
 }
 
-function reportEarnedNet(entry: PayrollEntryView, accrual: ReturnType<typeof calculatePayrollAccrualView>) {
-  return reportMoney(payrollEarnedAmountOrNull(entry, accrual), payrollAccrualUnavailableReason(entry, accrual) ?? "غير متاح");
+function reportEarnedNet(entry: PayrollEntryView, accrual: ReturnType<typeof readCorePayrollAccrual>) {
+  return reportMoney(corePayrollEarnedAmountOrNull(entry, accrual), corePayrollAccrualUnavailableReason(entry, accrual) ?? "غير متاح");
 }
 
 function reportTotal(values: (number | string)[]): number | undefined {
@@ -394,7 +393,7 @@ export function buildPayrollReportDataV2(
     }
   }
   const rows: PayrollExportRow[] = entries.map((entry) => {
-    const accrual = calculatePayrollAccrualView(entry);
+    const accrual = readCorePayrollAccrual(entry);
     const leaveCompensationHalalas = payrollLeaveCompensationHalalas(entry);
     const payment = payrollPaymentReview(entry);
     const attendanceSnapshot =
@@ -703,12 +702,11 @@ export function exportPayrollReportMobileExcelV2(input: PayrollReportV2Input) {
 export function buildPayrollPayslipDataV2(
   input: PayrollPayslipV2Input
 ): ExportV2Report<PayslipExportRow> {
-  if (!input.isForecast) {
-    const reason = payrollExportExclusionReason(input.entry);
-    if (reason) throw new Error(reason);
-  }
+  const reason = input.isForecast ? "" : payrollExportExclusionReason(input.entry);
+  if (reason && (!input.allowReview || !input.entry.payrollSetupComplete ||
+      input.entry.status === "approved" || input.entry.status === "paid")) throw new Error(reason);
   const entry = input.entry;
-  const accrual = calculatePayrollAccrualView(entry);
+  const accrual = readCorePayrollAccrual(entry);
   const isLocked =
     entry.status === "approved" ||
     entry.status === "paid";
@@ -805,7 +803,10 @@ export function buildPayrollPayslipDataV2(
   const previousPeriodAdjustmentHalalas =
     payrollEntryCarryoverNetHalalas(entry);
 
+  const reviewOnly = !input.isForecast && !isLocked;
+  const reviewReason = reason || (accrual.isPartial ? "الفترة غير مكتملة." : "لم يعتمد الراتب بعد.");
   const rows: PayslipExportRow[] = [
+    ...(reviewOnly ? [{ item: "حالة المستند", value: "مسودة غير معتمدة", note: `للمراجعة فقط؛ لا يمثل اعتمادًا أو إثبات صرف. ${reviewReason}` }] : []),
     {
       item: "الراتب الأساسي",
       value: halalasToRiyals(
@@ -1026,7 +1027,7 @@ export function buildPayrollPayslipDataV2(
 
     title: input.isForecast
       ? "كشف راتب تقديري"
-      : "كشف راتب موظفة",
+      : reviewOnly ? "كشف راتب — مسودة غير معتمدة" : "كشف راتب موظفة",
 
     subtitle:
       `${exportV2SafeText(
@@ -1248,6 +1249,7 @@ export function buildPayrollPayslipDataV2(
       "لا توجد بنود في كشف الراتب.",
 
     notes: [
+      reviewOnly ? `مسودة غير معتمدة — للمراجعة فقط. ${reviewReason}` : "",
       entry.attendanceSummary ? `الحضور: ${entry.attendanceSummary.attendanceDays} يوم، الغياب: ${entry.attendanceSummary.absentDays} يوم، البصمات الناقصة: ${entry.attendanceSummary.incompleteDays} يوم.` : "بيانات الحضور غير متاحة",
 
       entry.attendanceSummary ? `الساعات المطلوبة: ${formatAttendanceHours(
