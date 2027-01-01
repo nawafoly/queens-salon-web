@@ -2820,7 +2820,9 @@ async function dispatch(ctx, route, method, body, query, env) {
           const enabled = requested === true || requested === 1 || requested === "1" || requested === "true";
           if (enabled !== (current.employment?.payroll_eligible !== 0)) requirePermission(ctx, "payroll.manage");
         }
-        return upsertHrEmployee(db, ctx.salonId, { ...body, id: route.id }, actorInfo);
+        const correctingIdentity = body.identityCorrection != null;
+        if (correctingIdentity) requireAnyPermission(ctx, ["employees.update", "employees.manage"]);
+        return upsertHrEmployee(db, ctx.salonId, { ...body, id: route.id }, actorInfo, correctingIdentity);
       }
       break;
 

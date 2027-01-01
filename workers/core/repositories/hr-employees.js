@@ -1,3 +1,4 @@
+import { identityStatement } from './employee-identity.js';
 // CORE D1 ONLY — do not add Firestore fallback.
 // Firebase is allowed only for authentication token verification.
 
@@ -255,7 +256,7 @@ export async function listHrEmployees(db, salonId, query = {}) {
   return Promise.all(filtered.map((row) => getHrEmployee(db, salonId, row.id)));
 }
 
-export async function upsertHrEmployee(db, salonId, data, actor = {}) {
+export async function upsertHrEmployee(db, salonId, data, actor = {}, allowCorrection = false) {
   const now = nowIso();
   const id = requiredId(data.id || data.employeeId || generatedId('employee'));
 
@@ -821,6 +822,14 @@ export async function upsertHrEmployee(db, salonId, data, actor = {}) {
     );
   }
 
+  const changedIdentity = existing && (profile.name !== existing.name ||
+    (existing.firebase_uid || null) !== profile.firebase_uid);
+  const historical = changedIdentity && await dbFirst(db,
+    'SELECT 1 AS found FROM payroll_entries WHERE salon_id = ? AND employee_id = ? LIMIT 1',
+    [salonId, id]);
+  const correction = identityStatement(existing, profile, data, actor,
+    allowCorrection === true, Boolean(historical), enforceConcurrency ? expectedUpdatedAt : null);
+
   const writeStatements = [
     {
       sql: `INSERT INTO employee_profiles
@@ -974,7 +983,10 @@ export async function upsertHrEmployee(db, salonId, data, actor = {}) {
     }
   }
 
-  const writeResults = await dbBatch(db, writeStatements);
+  // Audit and profile update share one atomic batch. Keep profile result at index zero.
+  const writeResults = correction
+    ? (await dbBatch(db, [correction, ...writeStatements])).slice(1)
+    : await dbBatch(db, writeStatements);
 
   if (
     enforceConcurrency &&

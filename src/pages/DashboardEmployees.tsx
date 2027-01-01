@@ -1907,6 +1907,10 @@ function DashboardEmployeesContent() {
   const [activeStatsSubTab, setActiveStatsSubTab] = useState<"payroll" | "stats">("payroll");
 
   const [name, setName] = useState("");
+  const [originalName, setOriginalName] = useState("");
+  const [proof, setProof] = useState({ previousName: "", reason: "", reference: "" });
+  const resetProof = () => setProof({ previousName: "", reason: "", reference: "" });
+  const changingName = Boolean(editId && name.trim() !== originalName.trim());
   const [bio, setBio] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
   const [avatarFileId, setAvatarFileId] = useState("");
@@ -3449,6 +3453,8 @@ function DashboardEmployeesContent() {
     setEditId(null);
     setModalTab("basic");
     setName("");
+    setOriginalName("");
+    resetProof();
     setBio("");
     setAvatarUrl("");
     setAvatarFileId("");
@@ -3553,6 +3559,8 @@ function DashboardEmployeesContent() {
     setEditId(canonicalEmployeeId);
     setModalTab("basic");
     setName(x.name ?? "");
+    setOriginalName(x.name ?? "");
+    resetProof();
     setBio(x.bio ?? "");
     setAvatarUrl(resolveAvatarFromAssets(pickAvatarUrl(x as any)));
     setAvatarFileId(cleanText((x as any).avatarFileId ?? (x as any).avatar_file_id));
@@ -5646,6 +5654,12 @@ function DashboardEmployeesContent() {
     }
     const createdLogin = isCreatingEmployee && options?.onboarding?.createLogin === true;
     const cleanName = name.trim();
+    if (changingName && (proof.previousName.trim() !== originalName.trim() ||
+        proof.reason.trim().length < 5 || proof.reference.trim().length < 3)) {
+      setErrorMsg(tr("راجعي تصحيح الاسم في البيانات الأساسية وأكملي سبب التصحيح ومرجع التحقق.",
+        "Complete the name correction in Basic information."));
+      return;
+    }
     // Send only active catalog selections. Core owns the canonical merge and
     // preserves pre-existing dormant staff_services links without re-adding
     // inactive catalog entries as newly selected services.
@@ -6029,6 +6043,7 @@ function DashboardEmployeesContent() {
       if (employeeSavePlan.writeEmployeeMaster) {
         await saveEmployeeWithOnboarding({
           id: targetEmployeeId,
+          ...(changingName ? { identityCorrection: proof } : {}),
 
         enforceConcurrency: true,
 
@@ -6184,6 +6199,8 @@ function DashboardEmployeesContent() {
           avatarUrl: avatarUrl.trim(),
         },
         }, isCreatingEmployee ? options?.onboarding : undefined, provisioningAttempt.current);
+        setOriginalName(cleanName);
+        resetProof();
 
         employeeMasterCommitted = true;
         employeeSaveStage = "employee_master";
@@ -10584,13 +10601,49 @@ function DashboardEmployeesContent() {
                     ? modalExceptionalLeaveWeekdays.map((day) => t(WEEKDAY_OPTIONS.find((item) => item.key === day)?.label || day)).join(language === "en" ? ", " : "، ")
                     : t("لا توجد إجازة أسبوعية ثابتة.")
                 }
-                onNameChange={setName}
+                onNameChange={(value) => { setName(value); resetProof(); }}
                 onActiveChange={setActive}
                 onShowOnAboutChange={setShowOnAbout}
                 onShowOnBookingChange={setShowOnBooking}
                 onIncludeInEmployeeManagementChange={setIncludeInEmployeeManagement}
                 onEmploymentStartDateChange={setEmploymentStartDate}
               />
+              {changingName && (
+                <fieldset className="dsv2-ew-form-wide" disabled={saving}
+                  style={{ display: "grid", gap: 12, padding: 16, minWidth: 0, border: "1px solid #b38637", borderRadius: 12 }}>
+                  <legend>{tr("تصحيح اسم الشخص نفسه", "Correct this person's name")}</legend>
+                  <strong><bdi>{originalName}</bdi> {tr("إلى", "to")} <bdi>{name}</bdi></strong>
+                  <div role="alert">{tr(
+                    "تبقى الرواتب والبصمات والصلاحيات مرتبطة بهذا الملف. إذا تغيّر الموظف، أنشئ ملفًا مستقلًا له.",
+                    "Payroll, attendance and access remain linked. Create a separate profile for a different person."
+                  )}</div>
+                  {([
+                    ["previousName", tr("اكتب الاسم السابق للتأكيد", "Type the previous name to confirm"), 200],
+                    ["reason", tr("سبب التصحيح (٥ أحرف على الأقل)", "Reason (at least 5 characters)"), 500],
+                    ["reference", tr("مرجع التحقق (٣ أحرف على الأقل، دون رقم الهوية)", "Evidence reference (3+ characters, no ID number)"), 120],
+                  ] as const).map(([key, label, limit]) => (
+                    <label key={key} style={{ display: "grid", gap: 4 }}>
+                      {label}
+                      <input className="dsv2-input" maxLength={limit} value={proof[key]}
+                        onChange={event => setProof({ ...proof, [key]: event.target.value })} />
+                    </label>
+                  ))}
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                    <button type="button" className="dsv2-btn dsv2-btn--secondary"
+                      onClick={() => { setName(originalName); resetProof(); }}>
+                      {tr("إلغاء تغيير الاسم", "Undo name change")}
+                    </button>
+                    {canCreateEmployees && <button type="button" className="dsv2-btn dsv2-btn--secondary"
+                      onClick={() => {
+                        if (window.confirm(tr("تجاهل التعديلات غير المحفوظة وفتح ملف جديد؟", "Discard unsaved edits and create a profile?"))) openCreateEmployee();
+                      }}>{tr("إضافة موظف جديد", "Create a new employee")}</button>}
+                    {editingStaff && canDeleteEmployees && <button type="button" className="dsv2-btn dsv2-btn--secondary"
+                      onClick={() => void remove(editingStaff.id)}>
+                      {tr("مراجعة إنهاء الخدمة", "Review offboarding")}
+                    </button>}
+                  </div>
+                </fieldset>
+              )}
               <BookingSettingsSection
                 isVisible={(!editingStaff && modalTab === "booking") || (!!editingStaff && activeTab === "booking")}
                 busy={busy || coreScheduleLoading}
