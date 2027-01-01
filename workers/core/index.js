@@ -260,7 +260,8 @@ import {
   recordLatePayrollApproval,
   deferPayrollDeductions,
   deferAttendanceDeduction,
-  getPayrollEntry,
+  readPayrollEntry,
+  listOwnPayroll,
   listPayrollEntries,
   listPayrollAdvanceDeductions,
   listPayrollPeriods,
@@ -3673,7 +3674,7 @@ async function dispatch(ctx, route, method, body, query, env) {
     case "payroll-entries:mine":
       requirePermission(ctx, "workspace.employee_portal.view");
       if (!ctx.employeeId) throw new AppError(403, "core_payroll:employee_link_required");
-      return (await listPayrollEntries(db, ctx.salonId, { employeeId: ctx.employeeId }))
+      return (await listOwnPayroll(db, ctx.salonId, ctx.employeeId))
         .filter((row) => ["approved", "paid"].includes(cleanText(row.status || "").toLowerCase()));
 
     case "payroll-advance-deductions":
@@ -4112,7 +4113,7 @@ async function dispatch(ctx, route, method, body, query, env) {
     case "payroll-entries":
       if (method === "GET" && route.id) {
         requireAnyPermission(ctx, ["payroll.view", "payroll.manage"]);
-        return getPayrollEntry(db, ctx.salonId, route.id);
+        return readPayrollEntry(db, ctx.salonId, route.id);
       }
       if (method === "GET") {
         requireAnyPermission(ctx, ["payroll.view", "payroll.manage"]);

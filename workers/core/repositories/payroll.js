@@ -1899,19 +1899,7 @@ export async function withPayrollDeferralEvidence(db, salonId, result) {
   return Array.isArray(result) ? projected : projected[0];
 }
 
-export async function listPayrollEntries(db, salonId, query = {}) {
-  let rows = await dbAll(db, 'SELECT * FROM payroll_entries WHERE salon_id = ? ORDER BY payroll_month DESC, employee_id LIMIT 2000', [salonId]);
-  const employmentRows = await dbAll(db, 'SELECT * FROM employee_employment WHERE salon_id = ?', [salonId]);
-  const excluded = new Set(employmentRows.filter(row => row.payroll_eligible === 0).map(row => normalizeId(row.employee_id)));
-  rows = rows.filter(row => lockedStatus(row.status) || !excluded.has(normalizeId(row.employee_id)));
-  const employeeId = normalizeId(query.employeeId || query.employee_id);
-  const payrollMonth = cleanText(query.payrollMonth || query.payroll_month);
-  const status = cleanText(query.status);
-  if (employeeId) rows = rows.filter((row) => normalizeId(row.employee_id) === employeeId);
-  if (payrollMonth) rows = rows.filter((row) => row.payroll_month === payrollMonth);
-  if (status) rows = rows.filter((row) => cleanText(row.status || 'draft') === status);
-  return rows.map((row) => ({ ...row, employee_id: normalizeId(row.employee_id) }));
-}
+export { listPayrollEntries, listOwnPayroll, readPayrollEntry } from './payroll-attribution.js';
 
 export async function getPayrollEntry(db, salonId, id) {
   const entryId = requiredId(id, 'payrollEntryId');

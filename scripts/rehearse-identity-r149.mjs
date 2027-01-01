@@ -57,7 +57,7 @@ function restore(db, sql) {
   console.log('Statements:',count,'Deferred triggers:',deferred.length);
 }
 
-function run(bytes) {
+async function run(bytes, attribution) {
   const db=new DatabaseSync(':memory:');
   const scalar=q=>Object.values(db.prepare(q).get())[0];
   const schema=()=>db.prepare("SELECT type,name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name").all();
@@ -85,12 +85,15 @@ function run(bytes) {
       return hash.digest('hex');
     });
     const prev=fingerprint();
-    for(const name of ['0146_payroll_collections','0147_employee_identity_corrections','0148_payroll_link_guards']) {
+    const migrations = attribution
+      ? ['0147_employee_identity_corrections','0148_payroll_link_guards','0149_payroll_attribution']
+      : ['0146_payroll_collections','0147_employee_identity_corrections','0148_payroll_link_guards'];
+    for(const name of migrations) {
       const sql=readFileSync(new URL('../migrations/core/'+name+'.sql',import.meta.url),'utf8');
       const before=new Set(schema().map(x=>x.type+' '+x.name));
       db.exec('BEGIN');
       db.exec(sql);
-      const expected=Array.from(sql.matchAll(/^CREATE (?:UNIQUE )?(TABLE|INDEX|TRIGGER) (\w+)/gm),m=>m[1].toLowerCase()+' '+m[2]);
+      const expected=Array.from(sql.matchAll(/^CREATE (?:UNIQUE )?(TABLE|INDEX|TRIGGER|VIEW) (\w+)/gm),m=>m[1].toLowerCase()+' '+m[2]);
       assert(expected.length>0);
       assert.deepEqual(schema().map(x=>x.type+' '+x.name).filter(x=>!before.has(x)).sort(),expected.sort());
       assert.equal(scalar('SELECT total_changes()'),initial,'Migration modified rows');
@@ -107,11 +110,17 @@ function run(bytes) {
     try {
       assert.throws(()=>db.prepare("UPDATE employee_profiles SET name=name||' test' WHERE id=?").run(sample.id),/employee_identity_correction_required/);
     } finally { db.exec('ROLLBACK TO probe; RELEASE probe'); }
-    console.log('R149 LOCAL RESTORE PASS');
+    if (attribution) {
+      const { rehearseAttribution } = await import('./rehearse-attribution-r151.mjs');
+      await rehearseAttribution(db);
+      assert.deepEqual(check('Rollback'),rows);
+      assert.deepEqual(fingerprint(),prev);
+      console.log('R151 LOCAL PASS');
+    } else console.log('R149 LOCAL RESTORE PASS');
   } finally { db.close(); }
 }
 const [source,expected]=process.argv.slice(2);
 assert(source && /^[a-f0-9]{64}$/i.test(expected),'Supply backup path and SHA256');
 const bytes=readFileSync(source);
 assert.equal(createHash('sha256').update(bytes).digest('hex'),expected.toLowerCase());
-run(bytes);
+await run(bytes,process.argv[4]==='--r151');
