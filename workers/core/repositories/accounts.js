@@ -635,7 +635,7 @@ export async function updateAccount(db, salonId, id, data = {}, actor = {}, opti
     }, actorInfo(actor));
     // SQLite changes() in the second statement means a failed CAS cannot
     // produce a fictitious audit event; SQL audit failure rolls back the UPDATE.
-    const results = await dbBatch(db, [mutation, audit.statement]);
+    const results = await accountIdentityBatch(db, [mutation, audit.statement]);
     if (changes(results[0]) !== 1) {
       await assertNotLastOwner(db, salonId, target, nextStatus, nextRole);
       throw new AppError(409, 'ACCOUNT_CONCURRENT_MODIFICATION');
@@ -791,6 +791,18 @@ async function findEmployee(db, salonId, employeeId) {
   throw new AppError(404, 'EMPLOYEE_NOT_FOUND');
 }
 
+async function accountIdentityBatch(db, statements) {
+  try {
+    return await dbBatch(db, statements);
+  } catch (error) {
+    if ([error, error?.cause].some(e => String(e?.message || '').includes('payroll_identity_link_conflict'))) {
+      throw new AppError(409, 'PAYROLL_IDENTITY_LINK_CONFLICT',
+        'تعذر تغيير هوية الربط. راجع سجل الموظف وحساب الدخول قبل نقل أي ارتباط.');
+    }
+    throw error;
+  }
+}
+
 export async function replaceEmployeeLink(db, salonId, id, data = {}, actor = {}) {
   const target = await getAccountById(db, salonId, id);
   assertSameSalon(salonId, target);
@@ -846,7 +858,7 @@ export async function replaceEmployeeLink(db, salonId, id, data = {}, actor = {}
     after: { userId: target.id, employeeId: employee.id },
   }, actorInfo(actor));
   statements.push(statement);
-  await dbBatch(db, statements);
+  await accountIdentityBatch(db, statements);
   return getActiveEmployeeLink(db, salonId, target.id).then(serializeEmployeeLink);
 }
 
